@@ -6,6 +6,7 @@ edition.workspace = true
 [dependencies]
 ribolita = { path = "../core" }
 ribolita_common = { path = "../common" }
+hypereffect = { workspace = true, features = ["client"] }
 anyhow = { workspace = true }
 clap = { version = "4.0", features = ["derive"] }
 rmpv = { workspace = true }

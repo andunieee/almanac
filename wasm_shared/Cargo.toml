@@ -10,3 +10,5 @@ rmp-serde = { workspace = true }
 rmpv = { workspace = true, features = ["with-serde"] }
 thiserror = { workspace = true }
 log = { workspace = true }
+hypereffect = { workspace = true }
+serde_json = { workspace = true }

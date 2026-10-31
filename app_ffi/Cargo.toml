@@ -1,0 +1,31 @@
+[package]
+name = "app_ffi"
+version.workspace = true
+edition.workspace = true
+description = "Everything the Ribolita app does, for its Kotlin UI to call: one program, built in, its hypereffect UI resolved into widgets, and its log kept in sync"
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[[bin]]
+# generates the Kotlin bindings from the built library (`just bindings`)
+name = "uniffi-bindgen"
+required-features = ["bindgen"]
+
+[features]
+bindgen = ["uniffi/cli"]
+
+[dependencies]
+hypereffect = { workspace = true, features = ["client"] }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+dirs = "6.0.0"
+ribolita = { path = "../core", default-features = false, features = ["backend-redb"] }
+ribolita_common = { path = "../common" }
+ribolita_node = { path = "../node" }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+uniffi = { workspace = true }
+
+[build-dependencies]
+serde_json = { workspace = true }

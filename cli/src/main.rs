@@ -6,6 +6,7 @@ use ribolita_common::{entry::EntryId, rmp_json};
 use std::io::Write;
 
 mod editable_entry;
+mod ui;
 use crate::editable_entry::EditableEntry;
 
 #[global_allocator]
@@ -69,6 +70,9 @@ enum Commands {
     },
     /// apply entries that were stored but not applied yet
     CatchUp,
+    /// run the program's UI in the terminal: its elements are printed, and commands read from
+    /// stdin act on them
+    Ui,
     /// rebuild the state from scratch by running every entry through the program again
     Replay,
     /// sync the entries with a peer (another device, or a server) over iroh, once
@@ -129,6 +133,7 @@ fn main() -> anyhow::Result<()> {
             }
         }
         Commands::CatchUp => print_report(&env.catch_up()?)?,
+        Commands::Ui => ui::run(&mut env)?,
         Commands::Sync {
             peer,
             program,

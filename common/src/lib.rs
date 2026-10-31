@@ -3,6 +3,7 @@ pub mod key;
 pub mod entry;
 pub mod rmp_json;
 pub mod state;
+pub mod ui;
 pub mod value;
 
 pub const ROW_COUNT_BYTES: usize = 4;

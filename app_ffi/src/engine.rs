@@ -1,0 +1,228 @@
+//! Runs a program's UI: its handlers send hypereffect messages that the renderer resolves into
+//! widgets, and the actions the user fires go back to them, and may become entries.
+
+use crate::view::{Input, Renderer, UiView};
+use hypereffect::{Action, Map, ServerMessage};
+use ribolita::{RunEnvironment, Store, UiError, UiOutput, UiSession};
+use ribolita_node::SharedEnv;
+use std::{
+    sync::{Arc, Mutex, MutexGuard, Weak, mpsc},
+    thread,
+    time::Duration,
+};
+
+/// How long state changes are collected before the program redraws for them.
+const REFRESH_DELAY: Duration = Duration::from_millis(100);
+/// Restarts of a crashed UI before giving up on it.
+const MAX_RESTARTS: u32 = 3;
+
+type Callback = Box<dyn Fn() + Send + Sync>;
+
+pub struct Engine<S: Store + 'static> {
+    env: SharedEnv<S>,
+    inner: Mutex<Inner<S>>,
+    /// wakes the thread that redraws for state changes
+    refresh: mpsc::Sender<()>,
+    /// called after entries were added here, e.g. to sync them
+    on_local_change: Callback,
+    /// called when the view changed on its own (not right after [`Engine::input`])
+    on_redraw: Callback,
+}
+
+struct Inner<S: Store + 'static> {
+    session: Option<UiSession<S>>,
+    renderer: Renderer,
+    /// what went wrong lately, for the user
+    status: String,
+    restarts: u32,
+}
+
+impl<S: Store + Send + Sync + 'static> Engine<S> {
+    /// Starts the program's UI. The callbacks are called without any lock held, from whatever
+    /// thread is around.
+    pub fn start(
+        env: SharedEnv<S>,
+        on_local_change: impl Fn() + Send + Sync + 'static,
+        on_redraw: impl Fn() + Send + Sync + 'static,
+    ) -> Arc<Self> {
+        let (refresh, requests) = mpsc::channel();
+        let engine = Arc::new(Engine {
+            env,
+            inner: Mutex::new(Inner {
+                session: None,
+                renderer: Renderer::new(),
+                status: String::new(),
+                restarts: 0,
+            }),
+            refresh,
+            on_local_change: Box::new(on_local_change),
+            on_redraw: Box::new(on_redraw),
+        });
+        let weak = Arc::downgrade(&engine);
+        thread::Builder::new()
+            .name("ui-refresh".into())
+            .spawn(move || refresh_loop(weak, requests))
+            .expect("spawning the refresh thread");
+        engine.lock().open_session(&engine.env);
+        engine
+    }
+
+    fn lock(&self) -> Guard<'_, S> {
+        Guard {
+            inner: self.inner.lock().unwrap_or_else(|p| p.into_inner()),
+            engine: self,
+        }
+    }
+
+    /// The program's UI as it should be drawn now, and what went wrong lately.
+    pub fn view(&self) -> (UiView, String) {
+        let mut inner = self.lock();
+        let view = inner.inner.renderer.view();
+        (view, inner.inner.status.clone())
+    }
+
+    /// Takes what the user did with the element `id`. The view reflects it right away.
+    pub fn input(&self, id: &str, input: Input) {
+        let mut guard = self.lock();
+        if let Some(action) = guard.inner.renderer.input(id, input) {
+            guard.handle(action);
+        }
+    }
+
+    /// The state may have changed (entries were added here, or arrived from a peer): the
+    /// program redraws soon, once for everything that changes until then.
+    pub fn state_changed(&self) {
+        self.refresh.send(()).ok();
+    }
+
+    /// Has the program redraw for the current state right away.
+    pub fn refresh(&self) {
+        self.lock().refresh();
+    }
+}
+
+fn refresh_loop<S: Store + Send + Sync + 'static>(
+    engine: Weak<Engine<S>>,
+    requests: mpsc::Receiver<()>,
+) {
+    while requests.recv().is_ok() {
+        thread::sleep(REFRESH_DELAY);
+        while requests.try_recv().is_ok() {}
+        let Some(engine) = engine.upgrade() else {
+            return;
+        };
+        engine.refresh();
+        (engine.on_redraw)();
+    }
+}
+
+/// The engine, locked.
+struct Guard<'a, S: Store + 'static> {
+    inner: MutexGuard<'a, Inner<S>>,
+    engine: &'a Engine<S>,
+}
+
+impl<S: Store + Send + Sync + 'static> Guard<'_, S> {
+    fn note(&mut self, message: impl Into<String>) {
+        let message = message.into();
+        eprintln!("ui: {message}");
+        self.inner.status = message;
+    }
+
+    fn open_session(&mut self, env: &SharedEnv<S>) {
+        let session = env.lock().unwrap_or_else(|p| p.into_inner()).ui_session();
+        match session {
+            Ok(Some(session)) => {
+                self.inner.session = Some(session);
+                self.inner.renderer = Renderer::new();
+                if let Some(output) = self.with_session(|session, _| session.hello(&Map::new())) {
+                    self.play(output);
+                }
+            }
+            Ok(None) => self.note("This program has no UI."),
+            Err(err) => self.note(format!("Couldn't start the program's UI: {err}")),
+        }
+    }
+
+    fn refresh(&mut self) {
+        if let Some(output) = self.with_session(|session, _| session.state_changed()) {
+            self.play(output);
+        }
+    }
+
+    /// Runs `f` with the session and the environment, if there's a session. Crashes end it.
+    fn with_session<T>(
+        &mut self,
+        f: impl FnOnce(&mut UiSession<S>, &mut RunEnvironment<S>) -> Result<T, UiError>,
+    ) -> Option<T> {
+        let result = {
+            let engine = self.engine;
+            let session = self.inner.session.as_mut()?;
+            let mut env = engine.env.lock().unwrap_or_else(|p| p.into_inner());
+            f(session, &mut env)
+        };
+        match result {
+            Ok(value) => Some(value),
+            Err(err) => {
+                self.crashed(err);
+                None
+            }
+        }
+    }
+
+    /// Draws what a handler produced, adding the entries it asked for.
+    fn play(&mut self, output: UiOutput) {
+        let mut errors = Vec::new();
+        let added = {
+            let Inner {
+                session, renderer, ..
+            } = &mut *self.inner;
+            let Some(session) = session.as_mut() else {
+                return;
+            };
+            let mut env = self.engine.env.lock().unwrap_or_else(|p| p.into_inner());
+            session.settle(
+                &mut env,
+                output,
+                &mut |message: ServerMessage| renderer.apply(&message),
+                &mut |err| errors.push(err),
+            )
+        };
+        for diagnostic in self.inner.renderer.take_diagnostics() {
+            eprintln!("ui: bad message from the program: {diagnostic}");
+        }
+        for err in errors {
+            self.note(err);
+        }
+        match added {
+            Ok(true) => self.local_change(),
+            Ok(false) => {}
+            Err(err) => self.crashed(err),
+        }
+    }
+
+    fn local_change(&self) {
+        (self.engine.on_local_change)();
+        self.engine.state_changed();
+    }
+
+    fn handle(&mut self, action: Action) {
+        if let Some(output) = self.with_session(|session, _| session.action(&action)) {
+            self.play(output);
+        }
+    }
+
+    /// Starts over with a fresh instance, as the old one's memory can't be trusted.
+    fn crashed(&mut self, err: UiError) {
+        self.inner.session = None;
+        self.inner.renderer = Renderer::new();
+        self.inner.restarts += 1;
+        if self.inner.restarts > MAX_RESTARTS {
+            self.note(format!("The program's UI keeps crashing: {err}"));
+            return;
+        }
+        self.note(format!("The program's UI crashed and was restarted: {err}"));
+        let env = self.engine.env.clone();
+        self.open_session(&env);
+    }
+}

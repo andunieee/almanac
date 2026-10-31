@@ -1,0 +1,6 @@
+.gradle
+.kotlin
+build
+local.properties
+# built by `just build-android`
+androidApp/src/main/jniLibs

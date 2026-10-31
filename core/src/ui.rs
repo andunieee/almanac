@@ -1,0 +1,511 @@
+//! Programs' UIs: the program is a [hypereffect](https://andunieee.github.io/hypereffect/)
+//! server, and the host the transport between it and a renderer.
+//!
+//! A program with a UI exports these handlers besides `process`:
+//!
+//! - `ui_hello(ptr, len)`, called with the renderer's hello signals as JSON when a session
+//!   starts: the program sends its signals and elements then;
+//! - `ui_action(ptr, len)`, called with a hypereffect [`Action`] as JSON when the user does
+//!   something with an action handler;
+//! - `ui_state_changed()`, called whenever the state may have changed, batched;
+//! - `ui_entry(ptr, len)`, called with an [`EntryResult`] as JSON to report what became of an
+//!   entry the program asked for.
+//!
+//! The program owns the buffers, which the host allocated with its `malloc`. The handlers
+//! answer by calling `ui_send(ptr, len)` with hypereffect server messages, as lines, and
+//! `ui_add_entry(ptr, len)` with an [`EntryRequest`] as JSON, as many times as they like. They
+//! can read the state, but not change it: only entries do that, and those are added once the
+//! handler returns. They run in one long-lived instance, separate from the ones entries are
+//! processed in, so the program can keep view state (a cart, the selected tab) in its memory
+//! between calls.
+
+use crate::run::{RunEnvironment, RunError, give_rows, guest_bytes};
+use crate::store::{ReadTxn, Store, Table};
+use hypereffect::{Action, LineBuffer, Map, ServerMessage, Value};
+use ribolita_common::rmp_json;
+use ribolita_common::ui::{EntryOutcome, EntryRequest, EntryResult, EntryValues};
+use std::sync::Arc;
+use wasmtime::{Caller, Instance, Linker, StoreLimits, StoreLimitsBuilder};
+
+pub const HELLO_EXPORT: &str = "ui_hello";
+pub const ACTION_EXPORT: &str = "ui_action";
+pub const STATE_CHANGED_EXPORT: &str = "ui_state_changed";
+pub const ENTRY_EXPORT: &str = "ui_entry";
+
+/// A running instance of a program's UI handlers.
+pub struct UiSession<S: Store + 'static> {
+    store: wasmtime::Store<UiData<S>>,
+    instance: Instance,
+    pub fuel_per_call: u64,
+    /// set once the instance trapped: its memory can't be trusted anymore
+    dead: bool,
+}
+
+struct UiData<S> {
+    db: Arc<S>,
+    output: UiOutput,
+    /// set when a host function failed for reasons that aren't the program's fault
+    host_error: Option<String>,
+    limits: StoreLimits,
+}
+
+/// What a handler call produced.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct UiOutput {
+    /// for the renderer
+    pub messages: Vec<ServerMessage>,
+    /// entries the program asked for
+    pub entries: Vec<EntryRequest>,
+    /// what the program reported with `return_err`, and what it sent that wasn't valid
+    pub errors: Vec<String>,
+}
+
+#[derive(thiserror::Error, Debug)]
+pub enum UiError {
+    /// the instance trapped (it panicked, ran out of fuel or memory, or broke a rule like
+    /// writing to the state); start a new session, and drop what the renderer has of this one
+    #[error("the program's UI crashed: {0:#}")]
+    Crashed(wasmtime::Error),
+
+    #[error("the program's UI crashed earlier; start a new session")]
+    Dead,
+
+    #[error(transparent)]
+    Run(#[from] RunError),
+}
+
+impl<S: Store + 'static> RunEnvironment<S> {
+    /// Whether the program has a UI.
+    pub fn has_ui(&self) -> bool {
+        self.module.exports().any(|e| e.name() == HELLO_EXPORT)
+    }
+
+    /// Starts an instance of the program's UI handlers. `None` if the program has no UI. Say
+    /// [`UiSession::hello`] to it next.
+    pub fn ui_session(&self) -> Result<Option<UiSession<S>>, RunError> {
+        if !self.has_ui() {
+            return Ok(None);
+        }
+        let mut store = wasmtime::Store::new(
+            &self.engine,
+            UiData {
+                db: self.db.clone(),
+                output: UiOutput::default(),
+                host_error: None,
+                limits: StoreLimitsBuilder::new()
+                    .memory_size(crate::DEFAULT_MAX_MEMORY)
+                    .build(),
+            },
+        );
+        store.limiter(|data| &mut data.limits);
+        store
+            .set_fuel(self.fuel_per_entry)
+            .map_err(RunError::Wasm)?;
+        let linker = ui_linker::<S>(&self.engine)?;
+        let instance = linker
+            .instantiate(&mut store, &self.module)
+            .map_err(RunError::Wasm)?;
+        instance
+            .get_typed_func::<(), ()>(&mut store, "init")
+            .and_then(|init| init.call(&mut store, ()))
+            .map_err(RunError::Wasm)?;
+        Ok(Some(UiSession {
+            store,
+            instance,
+            fuel_per_call: self.fuel_per_entry,
+            dead: false,
+        }))
+    }
+
+    /// Adds an entry the UI asked for. Rejections by the program are an outcome, not an error.
+    pub fn add_requested(&mut self, request: &EntryRequest) -> Result<EntryOutcome, RunError> {
+        let values = entry_values(&request.values);
+        match self.add_with_report(request.kind.clone(), values, request.when) {
+            Ok((entry, _)) => Ok(EntryOutcome::Id(entry.id.0)),
+            Err(RunError::Rejected(reason)) => Ok(EntryOutcome::Error(reason)),
+            Err(err) => Err(err),
+        }
+    }
+}
+
+/// Entry values from the JSON the UI works with.
+pub fn entry_values(values: &EntryValues) -> Vec<(String, rmpv::Value)> {
+    values
+        .0
+        .iter()
+        .filter(|(_, v)| !v.is_null())
+        .map(|(k, v)| (k.clone(), rmp_json::json_value_to_rmp_value(v)))
+        .collect()
+}
+
+impl<S: Store + 'static> UiSession<S> {
+    /// Starts a session with a renderer, which said hello with `signals`.
+    pub fn hello(&mut self, signals: &Map<String, Value>) -> Result<UiOutput, UiError> {
+        self.call_with_json(HELLO_EXPORT, signals)
+    }
+
+    /// Tells the program what the user did.
+    pub fn action(&mut self, action: &Action) -> Result<UiOutput, UiError> {
+        self.call_with_json(ACTION_EXPORT, action)
+    }
+
+    /// Tells the program the state may have changed.
+    pub fn state_changed(&mut self) -> Result<UiOutput, UiError> {
+        self.call(|instance, store| {
+            match instance.get_typed_func::<(), ()>(&mut *store, STATE_CHANGED_EXPORT) {
+                Ok(f) => f.call(&mut *store, ()),
+                // the program doesn't care
+                Err(_) => Ok(()),
+            }
+        })
+    }
+
+    /// Tells the program what became of an entry it asked for.
+    pub fn entry(&mut self, result: &EntryResult) -> Result<UiOutput, UiError> {
+        self.call_with_json(ENTRY_EXPORT, result)
+    }
+
+    /// Plays out what a handler produced: messages go to `apply`, errors to `on_error`, and
+    /// the entries the program asked for are added, after which the program is told how that
+    /// went (which may produce more of everything). Returns whether any entry was added, in
+    /// which case the state changed and the caller should call [`Self::state_changed`] (soon,
+    /// or right away).
+    pub fn settle(
+        &mut self,
+        env: &mut RunEnvironment<S>,
+        output: UiOutput,
+        apply: &mut dyn FnMut(ServerMessage),
+        on_error: &mut dyn FnMut(String),
+    ) -> Result<bool, UiError> {
+        let mut added = false;
+        let mut output = output;
+        loop {
+            output.errors.into_iter().for_each(&mut *on_error);
+            output.messages.into_iter().for_each(&mut *apply);
+            if output.entries.is_empty() {
+                return Ok(added);
+            }
+            let mut next = UiOutput::default();
+            for request in output.entries {
+                let outcome = env.add_requested(&request)?;
+                added |= matches!(outcome, EntryOutcome::Id(_));
+                let answer = self.entry(&EntryResult {
+                    kind: request.kind,
+                    outcome,
+                })?;
+                next.messages.extend(answer.messages);
+                next.entries.extend(answer.entries);
+                next.errors.extend(answer.errors);
+            }
+            output = next;
+        }
+    }
+
+    /// Runs a handler that takes JSON, if the program has it.
+    fn call_with_json(
+        &mut self,
+        export: &str,
+        value: &impl serde::Serialize,
+    ) -> Result<UiOutput, UiError> {
+        if self.instance.get_export(&mut self.store, export).is_none() {
+            return Ok(UiOutput {
+                errors: vec![format!("the program has no {export}")],
+                ..Default::default()
+            });
+        }
+        let json = serde_json::to_vec(value).map_err(|e| RunError::Store(e.into()))?;
+        self.call(|instance, store| {
+            let ptr = give_guest_from_instance(instance, &mut *store, &json)?;
+            instance
+                .get_typed_func::<(i32, i32), ()>(&mut *store, export)?
+                .call(&mut *store, (ptr, json.len() as i32))
+        })
+    }
+
+    /// Runs a handler and collects what it produced.
+    fn call(
+        &mut self,
+        f: impl FnOnce(&Instance, &mut wasmtime::Store<UiData<S>>) -> wasmtime::Result<()>,
+    ) -> Result<UiOutput, UiError> {
+        if self.dead {
+            return Err(UiError::Dead);
+        }
+        self.store
+            .set_fuel(self.fuel_per_call)
+            .map_err(RunError::Wasm)?;
+        let result = f(&self.instance, &mut self.store);
+        let data = self.store.data_mut();
+        let output = std::mem::take(&mut data.output);
+        if let Some(err) = data.host_error.take() {
+            self.dead = true;
+            return Err(RunError::Store(anyhow::anyhow!(err)).into());
+        }
+        match result {
+            Ok(()) => Ok(output),
+            Err(err) => {
+                self.dead = true;
+                Err(UiError::Crashed(err))
+            }
+        }
+    }
+}
+
+/// Copies `bytes` into a buffer allocated with the guest's `malloc`, from outside a host call.
+fn give_guest_from_instance<T>(
+    instance: &Instance,
+    store: &mut wasmtime::Store<T>,
+    bytes: &[u8],
+) -> wasmtime::Result<i32> {
+    let malloc = instance.get_typed_func::<i32, i32>(&mut *store, "malloc")?;
+    let ptr = malloc.call(&mut *store, bytes.len() as i32)?;
+    let memory = instance
+        .get_memory(&mut *store, "memory")
+        .ok_or_else(|| wasmtime::Error::msg("wasm doesn't export 'memory'"))?;
+    memory.write(&mut *store, ptr as u32 as usize, bytes)?;
+    Ok(ptr)
+}
+
+fn ui_linker<S: Store + 'static>(engine: &wasmtime::Engine) -> Result<Linker<UiData<S>>, RunError> {
+    let mut linker = Linker::new(engine);
+    linker
+        .func_wrap(
+            "env",
+            "state_get_internal",
+            |mut caller: Caller<'_, UiData<S>>, ptr: i32, len: i32| -> wasmtime::Result<i32> {
+                let prefix = guest_bytes(&mut caller, ptr, len)?;
+                let rows = (|| {
+                    let rows = caller.data().db.read()?.scan(Table::State, &prefix)?;
+                    Ok::<_, anyhow::Error>(
+                        rows.into_iter()
+                            .map(|(mut key, value)| {
+                                key.drain(..prefix.len());
+                                (key, value)
+                            })
+                            .collect::<Vec<_>>(),
+                    )
+                })();
+                match rows {
+                    Ok(rows) => give_rows(&mut caller, &rows),
+                    Err(err) => {
+                        let msg = format!("{err:#}");
+                        caller.data_mut().host_error = Some(msg.clone());
+                        Err(wasmtime::Error::msg(msg))
+                    }
+                }
+            },
+        )
+        .map_err(RunError::Linking)?
+        .func_wrap(
+            "env",
+            "state_modify_internal",
+            |_: Caller<'_, UiData<S>>,
+             _: i32,
+             _: i32,
+             _: i32,
+             _: i32,
+             _: i32|
+             -> wasmtime::Result<i32> {
+                Err(wasmtime::Error::msg(
+                    "the state can't be changed from the UI handlers: add an entry instead",
+                ))
+            },
+        )
+        .map_err(RunError::Linking)?
+        .func_wrap(
+            "env",
+            "print_from_buffer",
+            |mut caller: Caller<'_, UiData<S>>, ptr: i32, len: i32| -> wasmtime::Result<()> {
+                let bytes = guest_bytes(&mut caller, ptr, len)?;
+                eprintln!("[wasm ui] {}", String::from_utf8_lossy(&bytes));
+                Ok(())
+            },
+        )
+        .map_err(RunError::Linking)?
+        .func_wrap(
+            "env",
+            "return_err",
+            |mut caller: Caller<'_, UiData<S>>, ptr: i32, len: i32| -> wasmtime::Result<()> {
+                let bytes = guest_bytes(&mut caller, ptr, len)?;
+                let err = String::from_utf8_lossy(&bytes).into_owned();
+                caller.data_mut().output.errors.push(err);
+                Ok(())
+            },
+        )
+        .map_err(RunError::Linking)?
+        .func_wrap(
+            "env",
+            "ui_send",
+            |mut caller: Caller<'_, UiData<S>>, ptr: i32, len: i32| -> wasmtime::Result<()> {
+                let mut bytes = guest_bytes(&mut caller, ptr, len)?;
+                // a last line without its line feed is still a whole message
+                bytes.push(b'\n');
+                let output = &mut caller.data_mut().output;
+                for line in LineBuffer::new().push(&bytes) {
+                    match ServerMessage::parse(&line) {
+                        Ok(message) => output.messages.push(message),
+                        Err(err) => output
+                            .errors
+                            .push(format!("invalid UI message ({err}): {line}")),
+                    }
+                }
+                Ok(())
+            },
+        )
+        .map_err(RunError::Linking)?
+        .func_wrap(
+            "env",
+            "ui_add_entry",
+            |mut caller: Caller<'_, UiData<S>>, ptr: i32, len: i32| -> wasmtime::Result<()> {
+                let bytes = guest_bytes(&mut caller, ptr, len)?;
+                let output = &mut caller.data_mut().output;
+                match serde_json::from_slice::<EntryRequest>(&bytes) {
+                    Ok(request) => output.entries.push(request),
+                    Err(err) => output.errors.push(format!(
+                        "invalid entry request ({err}): {}",
+                        String::from_utf8_lossy(&bytes)
+                    )),
+                }
+                Ok(())
+            },
+        )
+        .map_err(RunError::Linking)?;
+    Ok(linker)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{MemStore, RunError};
+    use ribolita_common::entry::Author;
+
+    /// A program whose UI handlers send a fixed message; whose hello asks for an entry; whose
+    /// action handler echoes the action back (which isn't a valid message), reports an error,
+    /// and tries to change the state when the action is long. Its `process` tries to send a
+    /// message, so every entry is rejected.
+    const UI_WAT: &str = r#"
+(module
+  (import "env" "state_modify_internal" (func $modify (param i32 i32 i32 i32 i32) (result i32)))
+  (import "env" "ui_send" (func $send (param i32 i32)))
+  (import "env" "ui_add_entry" (func $add (param i32 i32)))
+  (import "env" "return_err" (func $err (param i32 i32)))
+  (memory (export "memory") 2)
+  (global $heap (mut i32) (i32.const 4096))
+  (data (i32.const 0) "remove {\"id\":\"s\"}\n")
+  (data (i32.const 64) "\81c")
+  (data (i32.const 80) "\01\00\00\00\00\00\01\00\00\00\01")
+  (data (i32.const 128) "oops")
+  (data (i32.const 160) "{\"kind\":\"k\"}")
+  (func (export "malloc") (param $size i32) (result i32)
+    (local $p i32)
+    (local.set $p (global.get $heap))
+    (global.set $heap (i32.add (global.get $heap) (local.get $size)))
+    (local.get $p))
+  (func (export "init"))
+  (func (export "process") (param $ptr i32) (param $len i32)
+    (call $send (i32.const 0) (i32.const 18)))
+  (func (export "ui_hello") (param $ptr i32) (param $len i32)
+    (call $add (i32.const 160) (i32.const 12)))
+  (func (export "ui_state_changed")
+    (call $send (i32.const 0) (i32.const 18)))
+  (func (export "ui_entry") (param $ptr i32) (param $len i32)
+    (call $send (local.get $ptr) (local.get $len)))
+  (func (export "ui_action") (param $ptr i32) (param $len i32)
+    (call $send (local.get $ptr) (local.get $len))
+    (call $err (i32.const 128) (i32.const 4))
+    (if (i32.gt_u (local.get $len) (i32.const 300))
+      (then (drop (call $modify (i32.const 64) (i32.const 2) (i32.const 80) (i32.const 11) (i32.const 7)))))))
+"#;
+
+    fn env() -> RunEnvironment<MemStore> {
+        RunEnvironment::new(std::path::Path::new(""), UI_WAT.as_bytes(), Author([1; 32])).unwrap()
+    }
+
+    fn action(name: &str) -> Action {
+        Action {
+            name: name.into(),
+            payload: None,
+            signals: Map::new(),
+        }
+    }
+
+    #[test]
+    fn handlers_send_messages_and_report_errors() {
+        let env = env();
+        assert!(env.has_ui());
+        let mut ui = env.ui_session().unwrap().unwrap();
+        let output = ui.state_changed().unwrap();
+        assert_eq!(output.messages, vec![ServerMessage::remove("s")]);
+        assert!(output.errors.is_empty());
+
+        let output = ui.action(&action("tap")).unwrap();
+        assert!(output.messages.is_empty());
+        assert_eq!(output.errors.len(), 2, "{:?}", output.errors);
+        assert!(output.errors[0].starts_with("invalid UI message"));
+        assert_eq!(output.errors[1], "oops");
+        // still alive
+        assert!(ui.state_changed().is_ok());
+    }
+
+    #[test]
+    fn entries_are_added_and_reported_back() {
+        let mut env = env();
+        let mut ui = env.ui_session().unwrap().unwrap();
+        let output = ui.hello(&Map::new()).unwrap();
+        assert_eq!(
+            output.entries,
+            vec![EntryRequest::new("k", EntryValues::new())]
+        );
+
+        let (mut messages, mut errors) = (Vec::new(), Vec::new());
+        let added = ui
+            .settle(&mut env, output, &mut |m| messages.push(m), &mut |e| {
+                errors.push(e)
+            })
+            .unwrap();
+        // `process` can't send messages, so the entry was rejected, and the program heard
+        assert!(!added);
+        assert_eq!(messages, vec![]);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].contains(r#""kind":"k","error""#), "{errors:?}");
+    }
+
+    #[test]
+    fn handlers_cant_change_the_state() {
+        let env = env();
+        let mut ui = env.ui_session().unwrap().unwrap();
+        let err = ui.action(&action(&"x".repeat(300))).unwrap_err();
+        assert!(matches!(err, UiError::Crashed(_)), "{err}");
+        assert!(matches!(ui.state_changed(), Err(UiError::Dead)));
+        assert_eq!(env.state_json("").unwrap(), serde_json::Value::Null);
+    }
+
+    #[test]
+    fn process_cant_send_messages() {
+        let mut env = env();
+        let err = env.add("k".into(), vec![], None).unwrap_err();
+        assert!(matches!(err, RunError::Rejected(_)), "{err}");
+    }
+
+    #[test]
+    fn programs_without_ui_have_no_session() {
+        let env = RunEnvironment::<MemStore>::new(
+            std::path::Path::new(""),
+            crate::testing::COUNTER_WAT.as_bytes(),
+            Author([1; 32]),
+        )
+        .unwrap();
+        assert!(!env.has_ui());
+        assert!(env.ui_session().unwrap().is_none());
+    }
+
+    #[test]
+    fn entry_values_skip_nulls() {
+        let values = EntryValues::new()
+            .with("amount", 5)
+            .with("note", serde_json::Value::Null);
+        assert_eq!(
+            entry_values(&values),
+            vec![("amount".to_string(), rmpv::Value::from(5))]
+        );
+    }
+}

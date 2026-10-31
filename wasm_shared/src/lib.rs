@@ -1,12 +1,15 @@
 #![allow(static_mut_refs)]
-use std::alloc::{alloc, dealloc, Layout};
+use std::alloc::{Layout, alloc, dealloc};
 
 pub mod logger;
+pub mod ui;
+
+pub use hypereffect;
 
 use ribolita_common::{
-    key::{self, KeyPart},
-    value::{self, to_rows, SerializedRow, SerializedRowKey, SerializedRowValue},
     Opcode, ROW_COUNT_BYTES,
+    key::{self, KeyPart},
+    value::{self, SerializedRow, SerializedRowKey, SerializedRowValue, to_rows},
 };
 
 // only exported on wasm: on native targets an unmangled `malloc` would replace libc's allocator
@@ -40,6 +43,8 @@ unsafe extern "C" {
         value_len: usize,
         opcode: i32,
     ) -> i32;
+    pub fn ui_send(ptr: *const u8, len: usize);
+    pub fn ui_add_entry(ptr: *const u8, len: usize);
 }
 
 pub fn external_println(str: String) {
@@ -88,9 +93,11 @@ where
     // now we compress all that into a blob of [n_rows][[key_len][val_len] * n_rows][[key][val] * n_rows]
     let rows: Vec<(&[u8], &[u8])> = rows
         .iter()
-        .map(|SerializedRow(SerializedRowKey(key), SerializedRowValue(val))| {
-            (key.as_slice(), val.as_slice())
-        })
+        .map(
+            |SerializedRow(SerializedRowKey(key), SerializedRowValue(val))| {
+                (key.as_slice(), val.as_slice())
+            },
+        )
         .collect();
     let buf = value::join_rows(&rows);
 

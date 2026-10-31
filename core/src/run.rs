@@ -4,7 +4,7 @@ use log::trace;
 use ribolita_common::entry::{Author, Entry, EntryId};
 use ribolita_common::key::{self, KeyPart};
 use ribolita_common::state::State;
-use ribolita_common::{Opcode, ROW_COUNT_BYTES, rmp_json, value};
+use ribolita_common::{Opcode, rmp_json, value};
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::io::Cursor;
 use std::sync::Arc;
@@ -53,10 +53,10 @@ fn entry_order_key(entry: &Entry) -> Vec<u8> {
 /// there. Entries are immutable: deleting one adds a tombstone entry, and editing is deleting
 /// plus adding a replacement.
 pub struct RunEnvironment<S: Store + 'static> {
-    engine: Engine,
-    module: Module,
+    pub(crate) engine: Engine,
+    pub(crate) module: Module,
     linker: Linker<WasmData<S>>,
-    db: Arc<S>,
+    pub(crate) db: Arc<S>,
     /// writes of entries already applied in this batch, not yet committed
     base: Overlay,
     author: Author,
@@ -208,8 +208,8 @@ impl Overlay {
 struct HostFailure(String);
 
 /// Copies `len` bytes at `ptr` out of the guest's memory, trapping on out-of-bounds access.
-fn guest_bytes<S>(
-    caller: &mut Caller<'_, WasmData<S>>,
+pub(crate) fn guest_bytes<T>(
+    caller: &mut Caller<'_, T>,
     ptr: i32,
     len: i32,
 ) -> wasmtime::Result<Vec<u8>> {
@@ -247,6 +247,36 @@ fn scan_relative<S: Store>(data: &WasmData<S>, prefix: &[u8]) -> anyhow::Result<
         key.drain(..prefix.len());
     }
     Ok(rows)
+}
+
+/// Hands state rows to the guest as `[u32 blob_len][blob]`, allocated with its own `malloc`
+/// (so the guest owns it), and returns where they are.
+pub(crate) fn give_rows<T>(caller: &mut Caller<'_, T>, rows: &[Row]) -> wasmtime::Result<i32> {
+    let blob = value::join_rows(rows);
+    let ptr = give_guest(caller, &[&(blob.len() as u32).to_le_bytes(), &blob[..]])?;
+    Ok(ptr)
+}
+
+/// Copies `parts`, one after the other, into a buffer allocated with the guest's own `malloc`,
+/// and returns where it is. The guest owns it.
+pub(crate) fn give_guest<T>(caller: &mut Caller<'_, T>, parts: &[&[u8]]) -> wasmtime::Result<i32> {
+    let len: usize = parts.iter().map(|p| p.len()).sum();
+    let malloc = caller
+        .get_export("malloc")
+        .and_then(|exp| exp.into_func())
+        .ok_or_else(|| wasmtime::Error::msg("wasm doesn't export 'malloc'"))?
+        .typed::<i32, i32>(&*caller)?;
+    let ptr = malloc.call(&mut *caller, len as i32)?;
+    let mem = caller
+        .get_export("memory")
+        .and_then(|exp| exp.into_memory())
+        .ok_or_else(|| wasmtime::Error::msg("wasm doesn't export 'memory'"))?;
+    let mut at = ptr as u32 as usize;
+    for part in parts {
+        mem.write(&mut *caller, at, part)?;
+        at += part.len();
+    }
+    Ok(ptr)
 }
 
 fn state_modify<S: Store>(
@@ -313,23 +343,7 @@ fn build_linker<S: Store + 'static>(engine: &Engine) -> Result<Linker<WasmData<S
                 let prefix = guest_bytes(&mut caller, ptr, len)?;
                 let rows = scan_relative(caller.data(), &prefix)
                     .map_err(|e| note_host_failure(&mut caller, e))?;
-                let blob = value::join_rows(&rows);
-
-                // hand the guest `[u32 blob_len][blob]`, allocated with its own `malloc`
-                let malloc = caller
-                    .get_export("malloc")
-                    .and_then(|exp| exp.into_func())
-                    .ok_or_else(|| wasmtime::Error::msg("wasm doesn't export 'malloc'"))?
-                    .typed::<i32, i32>(&caller)?;
-                let ptr = malloc.call(&mut caller, (ROW_COUNT_BYTES + blob.len()) as i32)?;
-                let mem = caller
-                    .get_export("memory")
-                    .and_then(|exp| exp.into_memory())
-                    .ok_or_else(|| wasmtime::Error::msg("wasm doesn't export 'memory'"))?;
-                let ptr_usize = ptr as u32 as usize;
-                mem.write(&mut caller, ptr_usize, &(blob.len() as u32).to_le_bytes())?;
-                mem.write(&mut caller, ptr_usize + ROW_COUNT_BYTES, &blob)?;
-                Ok(ptr)
+                give_rows(&mut caller, &rows)
             },
         )
         .map_err(RunError::Linking)?;
@@ -374,6 +388,27 @@ fn build_linker<S: Store + 'static>(engine: &Engine) -> Result<Linker<WasmData<S
                 let bytes = guest_bytes(&mut caller, ptr, len)?;
                 caller.data_mut().result = Err(String::from_utf8_lossy(&bytes).into_owned());
                 Ok(())
+            },
+        )
+        .map_err(RunError::Linking)?
+        .func_wrap(
+            "env",
+            "ui_send",
+            |_: Caller<'_, WasmData<S>>, _: i32, _: i32| -> wasmtime::Result<()> {
+                // the state must only depend on entries, and processing is replayed at will
+                Err(wasmtime::Error::msg(
+                    "UI messages can only be sent from the UI handlers, not from process",
+                ))
+            },
+        )
+        .map_err(RunError::Linking)?
+        .func_wrap(
+            "env",
+            "ui_add_entry",
+            |_: Caller<'_, WasmData<S>>, _: i32, _: i32| -> wasmtime::Result<()> {
+                Err(wasmtime::Error::msg(
+                    "entries can only be asked for from the UI handlers, not from process",
+                ))
             },
         )
         .map_err(RunError::Linking)?;
