@@ -1,4 +1,4 @@
-//! Hosts a program's log and state on a device and keeps it in sync with other devices.
+//! Hosts programs' logs and states on a device and keeps them in sync with other devices.
 
 pub mod net;
 pub mod session;

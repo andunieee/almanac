@@ -117,7 +117,7 @@ fn update(entry: &Entry) -> Result<(), anyhow::Error> {
         }
         "sale" => {
             let mut sale = Sale {
-                date: entry.when,
+                date: entry.when(),
                 entries: Vec::with_capacity(entry.values.len()),
                 revenue: 0,
                 discount: 0,

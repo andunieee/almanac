@@ -2,111 +2,116 @@ use crate::rmp_json;
 use serde::{Deserialize, Serialize};
 use serde_json;
 
-/// Identifies the device (or service) that created an entry, e.g. an ed25519 public key.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
-pub struct Author(pub [u8; 32]);
+/// Identifies a peer: the first 8 bytes of its iroh public key. On entries it says who made
+/// them, and on stored entries who they came from; both are only informative.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct PeerPrefix(pub [u8; 8]);
 
-impl Author {
+impl PeerPrefix {
+    pub const LEN: usize = 8;
+
+    /// The prefix of a full public key (or anything longer than 8 bytes).
+    pub fn of(key: &[u8]) -> PeerPrefix {
+        let mut prefix = [0u8; 8];
+        let n = key.len().min(8);
+        prefix[..n].copy_from_slice(&key[..n]);
+        PeerPrefix(prefix)
+    }
+
     pub fn to_hex(&self) -> String {
         to_hex(&self.0)
     }
 }
 
-impl std::fmt::Debug for Author {
+impl std::fmt::Debug for PeerPrefix {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Author({})", &self.to_hex()[..10])
+        write!(f, "PeerPrefix({})", self.to_hex())
     }
 }
 
-impl std::fmt::Display for Author {
+impl std::fmt::Display for PeerPrefix {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.to_hex())
     }
 }
 
-impl std::str::FromStr for Author {
+impl std::str::FromStr for PeerPrefix {
     type Err = ParseIdError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let bytes = from_hex(s).ok_or(ParseIdError)?;
-        Ok(Author(bytes.try_into().map_err(|_| ParseIdError)?))
+        Ok(PeerPrefix(bytes.try_into().map_err(|_| ParseIdError)?))
     }
 }
 
-impl Serialize for Author {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_bytes(&self.0)
-    }
-}
-
-impl<'de> Deserialize<'de> for Author {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct BytesVisitor;
-
-        impl<'de> serde::de::Visitor<'de> for BytesVisitor {
-            type Value = Author;
-
-            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                f.write_str("32 bytes")
-            }
-
-            fn visit_bytes<E: serde::de::Error>(self, v: &[u8]) -> Result<Author, E> {
-                Ok(Author(
-                    v.try_into()
-                        .map_err(|_| E::invalid_length(v.len(), &self))?,
-                ))
-            }
-
-            fn visit_seq<A: serde::de::SeqAccess<'de>>(
-                self,
-                mut seq: A,
-            ) -> Result<Author, A::Error> {
-                let mut bytes = [0u8; 32];
-                for (i, byte) in bytes.iter_mut().enumerate() {
-                    *byte = seq
-                        .next_element()?
-                        .ok_or_else(|| serde::de::Error::invalid_length(i, &self))?;
-                }
-                Ok(Author(bytes))
-            }
-        }
-
-        deserializer.deserialize_bytes(BytesVisitor)
-    }
-}
-
-/// Globally unique id of an entry: a v1 cuid, which sorts by creation time. It says when the
-/// entry was created, which is only relevant for syncing; when the event happened is
-/// [`Entry::when`].
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default, Serialize, Deserialize)]
+/// Globally unique id of an entry, made by the peer that creates it: from the most significant
+/// bit, 33 bits of seconds since the unix epoch (when the event happened), 15 bits of a hybrid
+/// logical clock counter (orders events of the same second), and 16 random bits (tell apart the
+/// events different peers create at the same time). Ids sort by when their events happened,
+/// which is the order entries are applied in.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct EntryId(pub String);
+pub struct EntryId(pub u64);
 
 impl EntryId {
-    /// below every id
-    pub const MIN: &'static str = "";
-    /// above every id (cuids are lowercase alphanumeric)
-    pub const MAX: &'static str = "~";
+    pub const SECS_BITS: u32 = 33;
+    pub const COUNTER_BITS: u32 = 15;
+    pub const RANDOM_BITS: u32 = 16;
+    pub const MAX_SECS: u64 = (1 << Self::SECS_BITS) - 1;
+    pub const MAX_COUNTER: u16 = (1 << Self::COUNTER_BITS) - 1;
+    pub const LEN: usize = 8;
 
-    #[cfg(feature = "ids")]
-    pub fn generate() -> EntryId {
-        EntryId(cuid::cuid1())
+    pub fn new(secs: u64, counter: u16, random: u16) -> EntryId {
+        let secs = secs.min(Self::MAX_SECS);
+        let counter = (counter & Self::MAX_COUNTER) as u64;
+        EntryId(
+            secs << (Self::COUNTER_BITS + Self::RANDOM_BITS)
+                | counter << Self::RANDOM_BITS
+                | random as u64,
+        )
     }
 
-    pub fn as_bytes(&self) -> &[u8] {
-        self.0.as_bytes()
+    /// The lowest id of a second.
+    pub fn first_of(secs: u64) -> EntryId {
+        EntryId::new(secs, 0, 0)
+    }
+
+    /// When the event happened, in seconds since the unix epoch.
+    pub fn secs(&self) -> u64 {
+        self.0 >> (Self::COUNTER_BITS + Self::RANDOM_BITS)
+    }
+
+    pub fn counter(&self) -> u16 {
+        ((self.0 >> Self::RANDOM_BITS) as u16) & Self::MAX_COUNTER
+    }
+
+    pub fn random(&self) -> u16 {
+        self.0 as u16
+    }
+
+    /// Big-endian, so that byte order is id order.
+    pub fn to_bytes(&self) -> [u8; 8] {
+        self.0.to_be_bytes()
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Option<EntryId> {
-        std::str::from_utf8(bytes)
-            .ok()
-            .map(|s| EntryId(s.to_string()))
+        Some(EntryId(u64::from_be_bytes(
+            bytes.get(..8)?.try_into().ok()?,
+        )))
     }
 }
 
+impl std::fmt::Debug for EntryId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "EntryId({self})")
+    }
+}
+
+/// 16 hex digits.
 impl std::fmt::Display for EntryId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+        write!(f, "{:016x}", self.0)
     }
 }
 
@@ -114,33 +119,155 @@ impl std::str::FromStr for EntryId {
     type Err = ParseIdError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let valid = s.len() >= 2
-            && s.len() <= 32
-            && s.starts_with('c')
-            && s.bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
-        if !valid {
+        if s.is_empty() || s.len() > 16 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(ParseIdError);
         }
-        Ok(EntryId(s.to_string()))
+        u64::from_str_radix(s, 16)
+            .map(EntryId)
+            .map_err(|_| ParseIdError)
     }
 }
 
 #[derive(thiserror::Error, Debug)]
-#[error("invalid entry id, expected a cuid")]
+#[error("invalid id, expected hex digits")]
 pub struct ParseIdError;
 
+/// Makes entry ids: a hybrid logical clock, which never goes back even if the wall clock does,
+/// and stays ahead of the ids seen from other peers.
+#[cfg(feature = "ids")]
+#[derive(Debug, Default, Clone)]
+pub struct Hlc {
+    secs: u64,
+    counter: u16,
+}
+
+#[cfg(feature = "ids")]
+impl Hlc {
+    /// How far ahead of the wall clock observed ids may push the clock, in seconds. Ids beyond
+    /// that are events dated in the future, which say nothing about the time now.
+    pub const MAX_DRIFT: u64 = 60;
+
+    pub fn new() -> Hlc {
+        Hlc::default()
+    }
+
+    /// An id for an event happening now (`now` is the wall clock, in seconds).
+    pub fn next(&mut self, now: u64) -> EntryId {
+        if now > self.secs {
+            self.secs = now.min(EntryId::MAX_SECS);
+            self.counter = 0;
+        } else if self.counter == EntryId::MAX_COUNTER {
+            // out of counter: borrow from the next second
+            self.secs += 1;
+            self.counter = 0;
+        } else {
+            self.counter += 1;
+        }
+        EntryId::new(self.secs, self.counter, fastrand::u16(..))
+    }
+
+    /// An id for an event at `secs`: the clock's when that's now, otherwise one with a random
+    /// counter, as the clock has nothing to say about other times.
+    pub fn at(&mut self, secs: u64, now: u64) -> EntryId {
+        if secs == now {
+            return self.next(now);
+        }
+        EntryId::new(secs, fastrand::u16(..), fastrand::u16(..))
+    }
+
+    /// An id for something happening now that has to sort after `min`: the clock's next one,
+    /// or, when `min` is ahead of it (dated too far in the future to be observed), one right
+    /// after `min`, which leaves the clock as it was.
+    pub fn next_after(&mut self, min: EntryId, now: u64) -> EntryId {
+        let id = self.next(now);
+        if id > min {
+            return id;
+        }
+        let (secs, counter) = if min.counter() == EntryId::MAX_COUNTER {
+            (min.secs() + 1, 0)
+        } else {
+            (min.secs(), min.counter() + 1)
+        };
+        EntryId::new(secs, counter, fastrand::u16(..))
+    }
+
+    /// The newest time the clock gave out or saw, as an id.
+    pub fn latest(&self) -> EntryId {
+        EntryId::new(self.secs, self.counter, 0)
+    }
+
+    /// Moves the clock past an id made elsewhere, unless it's too far in the future.
+    pub fn observe(&mut self, id: EntryId, now: u64) {
+        if id.secs() > now + Self::MAX_DRIFT {
+            return;
+        }
+        if (id.secs(), id.counter()) > (self.secs, self.counter) {
+            self.secs = id.secs();
+            self.counter = id.counter();
+        }
+    }
+}
+
+/// One version of an entry. Entries are never changed in place: editing one adds a version
+/// with the same id and a newer `version`, and deleting one adds a `void` version. Every peer
+/// keeps every version; the newest one (by version, then author, then content) is the entry.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Entry {
     pub id: EntryId,
-    /// when the event happened, as reported (seconds since the unix epoch). Entries are applied
-    /// in `(when, id)` order.
-    pub when: u64,
-    pub author: Author,
+    /// When this version was published, from its author's clock like ids are (so it sorts
+    /// after every version its author had seen), whereas the id says when the event happened.
+    /// An entry made as its event happens is published then: its first version is its id.
+    pub version: EntryId,
+    /// who made this version
+    pub author: PeerPrefix,
     pub kind: String,
     pub values: Vec<(String, rmpv::Value)>,
-    /// set on tombstones: this entry deletes the entry with that id, and has no other effect
-    pub deletes: Option<EntryId>,
+    /// this version deletes the entry: it has no kind nor values, and isn't applied
+    pub void: bool,
+}
+
+/// Bytes of a version key: version, id, author, content hash.
+pub const VERSION_KEY_LEN: usize = 8 + 8 + 8 + 8;
+
+impl Entry {
+    /// When the event happened, in seconds since the unix epoch.
+    pub fn when(&self) -> u64 {
+        self.id.secs()
+    }
+
+    /// Identifies this version among all versions of all entries, and sorts them by when they
+    /// were published. The content hash settles versions that are otherwise the same, which
+    /// only a misbehaving peer makes.
+    pub fn version_key(&self) -> [u8; VERSION_KEY_LEN] {
+        let mut key = [0u8; VERSION_KEY_LEN];
+        key[..8].copy_from_slice(&self.version.to_bytes());
+        key[8..16].copy_from_slice(&self.id.to_bytes());
+        key[16..24].copy_from_slice(&self.author.0);
+        key[24..].copy_from_slice(&self.content_hash());
+        key
+    }
+
+    fn content_hash(&self) -> [u8; 8] {
+        let content = rmp_serde::to_vec(&(&self.kind, &self.values, self.void))
+            .expect("entry contents always encode");
+        // FNV-1a: stable everywhere, and only has to tell apart contents of the same version
+        let mut hash: u64 = 0xcbf29ce484222325;
+        for byte in content {
+            hash ^= byte as u64;
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        hash.to_be_bytes()
+    }
+}
+
+/// An entry version as a peer stores it: with who it came from and when.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StoredEntry {
+    pub entry: Entry,
+    /// the peer it was received from (this peer for the versions it made)
+    pub from: PeerPrefix,
+    /// when it was stored here, in seconds since the unix epoch
+    pub stored_at: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -153,38 +280,48 @@ pub struct EntryValueOutput {
 pub struct EntryOutput {
     pub id: String,
     pub when: u64,
+    pub version: String,
     pub author: String,
     pub kind: String,
     pub values: Vec<EntryValueOutput>,
-    pub deletes: Option<String>,
+    pub void: bool,
+}
+
+pub fn values_to_json(values: &[(String, rmpv::Value)]) -> Vec<EntryValueOutput> {
+    values
+        .iter()
+        .map(|(key, value)| EntryValueOutput {
+            key: key.clone(),
+            value: rmp_json::rmp_value_to_json_value(value),
+        })
+        .collect()
 }
 
 pub fn entry_to_json(entry: Entry) -> EntryOutput {
-    let values = entry
-        .values
-        .into_iter()
-        .map(|(key, value)| EntryValueOutput {
-            key,
-            value: rmp_json::rmp_value_to_json_value(&value),
-        })
-        .collect();
-
     EntryOutput {
-        id: entry.id.0,
-        when: entry.when,
+        id: entry.id.to_string(),
+        when: entry.when(),
+        version: entry.version.to_string(),
         author: entry.author.to_hex(),
+        values: values_to_json(&entry.values),
         kind: entry.kind,
-        values,
-        deletes: entry.deletes.map(|id| id.0),
+        void: entry.void,
     }
 }
 
 impl std::fmt::Display for Entry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if let Some(target) = &self.deletes {
-            return writeln!(f, "Entry {} deletes {}", self.id, target);
+        if self.void {
+            return writeln!(f, "Entry {} v{} (deleted)", self.id, self.version);
         }
-        writeln!(f, "Entry {} [{}] at {}", self.id, self.kind, self.when)?;
+        writeln!(
+            f,
+            "Entry {} v{} [{}] at {}",
+            self.id,
+            self.version,
+            self.kind,
+            self.when()
+        )?;
 
         if self.values.is_empty() {
             writeln!(f, "  values: (none)")?;
@@ -383,31 +520,35 @@ mod tests {
     use super::*;
     use rmpv::Value;
 
+    fn entry(values: Vec<(String, Value)>) -> Entry {
+        Entry {
+            id: EntryId::new(12345, 0, 1),
+            version: EntryId::new(12345, 0, 1),
+            author: PeerPrefix::default(),
+            kind: "test".to_string(),
+            values,
+            void: false,
+        }
+    }
+
     #[test]
     fn test_get_value() {
-        let entry = Entry {
-            id: EntryId("c1".into()),
-            when: 12345,
-            author: Author::default(),
-            deletes: None,
-            kind: "test".to_string(),
-            values: vec![
-                ("name".to_string(), Value::String("Alice".into())),
-                ("age".to_string(), Value::Integer(30.into())),
-                ("height".to_string(), Value::F64(5.8)),
-                ("active".to_string(), Value::Boolean(true)),
-                (
-                    "scores".to_string(),
-                    Value::Array(vec![
-                        Value::Integer(85.into()),
-                        Value::Integer(92.into()),
-                        Value::Integer(78.into()),
-                    ]),
-                ),
-                ("data".to_string(), Value::Binary(vec![1, 2, 3, 4])),
-                ("empty".to_string(), Value::Nil),
-            ],
-        };
+        let entry = entry(vec![
+            ("name".to_string(), Value::String("Alice".into())),
+            ("age".to_string(), Value::Integer(30.into())),
+            ("height".to_string(), Value::F64(5.8)),
+            ("active".to_string(), Value::Boolean(true)),
+            (
+                "scores".to_string(),
+                Value::Array(vec![
+                    Value::Integer(85.into()),
+                    Value::Integer(92.into()),
+                    Value::Integer(78.into()),
+                ]),
+            ),
+            ("data".to_string(), Value::Binary(vec![1, 2, 3, 4])),
+            ("empty".to_string(), Value::Nil),
+        ]);
 
         // Test string extraction
         let name: Option<String> = entry.get_value("name");
@@ -453,20 +594,71 @@ mod tests {
     }
 
     #[test]
-    fn test_entry_id() {
-        assert!("ckabc123".parse::<EntryId>().is_ok());
-        assert!("Xabc".parse::<EntryId>().is_err());
-        assert!(EntryId::MIN < "c0" && "czzzzzzzz" < EntryId::MAX);
+    fn id_layout() {
+        let id = EntryId::new(EntryId::MAX_SECS, EntryId::MAX_COUNTER, 0xffff);
+        assert_eq!(id.0, u64::MAX);
+        let id = EntryId::new(1_700_000_000, 5, 0xabcd);
+        assert_eq!(
+            (id.secs(), id.counter(), id.random()),
+            (1_700_000_000, 5, 0xabcd)
+        );
+        assert_eq!(id.to_string().parse::<EntryId>().unwrap(), id);
+        assert_eq!(EntryId::from_bytes(&id.to_bytes()), Some(id));
+        assert!("xyz".parse::<EntryId>().is_err());
+        assert!("0123456789abcdef0".parse::<EntryId>().is_err());
+        // ids sort by time first
+        assert!(EntryId::new(10, 9, 0xffff) < EntryId::new(11, 0, 0));
+    }
 
-        let entry = Entry {
-            id: EntryId("cabc".into()),
-            when: 1,
-            author: Author([7; 32]),
-            kind: "k".into(),
-            values: vec![],
-            deletes: Some(EntryId("cdef".into())),
+    #[cfg(feature = "ids")]
+    #[test]
+    fn hlc_is_monotonic() {
+        let mut hlc = Hlc::new();
+        let a = hlc.next(100);
+        // the wall clock went back
+        let b = hlc.next(90);
+        assert!(b > a && b.secs() == 100 && b.counter() == 1);
+        // ahead of what others made, but not of the far future
+        hlc.observe(EntryId::new(120, 7, 0), 100);
+        let c = hlc.next(100);
+        assert_eq!((c.secs(), c.counter()), (120, 8));
+        hlc.observe(EntryId::new(10_000, 0, 0), 100);
+        assert_eq!(hlc.next(100).secs(), 120);
+        // backdated events keep their time
+        assert_eq!(hlc.at(50, 100).secs(), 50);
+        // after an id the clock didn't observe, without moving the clock
+        let far = EntryId::new(10_000, EntryId::MAX_COUNTER, 0);
+        let after = hlc.next_after(far, 100);
+        assert!(after > far && after.secs() == 10_001);
+        assert_eq!(hlc.next(100).secs(), 120);
+        assert!(hlc.next_after(EntryId::new(50, 0, 0), 100).secs() == 120);
+    }
+
+    #[test]
+    fn versions_sort_by_when_they_were_published() {
+        let original = entry(vec![]);
+        let edit = Entry {
+            version: EntryId::new(20000, 0, 0),
+            author: PeerPrefix([9; 8]),
+            ..original.clone()
         };
-        let bytes = rmp_serde::to_vec(&entry).unwrap();
-        assert_eq!(rmp_serde::from_slice::<Entry>(&bytes).unwrap(), entry);
+        let other_edit = Entry {
+            kind: "other".into(),
+            ..edit.clone()
+        };
+        // an older entry's newer version
+        let older = Entry {
+            id: EntryId::new(100, 0, 0),
+            version: EntryId::new(15000, 0, 0),
+            ..original.clone()
+        };
+        assert!(original.version_key() < older.version_key());
+        assert!(older.version_key() < edit.version_key());
+        assert_ne!(edit.version_key(), other_edit.version_key());
+        assert_eq!(edit.version_key()[..8], edit.version.to_bytes());
+        assert_eq!(edit.version_key()[8..16], original.id.to_bytes());
+
+        let bytes = rmp_serde::to_vec(&edit).unwrap();
+        assert_eq!(rmp_serde::from_slice::<Entry>(&bytes).unwrap(), edit);
     }
 }

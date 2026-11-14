@@ -1,23 +1,22 @@
 //! Runs a sync session (see [`ribolita::sync`]) over any byte stream.
 //!
-//! Frames are a little-endian `u32` length followed by messagepack. A stream starts with the
-//! initiator's [`Hello`], naming the program to sync, and the responder's [`HelloReply`]. Then
-//! peers alternate [`Turn`]s, the initiator first. A peer that receives an empty turn and has
-//! nothing left to send ends the session by closing its side; the other peer then reads
-//! end-of-stream.
+//! Frames are a little-endian `u32` length followed by messagepack. Peers alternate [`Turn`]s,
+//! the initiator first. A peer that receives an empty turn and has nothing left to send ends
+//! the session by closing its side; the other peer then reads end-of-stream.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-use ribolita::sync::{self, Turn};
+use ribolita::sync::{self, Key, Turn};
 use ribolita::{RunEnvironment, Store};
-use ribolita_common::entry::EntryId;
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use ribolita_common::entry::PeerPrefix;
+use serde::{Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 pub type SharedEnv<S> = Arc<Mutex<RunEnvironment<S>>>;
 
-const MAX_FRAME: usize = 32 * 1024 * 1024;
+/// Big enough for a program's WASM.
+const MAX_FRAME: usize = 64 * 1024 * 1024;
 /// Entries per turn; the rest are sent in later turns.
 const MAX_ENTRIES_PER_TURN: usize = 256;
 
@@ -26,19 +25,6 @@ pub struct SyncStats {
     /// entries received that were new and got stored
     pub received: usize,
     pub sent: usize,
-}
-
-/// Opens a stream: which program to sync, and the credentials to do so.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Hello {
-    pub program: String,
-    pub token: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct HelloReply {
-    /// why the responder refuses the session, if it does
-    pub error: Option<String>,
 }
 
 pub async fn write_frame<T: Serialize>(
@@ -74,16 +60,17 @@ fn lock<S: Store>(env: &SharedEnv<S>) -> std::sync::MutexGuard<'_, RunEnvironmen
     env.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Reconciles the local log with the peer's over `r`/`w`. Received entries are stored but not
-/// applied: call [`RunEnvironment::catch_up`] afterwards.
+/// Reconciles the local log with the peer's over `r`/`w`. Received versions are stored as
+/// coming from `peer`, but not applied: call [`RunEnvironment::catch_up`] afterwards.
 pub async fn sync_session<S: Store + 'static>(
     env: &SharedEnv<S>,
     mut r: impl AsyncRead + Unpin,
     mut w: impl AsyncWrite + Unpin,
     initiator: bool,
+    peer: PeerPrefix,
 ) -> anyhow::Result<SyncStats> {
     let mut stats = SyncStats::default();
-    let mut outbox: VecDeque<EntryId> = VecDeque::new();
+    let mut outbox: VecDeque<Key> = VecDeque::new();
 
     if initiator {
         let ranges = sync::initial_ranges(&*lock(env))?;
@@ -110,18 +97,18 @@ pub async fn sync_session<S: Store + 'static>(
         let reply = {
             let mut env = lock(env);
             if !turn.entries.is_empty() {
-                stats.received += env.store_entries(turn.entries)?.len();
+                stats.received += env.store_entries(turn.entries, peer)?.len();
             }
             let outcome = sync::reconcile(&*env, &turn.ranges)?;
             outbox.extend(turn.want);
             outbox.extend(outcome.send);
-            let ids: Vec<EntryId> = outbox
+            let keys: Vec<Key> = outbox
                 .drain(..outbox.len().min(MAX_ENTRIES_PER_TURN))
                 .collect();
             Turn {
                 ranges: outcome.ranges,
                 want: outcome.want,
-                entries: env.entries_for_sync(&ids)?,
+                entries: env.entries_for_sync(&keys)?,
             }
         };
         stats.sent += reply.entries.len();
@@ -137,13 +124,17 @@ pub async fn sync_session<S: Store + 'static>(
 mod tests {
     use super::*;
     use ribolita::{MemStore, Query, testing::COUNTER_WAT};
-    use ribolita_common::entry::{Author, Entry};
+    use ribolita_common::entry::Entry;
 
-    fn env(author: u8) -> SharedEnv<MemStore> {
+    fn prefix(peer: u8) -> PeerPrefix {
+        PeerPrefix([peer; 8])
+    }
+
+    fn env(peer: u8) -> SharedEnv<MemStore> {
         let mut env = RunEnvironment::new(
             std::path::Path::new(""),
             COUNTER_WAT.as_bytes(),
-            Author([author; 32]),
+            prefix(peer),
         )
         .unwrap();
         env.snapshot_interval = 50;
@@ -154,9 +145,10 @@ mod tests {
         let (a_io, b_io) = tokio::io::duplex(64 * 1024);
         let (a_r, a_w) = tokio::io::split(a_io);
         let (b_r, b_w) = tokio::io::split(b_io);
+        let (pa, pb) = (lock(a).peer(), lock(b).peer());
         let (sa, sb) = tokio::join!(
-            sync_session(a, a_r, a_w, true),
-            sync_session(b, b_r, b_w, false)
+            sync_session(a, a_r, a_w, true, pb),
+            sync_session(b, b_r, b_w, false, pa)
         );
         lock(a).catch_up().unwrap();
         lock(b).catch_up().unwrap();
@@ -206,23 +198,33 @@ mod tests {
 
     #[tokio::test]
     async fn edits_and_deletes_converge() {
-        let (a, b) = (env(1), env(2));
+        let (a, b, c) = (env(1), env(2), env(3));
         let x = lock(&a).add("x".into(), vec![], Some(10)).unwrap();
         let y = lock(&a).add("y".into(), vec![], Some(20)).unwrap();
         sync(&a, &b).await;
 
-        // both edit `x` offline: each edit deletes it and adds a replacement, so both
-        // replacements survive. b also deletes `y`.
-        lock(&a).edit(&x.id, None, "from-a".into(), vec![]).unwrap();
-        lock(&b).edit(&x.id, None, "from-b".into(), vec![]).unwrap();
-        lock(&b).delete(&y.id).unwrap();
+        // both edit `x` offline: the one published last wins on both. b also deletes `y`
+        let (from_a, _) = lock(&a).edit(x.id, "from-a".into(), vec![]).unwrap();
+        let (from_b, _) = lock(&b).edit(x.id, "from-b".into(), vec![]).unwrap();
+        lock(&b).delete(y.id).unwrap();
         sync(&b, &a).await;
 
         assert_eq!(all(&a), all(&b));
         assert_eq!(state(&a), state(&b));
         let kinds: Vec<String> = all(&a).into_iter().map(|e| e.kind).collect();
-        assert_eq!(kinds.len(), 2);
-        assert!(kinds.contains(&"from-a".to_string()) && kinds.contains(&"from-b".to_string()));
-        assert!(lock(&a).is_deleted(&y.id).unwrap());
+        // within the same second their clocks' random bits settle it
+        let last = std::cmp::max_by_key(from_a, from_b, |e| e.version_key());
+        assert_eq!(kinds, vec![last.kind]);
+        assert!(lock(&a).get_entry(y.id).unwrap().unwrap().void);
+
+        // every version travels, and peers remember who handed them each one
+        sync(&a, &c).await;
+        let history = lock(&c).history(x.id).unwrap();
+        assert_eq!(history.len(), 3);
+        assert!(history.iter().all(|v| v.from == prefix(1)));
+        let authors: Vec<PeerPrefix> = history.iter().map(|v| v.entry.author).collect();
+        assert_eq!(authors[0], prefix(1));
+        assert_eq!(authors[2], last.author);
+        assert_eq!(all(&a), all(&c));
     }
 }

@@ -10,22 +10,26 @@ pub type Visitor<'a> = dyn FnMut(&[u8], &[u8]) -> ControlFlow<()> + 'a;
 /// changing the state and moving snapshots happen in a single transaction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Table {
-    /// entry id (a cuid) => messagepack entry
+    /// version key (version, entry id, author, content hash) => messagepack stored entry: every
+    /// version, in the order they were published. Peers sync this table.
     Entries,
-    /// `when` (big-endian) ++ entry id => entry id: the order entries are applied in
-    Order,
+    /// the same keys with id and version swapped (see `id_key`) => nothing: the versions by
+    /// entry, entries in the order of their ids (when their events happened, which is the order
+    /// they're applied in), and each entry's versions in the order they were published, so an
+    /// id's last version is the entry.
+    Ids,
     /// encoded state path => messagepack value
     State,
     /// length-prefixed order key of the snapshot ++ encoded state path => messagepack value
     Snapshots,
-    /// bookkeeping: applied tip, dirty marker, snapshot index
+    /// bookkeeping: applied tip, dirty marker, snapshot index, rejected entries
     Meta,
 }
 
 impl Table {
     pub const ALL: [Table; 5] = [
         Table::Entries,
-        Table::Order,
+        Table::Ids,
         Table::State,
         Table::Snapshots,
         Table::Meta,
@@ -34,7 +38,7 @@ impl Table {
     pub fn name(self) -> &'static str {
         match self {
             Table::Entries => "entries",
-            Table::Order => "order",
+            Table::Ids => "ids",
             Table::State => "state",
             Table::Snapshots => "snapshots",
             Table::Meta => "meta",

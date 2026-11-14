@@ -3,12 +3,22 @@ name = "ribolita_node"
 version.workspace = true
 edition.workspace = true
 
+[features]
+# reach peers nearby over Bluetooth Low Energy. iroh-ble-transport (and blew, under it) are
+# AGPL-3.0-or-later, which then covers what links them.
+ble = ["dep:iroh-ble-transport"]
+
 [dependencies]
 anyhow = { workspace = true }
 iroh = "1.3"
+iroh-tickets = "1"
+iroh-mdns-address-lookup = "0.6"
+iroh-ble-transport = { version = "0.5.1-beta.7", optional = true }
+n0-future = "0.3"
 ribolita = { path = "../core", default-features = false }
 ribolita_common = { path = "../common" }
 rmp-serde = { workspace = true }
+serde_bytes = "0.11"
 tokio = { workspace = true }
 serde = { workspace = true }
 

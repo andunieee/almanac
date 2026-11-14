@@ -6,8 +6,12 @@ use std::collections::{HashMap, HashSet};
 pub struct EditableEntry {
     /// the entry's id when it was loaded, used to match edits to entries
     pub id: String,
-    /// when the event happened, in seconds since the unix epoch
+    /// when the event happened, in seconds since the unix epoch. Changing it makes another
+    /// entry: the id says when it happened
     pub when: u64,
+    /// the version loaded, which says when it was published (informative)
+    #[serde(default)]
+    pub version: String,
     pub kind: String,
     pub values: HashMap<String, serde_json::Value>,
 
@@ -18,6 +22,7 @@ pub struct EditableEntry {
 impl From<Entry> for EditableEntry {
     fn from(entry: Entry) -> Self {
         let id = entry.id.to_string();
+        let when = entry.when();
         let mut values: HashMap<String, serde_json::Value> =
             HashMap::with_capacity(entry.values.len());
 
@@ -51,7 +56,8 @@ impl From<Entry> for EditableEntry {
 
         EditableEntry {
             id,
-            when: entry.when,
+            when,
+            version: entry.version.to_string(),
             kind: entry.kind,
             values,
             is_atomic,

@@ -1,0 +1,7 @@
+.gradle/
+.kotlin/
+**/build/
+local.properties
+# built by build-native.sh
+app/src/main/jniLibs/
+app/blew-kt/

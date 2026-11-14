@@ -5,9 +5,9 @@ use axum::{
     extract::{Path, Query, State as AxumState},
     http::{HeaderMap, header::AUTHORIZATION},
 };
-use ribolita::{MdbxStore, Query as EntriesQuery, RunEnvironment, RunError};
+use ribolita::{MdbxStore, ProgramHash, Query as EntriesQuery, RunEnvironment, RunError};
 use ribolita_common::{
-    entry::{Author, EntryId, EntryOutput, entry_to_json},
+    entry::{EntryId, EntryOutput, PeerPrefix, entry_to_json},
     rmp_json,
 };
 use serde::{Deserialize, Serialize};
@@ -24,7 +24,7 @@ pub(crate) struct AppState {
     pub(crate) data_dir: PathBuf,
     pub(crate) api_keys: RwLock<HashMap<String, String>>,
     /// entries created through the API are attributed to the server
-    pub(crate) author: Author,
+    pub(crate) author: PeerPrefix,
     /// one open environment per program: databases can't be opened twice in a process, and
     /// entries of a program must be processed one at a time
     pub(crate) envs: Mutex<HashMap<String, Arc<Mutex<Env>>>>,
@@ -35,11 +35,26 @@ pub(crate) struct AppState {
 
 impl AppState {
     /// Pushes a program's changes to the peers it's synced with.
-    fn sync(&self, program: &str) {
-        if let Some(node) = self.node.get() {
-            let program = Some(program.to_string());
+    fn sync(&self, program_id: &str) {
+        if let (Some(node), Some(program)) = (self.node.get(), self.program_hash(program_id)) {
+            let program = Some(program);
             node.send(ribolita_node::net::Cmd::Sync { program }).ok();
         }
+    }
+
+    /// The hash of a program's current module, which peers sync it by.
+    pub(crate) fn program_hash(&self, program_id: &str) -> Option<ProgramHash> {
+        let program = programs::load_program(&self.data_dir, program_id).ok()?;
+        Some(ProgramHash::of(&std::fs::read(&program.wasm_path).ok()?))
+    }
+
+    /// The program whose current module has this hash.
+    pub(crate) fn program_by_hash(&self, hash: &ProgramHash) -> Result<String, ApiError> {
+        programs::list_programs(&self.data_dir)?
+            .into_iter()
+            .map(|p| p.id)
+            .find(|id| self.program_hash(id).as_ref() == Some(hash))
+            .ok_or_else(|| ApiError::not_found("program not found"))
     }
 
     pub(crate) fn env(&self, program_id: &str) -> Result<Arc<Mutex<Env>>, ApiError> {
@@ -145,7 +160,8 @@ pub(crate) async fn entry(
 }
 
 /// Replaces the program's wasm module (raw request body) and rebuilds its state from the log.
-/// If any entry fails under the new module, the old one is kept and nothing changes.
+/// If any entry fails under the new module, the old one is kept and nothing changes. Peers sync
+/// the program by its module's hash, so from then on it syncs with those that have the new one.
 pub(crate) async fn update_program(
     AxumState(state): AxumState<Arc<AppState>>,
     Path(program_id): Path<String>,

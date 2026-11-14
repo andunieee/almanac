@@ -1,0 +1,232 @@
+//! The Ribolita app (Freya, over app_core): the desktop window and the Android activity's
+//! native side. Everything it does happens in app_core; this draws what that says, and reports
+//! what the user does back to it.
+
+mod elements;
+mod entries;
+pub mod model;
+mod peers;
+pub mod platform;
+mod programs;
+mod theme;
+mod widgets;
+
+use freya::prelude::*;
+
+use crate::{
+    elements::ui_content,
+    entries::EntriesScreen,
+    model::{Model, Snapshot, use_model},
+    peers::PeersScreen,
+    platform::use_insets,
+    programs::ProgramsScreen,
+    theme::{use_init_palette, use_palette},
+    widgets::*,
+};
+
+/// How to open the app, as root context; the platform's defaults without it.
+#[derive(Clone, Debug, Default)]
+pub struct Options {
+    /// where its data lives
+    pub data_dir: Option<String>,
+    /// whether to reach peers over Bluetooth; asked of the platform when missing
+    pub bluetooth: Option<bool>,
+}
+
+/// The whole app: opens it, then shows it, or what kept it from opening.
+pub fn app() -> impl IntoElement {
+    platform::use_init_platform();
+    let p = use_init_palette();
+    let insets = use_insets();
+    let options = use_try_consume::<Options>().unwrap_or_default();
+    let snapshot = use_state(|| None::<Snapshot>);
+    let mut model = use_state(|| None::<Model>);
+    let mut failed = use_state(|| None::<String>);
+    use_hook(move || {
+        spawn(async move {
+            let bluetooth = match options.bluetooth {
+                Some(bluetooth) => bluetooth,
+                None => platform::bluetooth().await,
+            };
+            let data_dir = options.data_dir.or_else(platform::data_dir);
+            match model::open(data_dir, bluetooth) {
+                Ok((app, changes)) => {
+                    let opened = Model::new(app, snapshot);
+                    model.set(Some(opened.clone()));
+                    opened.follow(changes).await;
+                }
+                Err(err) => failed.set(Some(err)),
+            }
+        });
+    });
+
+    let body: Element = match (&*model.read(), &*failed.read()) {
+        (Some(model), _) => Shell(model.clone()).into(),
+        (None, Some(err)) => rect()
+            .expanded()
+            .padding(24.)
+            .child(text(format!("Couldn't open the app: {err}")))
+            .into(),
+        (None, None) => rect()
+            .expanded()
+            .center()
+            .child(CircularLoader::new())
+            .into(),
+    };
+    rect()
+        .expanded()
+        .background(p.bg)
+        .color(p.text)
+        .font_size(14.)
+        .padding((insets.top, insets.right, insets.bottom, insets.left))
+        .child(body)
+}
+
+const SECTIONS: [&str; 4] = ["Program", "Entries", "Peers", "Programs"];
+
+#[derive(PartialEq)]
+struct Shell(Model);
+
+impl Component for Shell {
+    fn render(&self) -> impl IntoElement {
+        use_provide_context(|| self.0.clone());
+        let p = use_palette();
+        let mut section = use_state(|| 0usize);
+        let on_key = move |e: Event<KeyboardEventData>| {
+            if platform::is_back(&e.key) {
+                if section() != 0 {
+                    section.set(0);
+                } else {
+                    platform::leave();
+                }
+            }
+        };
+        let labels: Vec<String> = SECTIONS.iter().map(|s| s.to_string()).collect();
+        let content: Element = match section() {
+            0 => ProgramScreen.into(),
+            1 => EntriesScreen.into(),
+            2 => PeersScreen.into(),
+            _ => ProgramsScreen.into(),
+        };
+
+        rect()
+            .expanded()
+            .content(Content::flex())
+            .on_global_key_down(on_key)
+            .child(ProgramPicker {
+                on_picked: EventHandler::new(move |()| section.set(0)),
+            })
+            .child(tab_bar(&p, &labels, section(), move |i| section.set(i)))
+            .child(
+                ScrollView::new()
+                    .width(Size::fill())
+                    .height(Size::flex(1.))
+                    .child(
+                        rect()
+                            .width(Size::fill())
+                            .cross_align(Alignment::center())
+                            .child(
+                                rect()
+                                    .width(Size::fill())
+                                    .max_width(Size::px(760.))
+                                    .padding(16.)
+                                    .spacing(16.)
+                                    .child(content),
+                            ),
+                    ),
+            )
+    }
+}
+
+/// The selected program's name, which opens a menu to switch to another.
+#[derive(PartialEq)]
+struct ProgramPicker {
+    on_picked: EventHandler<()>,
+}
+
+impl Component for ProgramPicker {
+    fn render(&self) -> impl IntoElement {
+        let model = use_model();
+        let snapshot = model.read();
+        let Some(snapshot) = snapshot.as_ref() else {
+            return rect();
+        };
+        let name = snapshot
+            .view
+            .program
+            .clone()
+            .unwrap_or_else(|| "No program".into());
+        let current = label()
+            .font_size(18.)
+            .font_weight(FontWeight::SEMI_BOLD)
+            .text(name);
+        rect()
+            .width(Size::fill())
+            .padding((8., 12.))
+            .child(if snapshot.programs.is_empty() {
+                current.into_element()
+            } else {
+                Select::new()
+                    .selected_item(current)
+                    .children(snapshot.programs.iter().map(|program| {
+                        let (model, hash, on_picked) =
+                            (model.clone(), program.hash.clone(), self.on_picked.clone());
+                        MenuItem::new()
+                            .selected(program.selected)
+                            .on_press(move |_| {
+                                model.select_program(&hash);
+                                on_picked.call(());
+                            })
+                            .child(program.name.clone())
+                            .into_element()
+                    }))
+                    .into_element()
+            })
+    }
+}
+
+/// The selected program's own UI, and what went wrong with it lately.
+#[derive(PartialEq)]
+struct ProgramScreen;
+
+impl Component for ProgramScreen {
+    fn render(&self) -> impl IntoElement {
+        let p = use_palette();
+        let model = use_model();
+        let snapshot = model.read();
+        let Some(snapshot) = snapshot.as_ref() else {
+            return rect();
+        };
+        let view = &snapshot.view;
+        rect()
+            .width(Size::fill())
+            .spacing(16.)
+            .child(ui_content(&view.ui, &model, p))
+            .maybe(!view.status.is_empty(), |el| {
+                el.child(small(view.status.clone(), p.text_muted))
+            })
+    }
+}
+
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+fn android_main(droid_app: winit::platform::android::activity::AndroidApp) {
+    use freya::android::AndroidPlugin;
+    use freya_winit::renderer::NativeEvent;
+    use winit::{event_loop::EventLoop, platform::android::EventLoopBuilderExtAndroid};
+
+    android_logger::init_once(
+        android_logger::Config::default().with_max_level(log::LevelFilter::Info),
+    );
+    platform::android::init(droid_app.clone());
+    let event_loop = EventLoop::<NativeEvent>::with_user_event()
+        .with_android_app(droid_app.clone())
+        .build()
+        .expect("the event loop");
+    launch(
+        LaunchConfig::new()
+            .with_plugin(AndroidPlugin::new(droid_app))
+            .with_window(WindowConfig::new(app))
+            .with_event_loop(event_loop),
+    )
+}

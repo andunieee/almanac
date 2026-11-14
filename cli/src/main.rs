@@ -1,8 +1,11 @@
 use anyhow::anyhow;
 use clap::{Parser, Subcommand};
 use mimalloc::MiMalloc;
-use ribolita::{ApplyReport, MdbxStore, Query, RunEnvironment};
-use ribolita_common::{entry::EntryId, rmp_json};
+use ribolita::{ApplyReport, MdbxStore, ProgramHash, Query, RunEnvironment};
+use ribolita_common::{
+    entry::{EntryId, from_hex, to_hex, values_to_json},
+    rmp_json,
+};
 use std::io::Write;
 
 mod editable_entry;
@@ -68,6 +71,10 @@ enum Commands {
         #[arg(long)]
         edit: bool,
     },
+    /// every version of an entry, oldest first: who made it, and who it came from
+    History { id: EntryId },
+    /// make an older version of an entry (by its key, from `history`) the entry again
+    Revert { id: EntryId, key: String },
     /// apply entries that were stored but not applied yet
     CatchUp,
     /// run the program's UI in the terminal: its elements are printed, and commands read from
@@ -75,14 +82,12 @@ enum Commands {
     Ui,
     /// rebuild the state from scratch by running every entry through the program again
     Replay,
-    /// sync the entries with a peer (another device, or a server) over iroh, once
+    /// sync the entries with a peer (another device, or a server) that has the same program
+    /// (the same .wasm), over iroh, once
     Sync {
-        /// the peer's iroh node id
+        /// the peer's iroh node id, or a ticket
         #[arg(long)]
         peer: String,
-        /// the program's id on the peer
-        #[arg(long)]
-        program: String,
         /// for servers: the program's api key
         #[arg(long)]
         token: Option<String>,
@@ -94,11 +99,11 @@ enum Commands {
 
 type Env = RunEnvironment<MdbxStore>;
 
-fn load_env(cli: &Cli) -> anyhow::Result<Env> {
+fn load_env(cli: &Cli) -> anyhow::Result<(Env, Vec<u8>)> {
     let wasm = std::fs::read(&cli.filename)?;
-    let author =
-        ribolita_node::net::author_of(&ribolita_node::net::load_or_create_secret(&cli.dir)?);
-    Ok(RunEnvironment::new(&cli.dir, &wasm, author)?)
+    let secret = ribolita_node::net::load_or_create_secret(&cli.dir)?;
+    let peer = ribolita_node::net::prefix_of(&secret.public());
+    Ok((RunEnvironment::new(&cli.dir, &wasm, peer)?, wasm))
 }
 
 fn print_report(report: &ApplyReport) -> anyhow::Result<()> {
@@ -122,7 +127,7 @@ fn parse_key_val(s: &str) -> Result<(String, rmpv::Value), anyhow::Error> {
 
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
-    let mut env = load_env(&cli)?;
+    let (mut env, wasm) = load_env(&cli)?;
 
     match cli.command {
         Commands::Entry { when, kind, data } => {
@@ -136,23 +141,29 @@ fn main() -> anyhow::Result<()> {
         Commands::Ui => ui::run(&mut env)?,
         Commands::Sync {
             peer,
-            program,
             token,
             timeout,
         } => {
             use ribolita_node::net;
             let secret = net::load_or_create_secret(&cli.dir)?;
-            let env = std::sync::Arc::new(std::sync::Mutex::new(env));
-            let host = net::SingleProgram {
-                program: program.clone(),
-                env,
+            let program = ProgramHash::of(&wasm);
+            let info = net::ProgramInfo {
+                hash: program,
+                name: cli.filename.clone(),
+                size: wasm.len() as u64,
             };
-            let (node, events) = net::spawn(host, secret);
+            let host = net::SingleProgram {
+                info,
+                wasm: std::sync::Arc::new(wasm),
+                env: std::sync::Arc::new(std::sync::Mutex::new(env)),
+            };
+            let (node, events) = net::spawn(host, secret, net::Options::default());
+            let tokens: Vec<(ProgramHash, String)> =
+                token.map(|t| (program, t)).into_iter().collect();
             node.cmd_tx
                 .send(net::Cmd::Connect {
                     peer,
-                    program,
-                    token,
+                    tokens: tokens.clone(),
                 })
                 .map_err(|_| anyhow!("sync node stopped"))?;
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout);
@@ -160,21 +171,68 @@ fn main() -> anyhow::Result<()> {
                 let left = deadline.saturating_duration_since(std::time::Instant::now());
                 match events.recv_timeout(left) {
                     Ok(net::Event::Synced {
+                        program: synced,
                         received,
                         sent,
                         report,
                         ..
-                    }) => {
+                    }) if synced == program => {
                         writeln!(std::io::stderr(), "synced: {received} in, {sent} out")?;
                         print_report(&report)?;
                         break;
                     }
+                    Ok(net::Event::Catalog { programs, .. })
+                        if tokens.is_empty() && !programs.iter().any(|p| p.hash == program) =>
+                    {
+                        return Err(anyhow!(
+                            "the peer doesn't have this program ({})",
+                            program.short()
+                        ));
+                    }
+                    Ok(net::Event::Unreachable { error, .. }) => return Err(anyhow!(error)),
                     Ok(net::Event::Error(err)) => return Err(anyhow!(err)),
                     Ok(_) => {}
                     Err(_) => return Err(anyhow!("timed out")),
                 }
             }
             return Ok(());
+        }
+        Commands::History { id } => {
+            let versions: Vec<serde_json::Value> = env
+                .history(id)?
+                .into_iter()
+                .map(|stored| {
+                    let entry = &stored.entry;
+                    serde_json::json!({
+                        "key": to_hex(&entry.version_key()),
+                        "version": entry.version.to_string(),
+                        "published": entry.version.secs(),
+                        "author": entry.author.to_hex(),
+                        "from": stored.from.to_hex(),
+                        "stored_at": stored.stored_at,
+                        "deleted": entry.void,
+                        "kind": entry.kind,
+                        "values": values_to_json(&entry.values),
+                    })
+                })
+                .collect();
+            if versions.is_empty() {
+                return Err(anyhow!("entry {id} not found"));
+            }
+            if let Some(failure) = env.failure(id)? {
+                writeln!(std::io::stderr(), "the program rejects it: {failure}")?;
+            }
+            writeln!(std::io::stdout(), "{}", serde_yaml::to_string(&versions)?)?;
+        }
+        Commands::Revert { id, key } => {
+            let key = from_hex(&key).ok_or_else(|| anyhow!("invalid version key"))?;
+            let (entry, report) = env.revert(id, &key)?;
+            print_report(&report)?;
+            writeln!(
+                std::io::stderr(),
+                "entry:{id} is version {} now",
+                entry.version
+            )?;
         }
         Commands::Replay => print_report(&env.replay()?)?,
         Commands::State { path } => {
@@ -233,17 +291,30 @@ fn main() -> anyhow::Result<()> {
                         let mut changed = changed.clone();
                         changed.is_atomic = orig.is_atomic.clone();
                         let (when, kind, values) = changed.to_parts();
-                        let (replacement, report) = env.edit(&id, Some(when), kind, values)?;
-                        print_report(&report)?;
-                        writeln!(
-                            std::io::stderr(),
-                            "replaced entry:{id} with {}",
-                            replacement.id
-                        )?;
+                        if when == orig.when {
+                            let (edit, report) = env.edit(id, kind, values)?;
+                            print_report(&report)?;
+                            writeln!(
+                                std::io::stderr(),
+                                "edited entry:{id}, now version {}",
+                                edit.version
+                            )?;
+                        } else {
+                            // the id says when it happened: another time is another entry
+                            let (replacement, report) =
+                                env.add_with_report(kind, values, Some(when))?;
+                            print_report(&report)?;
+                            print_report(&env.delete(id)?)?;
+                            writeln!(
+                                std::io::stderr(),
+                                "replaced entry:{id} with {}",
+                                replacement.id
+                            )?;
+                        }
                     }
                     Some(_) => {}
                     None => {
-                        print_report(&env.delete(&id)?)?;
+                        print_report(&env.delete(id)?)?;
                         writeln!(std::io::stderr(), "deleted entry:{id}")?;
                     }
                 }

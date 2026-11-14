@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["common", "core", "wasm_shared", "examples/*", "cli", "server", "node", "app_ffi"]
+members = ["common", "core", "wasm_shared", "examples/*", "cli", "server", "node", "app_core", "app"]
 
 [workspace.package]
 version = "0.1.0"
@@ -19,6 +19,5 @@ serde_json = "1"
 slotmap = "1"
 maplit = "1"
 chrono = "0.4"
-uniffi = "0.32"
 hypereffect = { git = "https://github.com/andunieee/hypereffect" }
 

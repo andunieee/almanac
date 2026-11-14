@@ -32,6 +32,10 @@ fn visit<K: TransactionKind>(
     };
     for row in iter {
         let (key, value) = row?;
+        // with no key at or after `from`, the cursor yields the last row instead of nothing
+        if key.as_slice() < from {
+            continue;
+        }
         if f(&key, &value).is_break() {
             break;
         }

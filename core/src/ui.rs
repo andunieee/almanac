@@ -121,7 +121,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
     pub fn add_requested(&mut self, request: &EntryRequest) -> Result<EntryOutcome, RunError> {
         let values = entry_values(&request.values);
         match self.add_with_report(request.kind.clone(), values, request.when) {
-            Ok((entry, _)) => Ok(EntryOutcome::Id(entry.id.0)),
+            Ok((entry, _)) => Ok(EntryOutcome::Id(entry.id.to_string())),
             Err(RunError::Rejected(reason)) => Ok(EntryOutcome::Error(reason)),
             Err(err) => Err(err),
         }
@@ -376,7 +376,7 @@ fn ui_linker<S: Store + 'static>(engine: &wasmtime::Engine) -> Result<Linker<UiD
 mod tests {
     use super::*;
     use crate::{MemStore, RunError};
-    use ribolita_common::entry::Author;
+    use ribolita_common::entry::PeerPrefix;
 
     /// A program whose UI handlers send a fixed message; whose hello asks for an entry; whose
     /// action handler echoes the action back (which isn't a valid message), reports an error,
@@ -417,7 +417,12 @@ mod tests {
 "#;
 
     fn env() -> RunEnvironment<MemStore> {
-        RunEnvironment::new(std::path::Path::new(""), UI_WAT.as_bytes(), Author([1; 32])).unwrap()
+        RunEnvironment::new(
+            std::path::Path::new(""),
+            UI_WAT.as_bytes(),
+            PeerPrefix([1; 8]),
+        )
+        .unwrap()
     }
 
     fn action(name: &str) -> Action {
@@ -491,7 +496,7 @@ mod tests {
         let env = RunEnvironment::<MemStore>::new(
             std::path::Path::new(""),
             crate::testing::COUNTER_WAT.as_bytes(),
-            Author([1; 32]),
+            PeerPrefix([1; 8]),
         )
         .unwrap();
         assert!(!env.has_ui());
