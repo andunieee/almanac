@@ -10,7 +10,7 @@ default = ["ble"]
 ble = ["ribolita_node/ble"]
 
 [dependencies]
-hypereffect = { workspace = true, features = ["client"] }
+hypereffect = { workspace = true }
 serde_json = { workspace = true }
 anyhow = { workspace = true }
 chrono = { workspace = true }

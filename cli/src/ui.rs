@@ -20,7 +20,7 @@ pub fn run<S: Store + 'static>(env: &mut RunEnvironment<S>) -> anyhow::Result<()
         .ui_session()?
         .ok_or_else(|| anyhow!("the program has no UI"))?;
     let mut client = Client::new();
-    client.hello(Map::new());
+    client.hello();
     let output = session.hello(&Map::new())?;
     drive(&mut session, env, &mut client, output)?;
     print(&mut client)?;

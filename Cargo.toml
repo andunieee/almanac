@@ -19,5 +19,5 @@ serde_json = "1"
 slotmap = "1"
 maplit = "1"
 chrono = "0.4"
-hypereffect = { git = "https://github.com/andunieee/hypereffect" }
+hypereffect = { git = "https://github.com/andunieee/hypereffect", tag = "rust/v0.7.0" }
 

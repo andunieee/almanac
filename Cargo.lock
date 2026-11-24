@@ -3444,8 +3444,8 @@ dependencies = [
 
 [[package]]
 name = "hypereffect"
-version = "0.1.0"
-source = "git+https://github.com/andunieee/hypereffect#8c90b5c9dba2a50adf8480a593974577b273f37d"
+version = "0.7.0"
+source = "git+https://github.com/andunieee/hypereffect?tag=rust%2Fv0.7.0#e774c9894dbc5c255c20a2bd43242d289158ecff"
 dependencies = [
  "cel",
  "serde",

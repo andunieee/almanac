@@ -7,7 +7,7 @@
 //! run, which may fire an [`Action`] for the program.
 
 use hypereffect::client::{Client, Resolved};
-use hypereffect::{Action, Component, Map, RendererMessage, ServerMessage, Value};
+use hypereffect::{Action, Component, RendererMessage, ServerMessage, Value};
 use std::collections::HashMap;
 
 /// What to draw: the root's children, and every visible element by id.
@@ -172,7 +172,7 @@ impl Renderer {
     /// A renderer that just said hello.
     pub fn new() -> Self {
         let mut client = Client::new();
-        client.hello(Map::new());
+        client.hello();
         Renderer {
             client,
             local: HashMap::new(),
