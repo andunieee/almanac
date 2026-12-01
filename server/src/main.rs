@@ -52,6 +52,7 @@ async fn main() -> anyhow::Result<()> {
         api_keys: tokio::sync::RwLock::new(api_keys),
         author: ribolita_node::net::prefix_of(&secret.public()),
         envs: Default::default(),
+        aliases: Default::default(),
         node_id: secret.public().to_string(),
         node: Default::default(),
     });

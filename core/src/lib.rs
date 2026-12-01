@@ -10,7 +10,7 @@ mod store_mdbx;
 #[cfg(feature = "backend-redb")]
 mod store_redb;
 
-pub use program::{ParseProgramHashError, ProgramHash};
+pub use program::{ModuleHash, ParseHexError, ProgramId};
 pub use run::{
     ApplyReport, DEFAULT_FUEL_PER_ENTRY, DEFAULT_MAX_MEMORY, DEFAULT_MAX_SNAPSHOTS,
     DEFAULT_SNAPSHOT_INTERVAL, Query, RawEntry, RunEnvironment, RunError, now_secs,

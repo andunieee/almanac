@@ -5,7 +5,7 @@ use axum::{
     extract::{Path, Query, State as AxumState},
     http::{HeaderMap, header::AUTHORIZATION},
 };
-use ribolita::{MdbxStore, ProgramHash, Query as EntriesQuery, RunEnvironment, RunError};
+use ribolita::{MdbxStore, ProgramId, Query as EntriesQuery, RunEnvironment, RunError};
 use ribolita_common::{
     entry::{EntryId, EntryOutput, PeerPrefix, entry_to_json},
     rmp_json,
@@ -28,6 +28,9 @@ pub(crate) struct AppState {
     /// one open environment per program: databases can't be opened twice in a process, and
     /// entries of a program must be processed one at a time
     pub(crate) envs: Mutex<HashMap<String, Arc<Mutex<Env>>>>,
+    /// other ids devices sync a program by (they have it as another program, made on their
+    /// own), which its api key let them
+    pub(crate) aliases: Mutex<HashMap<ProgramId, String>>,
     /// the server's iroh node id, which devices connect to
     pub(crate) node_id: String,
     pub(crate) node: OnceLock<tokio::sync::mpsc::UnboundedSender<ribolita_node::net::Cmd>>,
@@ -36,24 +39,40 @@ pub(crate) struct AppState {
 impl AppState {
     /// Pushes a program's changes to the peers it's synced with.
     fn sync(&self, program_id: &str) {
-        if let (Some(node), Some(program)) = (self.node.get(), self.program_hash(program_id)) {
-            let program = Some(program);
+        let Some(node) = self.node.get() else {
+            return;
+        };
+        let mut ids = self.sync_id(program_id).into_iter().collect::<Vec<_>>();
+        ids.extend(
+            self.aliases
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(_, program)| *program == program_id)
+                .map(|(id, _)| *id),
+        );
+        for id in ids {
+            let program = Some(id);
             node.send(ribolita_node::net::Cmd::Sync { program }).ok();
         }
     }
 
-    /// The hash of a program's current module, which peers sync it by.
-    pub(crate) fn program_hash(&self, program_id: &str) -> Option<ProgramHash> {
-        let program = programs::load_program(&self.data_dir, program_id).ok()?;
-        Some(ProgramHash::of(&std::fs::read(&program.wasm_path).ok()?))
+    /// The id of a program's log, which peers sync it by.
+    pub(crate) fn sync_id(&self, program_id: &str) -> Option<ProgramId> {
+        let env = self.env(program_id).ok()?;
+        let id = env.lock().unwrap_or_else(|p| p.into_inner()).program_id();
+        Some(id)
     }
 
-    /// The program whose current module has this hash.
-    pub(crate) fn program_by_hash(&self, hash: &ProgramHash) -> Result<String, ApiError> {
+    /// The program peers sync by `id`: its own, or an alias of it.
+    pub(crate) fn program_by_sync_id(&self, id: &ProgramId) -> Result<String, ApiError> {
+        if let Some(program) = self.aliases.lock().unwrap().get(id) {
+            return Ok(program.clone());
+        }
         programs::list_programs(&self.data_dir)?
             .into_iter()
             .map(|p| p.id)
-            .find(|id| self.program_hash(id).as_ref() == Some(hash))
+            .find(|program| self.sync_id(program).as_ref() == Some(id))
             .ok_or_else(|| ApiError::not_found("program not found"))
     }
 
@@ -160,8 +179,8 @@ pub(crate) async fn entry(
 }
 
 /// Replaces the program's wasm module (raw request body) and rebuilds its state from the log.
-/// If any entry fails under the new module, the old one is kept and nothing changes. Peers sync
-/// the program by its module's hash, so from then on it syncs with those that have the new one.
+/// If any entry fails under the new module, the old one is kept and nothing changes. The
+/// program keeps its id, so it syncs with the same peers as before, whatever module they run.
 pub(crate) async fn update_program(
     AxumState(state): AxumState<Arc<AppState>>,
     Path(program_id): Path<String>,

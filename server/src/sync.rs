@@ -1,11 +1,12 @@
-//! Makes the server an iroh peer: devices sync programs with it by the hash of their module,
-//! using the program's API key as the token. The server offers nothing unasked: its catalog is
+//! Makes the server an iroh peer: devices sync programs with it using the program's API key as
+//! the token. The key says which program it is: devices that have it as another program (with
+//! another id) sync with it all the same. The server offers nothing unasked: its catalog is
 //! empty, so peers only sync the programs they have a key for.
 
 use std::sync::Arc;
 
 use iroh::PublicKey;
-use ribolita::{MdbxStore, ProgramHash};
+use ribolita::{MdbxStore, ProgramId};
 use ribolita_node::{
     SharedEnv,
     net::{self, ProgramInfo},
@@ -22,32 +23,48 @@ impl net::Host for ServerHost {
         Vec::new()
     }
 
-    fn env(&self, program: &ProgramHash) -> Result<SharedEnv<MdbxStore>, String> {
-        let id = self.0.program_by_hash(program).map_err(|e| e.to_string())?;
+    fn env(&self, program: &ProgramId) -> Result<SharedEnv<MdbxStore>, String> {
+        let id = self
+            .0
+            .program_by_sync_id(program)
+            .map_err(|e| e.to_string())?;
         self.0.env(&id).map_err(|err| err.to_string())
     }
 
-    fn wasm(&self, program: &ProgramHash) -> Result<Vec<u8>, String> {
-        let id = self.0.program_by_hash(program).map_err(|e| e.to_string())?;
+    fn wasm(&self, program: &ProgramId) -> Result<Vec<u8>, String> {
+        let id = self
+            .0
+            .program_by_sync_id(program)
+            .map_err(|e| e.to_string())?;
         let program = programs::load_program(&self.0.data_dir, &id).map_err(|e| e.to_string())?;
         std::fs::read(&program.wasm_path).map_err(|e| e.to_string())
     }
 
+    /// Finds the program the token is the key of, and lets the peer sync it by `program`.
     fn authorize(
         &self,
-        program: &ProgramHash,
+        program: &ProgramId,
         _: &PublicKey,
         token: Option<&str>,
     ) -> Result<(), String> {
-        let id = self.0.program_by_hash(program).map_err(|e| e.to_string())?;
-        let expected = programs::load_api_key_for_program(&self.0.data_dir, &id)
-            .map_err(|err| err.to_string())?;
-        match token {
-            Some(token) if crate::api::constant_time_eq(token.as_bytes(), expected.as_bytes()) => {
-                Ok(())
+        let token = token.ok_or("a valid api key is required as the token")?;
+        let programs = programs::list_programs(&self.0.data_dir).map_err(|e| e.to_string())?;
+        for candidate in programs {
+            let expected = programs::load_api_key_for_program(&self.0.data_dir, &candidate.id)
+                .map_err(|err| err.to_string())?;
+            if !crate::api::constant_time_eq(token.as_bytes(), expected.as_bytes()) {
+                continue;
             }
-            _ => Err("a valid api key is required as the token".into()),
+            if self.0.sync_id(&candidate.id).as_ref() != Some(program) {
+                self.0
+                    .aliases
+                    .lock()
+                    .unwrap()
+                    .insert(*program, candidate.id);
+            }
+            return Ok(());
         }
+        Err("a valid api key is required as the token".into())
     }
 }
 

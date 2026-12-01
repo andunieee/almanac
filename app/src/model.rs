@@ -126,24 +126,34 @@ impl Model {
         self.attempt(|a| a.revert_entry(id.into(), version.into()))
     }
 
-    pub fn select_program(&self, hash: &str) -> Option<String> {
-        self.attempt(|a| a.select_program(hash.into()))
+    pub fn select_program(&self, id: &str) -> Option<String> {
+        self.attempt(|a| a.select_program(id.into()))
     }
 
     pub fn import_program(&self, name: String, wasm: Vec<u8>) -> Option<String> {
         self.attempt(|a| a.import_program(name, wasm).map(|_| ()))
     }
 
-    pub fn rename_program(&self, hash: &str, name: &str) -> Option<String> {
-        self.attempt(|a| a.rename_program(hash.into(), name.into()))
+    /// Fails if the new module rejects entries too, saying how many.
+    pub fn update_program(&self, id: &str, wasm: Vec<u8>) -> Option<String> {
+        self.attempt(|a| match a.update_program(id.into(), wasm)? {
+            0 => Ok(()),
+            n => Err(AppError::Failed(format!(
+                "Updated, but it rejects {n} of the entries."
+            ))),
+        })
     }
 
-    pub fn remove_program(&self, hash: &str) -> Option<String> {
-        self.attempt(|a| a.remove_program(hash.into()))
+    pub fn rename_program(&self, id: &str, name: &str) -> Option<String> {
+        self.attempt(|a| a.rename_program(id.into(), name.into()))
     }
 
-    pub fn fetch_program(&self, peer: &str, hash: &str) -> Option<String> {
-        self.attempt(|a| a.fetch_program(peer.into(), hash.into()))
+    pub fn remove_program(&self, id: &str) -> Option<String> {
+        self.attempt(|a| a.remove_program(id.into()))
+    }
+
+    pub fn fetch_program(&self, peer: &str, id: &str) -> Option<String> {
+        self.attempt(|a| a.fetch_program(peer.into(), id.into()))
     }
 
     pub fn add_peer(&self, address: &str, label: &str, token: &str) -> Option<String> {

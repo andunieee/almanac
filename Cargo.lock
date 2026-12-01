@@ -6481,6 +6481,7 @@ dependencies = [
  "anyhow",
  "blake3",
  "fastrand",
+ "getrandom 0.3.4",
  "hypereffect",
  "libmdbx",
  "log",

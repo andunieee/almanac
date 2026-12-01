@@ -1,7 +1,7 @@
 use anyhow::anyhow;
 use clap::{Parser, Subcommand};
 use mimalloc::MiMalloc;
-use ribolita::{ApplyReport, MdbxStore, ProgramHash, Query, RunEnvironment};
+use ribolita::{ApplyReport, MdbxStore, ProgramId, Query, RunEnvironment};
 use ribolita_common::{
     entry::{EntryId, from_hex, to_hex, values_to_json},
     rmp_json,
@@ -25,7 +25,7 @@ struct Cli {
     #[arg(long, default_value = "./data")]
     dir: std::path::PathBuf,
 
-    /// the program (.wasm)
+    /// the program (.wasm); when it's another one than last time, the state is rebuilt with it
     #[arg(long)]
     filename: String,
 }
@@ -82,8 +82,11 @@ enum Commands {
     Ui,
     /// rebuild the state from scratch by running every entry through the program again
     Replay,
+    /// print the id of the program, which peers sync it by, or make the entries another
+    /// program's (e.g. a device's) to sync with peers that have that one
+    Id { set: Option<ProgramId> },
     /// sync the entries with a peer (another device, or a server) that has the same program
-    /// (the same .wasm), over iroh, once
+    /// (see `id`), over iroh, once
     Sync {
         /// the peer's iroh node id, or a ticket
         #[arg(long)]
@@ -146,9 +149,10 @@ fn main() -> anyhow::Result<()> {
         } => {
             use ribolita_node::net;
             let secret = net::load_or_create_secret(&cli.dir)?;
-            let program = ProgramHash::of(&wasm);
+            let program = env.program_id();
             let info = net::ProgramInfo {
-                hash: program,
+                id: program,
+                module: env.module_hash(),
                 name: cli.filename.clone(),
                 size: wasm.len() as u64,
             };
@@ -158,7 +162,7 @@ fn main() -> anyhow::Result<()> {
                 env: std::sync::Arc::new(std::sync::Mutex::new(env)),
             };
             let (node, events) = net::spawn(host, secret, net::Options::default());
-            let tokens: Vec<(ProgramHash, String)> =
+            let tokens: Vec<(ProgramId, String)> =
                 token.map(|t| (program, t)).into_iter().collect();
             node.cmd_tx
                 .send(net::Cmd::Connect {
@@ -182,7 +186,7 @@ fn main() -> anyhow::Result<()> {
                         break;
                     }
                     Ok(net::Event::Catalog { programs, .. })
-                        if tokens.is_empty() && !programs.iter().any(|p| p.hash == program) =>
+                        if tokens.is_empty() && !programs.iter().any(|p| p.id == program) =>
                     {
                         return Err(anyhow!(
                             "the peer doesn't have this program ({})",
@@ -235,6 +239,8 @@ fn main() -> anyhow::Result<()> {
             )?;
         }
         Commands::Replay => print_report(&env.replay()?)?,
+        Commands::Id { set: Some(id) } => env.set_program_id(id)?,
+        Commands::Id { set: None } => writeln!(std::io::stdout(), "{}", env.program_id())?,
         Commands::State { path } => {
             let json_value = env.state_json(path.as_deref().unwrap_or(""))?;
             writeln!(

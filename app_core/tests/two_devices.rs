@@ -51,7 +51,7 @@ fn two_devices_sync() {
     let (dir_a, dir_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (a, b) = (open(dir_a.path()), open(dir_b.path()));
     assert_eq!(a.programs().len(), 1);
-    assert_eq!(a.programs()[0].hash, b.programs()[0].hash);
+    assert_eq!(a.programs()[0].id, b.programs()[0].id);
 
     press(&a, "+ 1");
     wait_for("the entry", || a.entries(10).unwrap().len() == 1);
@@ -106,16 +106,50 @@ fn two_devices_sync() {
 
     // a program only a has is offered to b, which can fetch it
     let other = format!("{};; another", ribolita::testing::COUNTER_WAT).into_bytes();
-    let hash = a.import_program("Other".into(), other).unwrap();
+    let id = a.import_program("Other".into(), other).unwrap();
     wait_for("b to see the offer", || {
-        b.peers().known[0].offers.iter().any(|o| o.hash == hash)
+        b.peers().known[0]
+            .offers
+            .iter()
+            .any(|o| o.id == id && !o.update)
     });
-    b.fetch_program(b.peers().known[0].id.clone(), hash.clone())
+    b.fetch_program(b.peers().known[0].id.clone(), id.clone())
         .unwrap();
-    wait_for("b to get it", || {
-        b.programs().iter().any(|p| p.hash == hash)
-    });
-    let fetched = b.programs().into_iter().find(|p| p.hash == hash).unwrap();
+    wait_for("b to get it", || b.programs().iter().any(|p| p.id == id));
+    let fetched = b.programs().into_iter().find(|p| p.id == id).unwrap();
     assert_eq!(fetched.name, "Other");
     assert!(!fetched.selected);
+    wait_for("b to have nothing more to get", || {
+        b.peers().known[0].offers.is_empty()
+    });
+
+    // a updates the built-in program: its entries stay, and b can get the new module
+    let counter = a
+        .programs()
+        .into_iter()
+        .find(|p| p.name == "Counter")
+        .unwrap();
+    let newer = format!("{};; newer", ribolita::testing::COUNTER_WAT).into_bytes();
+    assert_eq!(a.update_program(counter.id.clone(), newer).unwrap(), 0);
+    let updated = a
+        .programs()
+        .into_iter()
+        .find(|p| p.id == counter.id)
+        .unwrap();
+    assert_ne!(updated.module, counter.module);
+    assert_eq!(updated.entries, counter.entries);
+    wait_for("b to see the update", || {
+        b.peers().known[0]
+            .offers
+            .iter()
+            .any(|o| o.id == counter.id && o.update)
+    });
+    b.fetch_program(b.peers().known[0].id.clone(), counter.id.clone())
+        .unwrap();
+    wait_for("b to update it", || {
+        b.programs()
+            .iter()
+            .any(|p| p.id == counter.id && p.module == updated.module)
+    });
+    assert_eq!(b.programs().len(), 2);
 }

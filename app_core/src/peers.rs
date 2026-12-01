@@ -3,7 +3,6 @@
 //! learned about them while running (what they offer, when they last synced) isn't.
 
 use iroh::PublicKey;
-use ribolita::ProgramHash;
 use ribolita_node::net::{ProgramInfo, Source};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -175,13 +174,13 @@ impl PeerBook {
         self.save()
     }
 
-    /// The programs a connected peer offers that aren't in `have`.
-    pub fn offers(&self, id: &PublicKey, have: impl Fn(&ProgramHash) -> bool) -> Vec<ProgramInfo> {
+    /// The programs a connected peer offers that this device doesn't `have` as they are.
+    pub fn offers(&self, id: &PublicKey, have: impl Fn(&ProgramInfo) -> bool) -> Vec<ProgramInfo> {
         self.catalogs
             .get(id)
             .into_iter()
             .flatten()
-            .filter(|p| !have(&p.hash))
+            .filter(|p| !have(p))
             .cloned()
             .collect()
     }

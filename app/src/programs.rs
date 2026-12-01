@@ -1,5 +1,6 @@
-//! The programs this device holds. Each is its own WASM with its own entries: different builds
-//! of a program are different programs, which only sync with peers that have the same one.
+//! The programs this device holds. Each has its own entries, which sync with the peers that
+//! have the same program, and runs them with its WASM: updating it to another build keeps the
+//! entries and rebuilds the state.
 
 use app_core::ProgramView;
 use freya::prelude::*;
@@ -60,13 +61,13 @@ impl Component for ProgramCard {
         let mut removing = use_state(|| false);
         let name = use_state(|| program.name.clone());
         let mut problem = use_state(|| None::<String>);
-        let hash = program.hash.clone();
+        let id = program.id.clone();
 
         let actions = if renaming() {
-            let (model, hash) = (model.clone(), hash.clone());
+            let (model, id) = (model.clone(), id.clone());
             button_row()
                 .child(Btn::new("Save").text().on_press(move |()| {
-                    let failed = model.rename_program(&hash, &name.peek());
+                    let failed = model.rename_program(&id, &name.peek());
                     renaming.set(failed.is_some());
                     problem.set(failed);
                 }))
@@ -76,12 +77,12 @@ impl Component for ProgramCard {
                         .on_press(move |()| renaming.set(false)),
                 )
         } else if removing() {
-            let (model, hash) = (model.clone(), hash.clone());
+            let (model, id) = (model.clone(), id.clone());
             button_row()
                 .child(
                     Btn::new("Remove")
                         .text()
-                        .on_press(move |()| problem.set(model.remove_program(&hash))),
+                        .on_press(move |()| problem.set(model.remove_program(&id))),
                 )
                 .child(
                     Btn::new("Keep")
@@ -91,19 +92,31 @@ impl Component for ProgramCard {
         } else {
             let mut name = name;
             let current = program.name.clone();
+            let update = {
+                let (model, id) = (model.clone(), id.clone());
+                move |()| {
+                    let (model, id) = (model.clone(), id.clone());
+                    spawn(async move {
+                        if let Some((_, wasm)) = platform::pick_program().await {
+                            problem.set(model.update_program(&id, wasm));
+                        }
+                    });
+                }
+            };
             button_row()
                 .maybe(!program.selected, |el| {
-                    let (model, hash) = (model.clone(), hash.clone());
+                    let (model, id) = (model.clone(), id.clone());
                     el.child(
                         Btn::new("Open")
                             .text()
-                            .on_press(move |()| problem.set(model.select_program(&hash))),
+                            .on_press(move |()| problem.set(model.select_program(&id))),
                     )
                 })
                 .child(Btn::new("Rename").text().on_press(move |()| {
                     name.set(current.clone());
                     renaming.set(true);
                 }))
+                .child(Btn::new("Update…").text().on_press(update))
                 .child(
                     Btn::new("Remove…")
                         .text()
@@ -127,7 +140,10 @@ impl Component for ProgramCard {
                 ),
                 p.text_muted,
             ))
-            .child(code(program.short.clone(), p.text_muted))
+            .child(code(
+                format!("{} · build {}", program.short, program.module),
+                p.text_muted,
+            ))
             .maybe(renaming(), |el| el.child(Field::new(name).label("Name".to_string())))
             .maybe(removing(), |el| {
                 el.child(small(
@@ -143,6 +159,6 @@ impl Component for ProgramCard {
     }
 
     fn render_key(&self) -> DiffKey {
-        DiffKey::from(&self.0.hash)
+        DiffKey::from(&self.0.id)
     }
 }

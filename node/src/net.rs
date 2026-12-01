@@ -1,6 +1,6 @@
 //! Keeps programs' logs in sync with peers over iroh.
 //!
-//! One endpoint serves any number of programs, each known by its [`ProgramHash`]. A peer opens
+//! One endpoint serves any number of programs, each known by its [`ProgramId`]. A peer opens
 //! a bidirectional stream for each thing it wants (a [`Request`]): the programs this node
 //! offers it, a program's WASM, or a sync session of a program's entries. When two peers
 //! connect, each asks for the other's catalog and syncs the programs they both have; programs
@@ -8,7 +8,7 @@
 //! they change locally ([`Cmd::Sync`]) and every minute, and peers this node was asked to keep
 //! ([`Cmd::Connect`]) are redialed whenever they're gone.
 //!
-//! Peers on the local network are found with mDNS, which also advertises the (short) hashes of
+//! Peers on the local network are found with mDNS, which also advertises the (short) ids of
 //! the programs this node offers; with the `ble` feature, peers nearby are also reached over
 //! Bluetooth Low Energy, which carries iroh's connections when there's no network at all.
 
@@ -27,24 +27,26 @@ use iroh::{
     endpoint::{Connection, RecvStream, SendStream, presets},
 };
 use iroh_tickets::endpoint::EndpointTicket;
-use ribolita::{ApplyReport, ProgramHash, Store};
+use ribolita::{ApplyReport, ModuleHash, ProgramId, Store};
 use ribolita_common::entry::PeerPrefix;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::session::{SharedEnv, SyncStats, read_frame, sync_session, write_frame};
 
-pub const ALPN: &[u8] = b"ribolita/sync/3";
+pub const ALPN: &[u8] = b"ribolita/sync/4";
 const RESYNC_INTERVAL: Duration = Duration::from_secs(60);
 /// How often the node's own address is refreshed, and BLE neighbours are looked at.
 const WATCH_INTERVAL: Duration = Duration::from_secs(5);
-/// Advertised (as mDNS user data) before the programs' short hashes, comma-separated.
+/// Advertised (as mDNS user data) before the programs' short ids, comma-separated.
 const ADVERT_PREFIX: &str = "rbl:";
 
 /// A program a node offers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProgramInfo {
-    pub hash: ProgramHash,
+    pub id: ProgramId,
+    /// the build of it the node has
+    pub module: ModuleHash,
     pub name: String,
     /// bytes of WASM
     pub size: u64,
@@ -56,11 +58,11 @@ pub enum Request {
     /// the programs offered to it; answered with a `Vec<ProgramInfo>`
     Catalog,
     /// a program's WASM; answered with a `Result<serde_bytes::ByteBuf, String>`
-    Wasm { program: ProgramHash },
+    Wasm { program: ProgramId },
     /// a sync session of a program's entries; answered with a `Result<(), String>`, then the
     /// session's turns
     Sync {
-        program: ProgramHash,
+        program: ProgramId,
         token: Option<String>,
     },
     /// the programs the sender offers changed: ask again; not answered
@@ -74,27 +76,27 @@ pub trait Host: Send + Sync + 'static {
     /// The programs offered to `peer`: it may sync them and download them.
     fn catalog(&self, peer: &PublicKey) -> Vec<ProgramInfo>;
 
-    /// The programs advertised to everyone around (by short hash).
-    fn advertised(&self) -> Vec<ProgramHash> {
+    /// The programs advertised to everyone around (by short id).
+    fn advertised(&self) -> Vec<ProgramId> {
         Vec::new()
     }
 
     /// The environment of a program hosted here.
-    fn env(&self, program: &ProgramHash) -> Result<SharedEnv<Self::Store>, String>;
+    fn env(&self, program: &ProgramId) -> Result<SharedEnv<Self::Store>, String>;
 
     /// A program's WASM.
-    fn wasm(&self, program: &ProgramHash) -> Result<Vec<u8>, String>;
+    fn wasm(&self, program: &ProgramId) -> Result<Vec<u8>, String>;
 
     /// Whether `peer`, presenting `token`, may sync or download `program`. By default, if it's
     /// in the peer's catalog.
     fn authorize(
         &self,
-        program: &ProgramHash,
+        program: &ProgramId,
         peer: &PublicKey,
         token: Option<&str>,
     ) -> Result<(), String> {
         let _ = token;
-        if self.catalog(peer).iter().any(|p| p.hash == *program) {
+        if self.catalog(peer).iter().any(|p| p.id == *program) {
             Ok(())
         } else {
             Err(format!("program {} isn't offered here", program.short()))
@@ -122,19 +124,19 @@ impl<S: Store + Send + Sync + 'static> Host for SingleProgram<S> {
         vec![self.info.clone()]
     }
 
-    fn advertised(&self) -> Vec<ProgramHash> {
-        vec![self.info.hash]
+    fn advertised(&self) -> Vec<ProgramId> {
+        vec![self.info.id]
     }
 
-    fn env(&self, program: &ProgramHash) -> Result<SharedEnv<S>, String> {
-        if *program == self.info.hash {
+    fn env(&self, program: &ProgramId) -> Result<SharedEnv<S>, String> {
+        if *program == self.info.id {
             Ok(self.env.clone())
         } else {
             Err(format!("program {} isn't hosted here", program.short()))
         }
     }
 
-    fn wasm(&self, program: &ProgramHash) -> Result<Vec<u8>, String> {
+    fn wasm(&self, program: &ProgramId) -> Result<Vec<u8>, String> {
         self.env(program)?;
         Ok(self.wasm.to_vec())
     }
@@ -163,20 +165,17 @@ pub enum Cmd {
     /// shared; `tokens` are for programs it requires one for, as servers do
     Connect {
         peer: String,
-        tokens: Vec<(ProgramHash, String)>,
+        tokens: Vec<(ProgramId, String)>,
     },
     /// stop keeping a peer, and drop the connection to it
     Disconnect { peer: PublicKey },
     /// reconcile a program (or all of them) with every connected peer that has it, e.g. after
     /// a local change
-    Sync { program: Option<ProgramHash> },
+    Sync { program: Option<ProgramId> },
     /// the programs offered changed: advertise them again, and tell connected peers
     ProgramsChanged,
     /// download a program's WASM from a peer
-    FetchWasm {
-        peer: PublicKey,
-        program: ProgramHash,
-    },
+    FetchWasm { peer: PublicKey, program: ProgramId },
 }
 
 /// How a peer was found.
@@ -199,7 +198,7 @@ pub enum Event {
         peer: PublicKey,
         programs: Vec<ProgramInfo>,
     },
-    /// a peer around, with the short hashes of the programs it advertises
+    /// a peer around, with the short ids of the programs it advertises
     Discovered {
         peer: PublicKey,
         source: Source,
@@ -213,15 +212,16 @@ pub enum Event {
     /// a session finished; the entries it brought in have been applied
     Synced {
         peer: PublicKey,
-        program: ProgramHash,
+        program: ProgramId,
         received: usize,
         sent: usize,
         report: ApplyReport,
     },
-    /// a download asked for with [`Cmd::FetchWasm`] finished; the WASM is checked to match
+    /// a download asked for with [`Cmd::FetchWasm`] finished; the WASM is checked to be the
+    /// build the peer's catalog lists
     Wasm {
         peer: PublicKey,
-        program: ProgramHash,
+        program: ProgramId,
         result: Result<Vec<u8>, String>,
     },
     Error(String),
@@ -349,7 +349,7 @@ struct Peer {
     /// keep connected to it: redial when it's gone
     keep: bool,
     addr: Option<EndpointAddr>,
-    tokens: HashMap<ProgramHash, String>,
+    tokens: HashMap<ProgramId, String>,
     /// what it offers, as of the last time it said
     catalog: Option<Vec<ProgramInfo>>,
 }
@@ -360,7 +360,7 @@ struct Node<H: Host> {
     connections: Connections,
     peers: Arc<Mutex<HashMap<PublicKey, Peer>>>,
     /// programs being synced with a peer right now: no point in starting another session
-    syncing: Arc<Mutex<HashSet<(PublicKey, ProgramHash)>>>,
+    syncing: Arc<Mutex<HashSet<(PublicKey, ProgramId)>>>,
     events: mpsc::Sender<Event>,
 }
 
@@ -440,17 +440,17 @@ impl<H: Host> Node<H> {
             peer,
             programs: catalog.clone(),
         });
-        let ours: HashSet<ProgramHash> = match self.blocking(move |h| h.catalog(&peer)).await {
-            Ok(ours) => ours.into_iter().map(|p| p.hash).collect(),
+        let ours: HashSet<ProgramId> = match self.blocking(move |h| h.catalog(&peer)).await {
+            Ok(ours) => ours.into_iter().map(|p| p.id).collect(),
             Err(err) => return self.error(format!("{err:#}")),
         };
-        let mut programs: Vec<(ProgramHash, Option<String>)> = catalog
+        let mut programs: Vec<(ProgramId, Option<String>)> = catalog
             .iter()
-            .map(|p| p.hash)
-            .filter(|hash| ours.contains(hash) && !tokens.contains_key(hash))
-            .map(|hash| (hash, None))
+            .map(|p| p.id)
+            .filter(|id| ours.contains(id) && !tokens.contains_key(id))
+            .map(|id| (id, None))
             .collect();
-        programs.extend(tokens.into_iter().map(|(hash, token)| (hash, Some(token))));
+        programs.extend(tokens.into_iter().map(|(id, token)| (id, Some(token))));
         for (program, token) in programs {
             tokio::spawn(self.clone().sync_with(conn.clone(), program, token));
         }
@@ -524,7 +524,7 @@ impl<H: Host> Node<H> {
     }
 
     /// Opens a sync session for `program` with a connected peer, unless one is going on.
-    async fn sync_with(self, conn: Connection, program: ProgramHash, token: Option<String>) {
+    async fn sync_with(self, conn: Connection, program: ProgramId, token: Option<String>) {
         let peer = conn.remote_id();
         if !lock(&self.syncing).insert((peer, program)) {
             return;
@@ -559,7 +559,7 @@ impl<H: Host> Node<H> {
     async fn finish(
         &self,
         peer: PublicKey,
-        program: ProgramHash,
+        program: ProgramId,
         stats: SyncStats,
         env: SharedEnv<H::Store>,
     ) {
@@ -585,7 +585,7 @@ impl<H: Host> Node<H> {
 
     /// Syncs `program` (or everything) with the connected peers that have it, and redials the
     /// peers this node keeps.
-    async fn sync(&self, program: Option<ProgramHash>) {
+    async fn sync(&self, program: Option<ProgramId>) {
         let peers = lock(&self.peers).clone();
         let connections = lock(&self.connections).clone();
         for (id, peer) in peers {
@@ -599,7 +599,7 @@ impl<H: Host> Node<H> {
                     let token = peer.tokens.get(&program).cloned();
                     let has_it = peer
                         .catalog
-                        .is_some_and(|c| c.iter().any(|p| p.hash == program));
+                        .is_some_and(|c| c.iter().any(|p| p.id == program));
                     if token.is_some() || has_it {
                         tokio::spawn(self.clone().sync_with(conn.clone(), program, token));
                     }
@@ -625,7 +625,7 @@ impl<H: Host> Node<H> {
         }
     }
 
-    async fn connect(self, peer: String, tokens: Vec<(ProgramHash, String)>) {
+    async fn connect(self, peer: String, tokens: Vec<(ProgramId, String)>) {
         let addr = match parse_addr(&peer) {
             Ok(addr) => addr,
             Err(err) => return self.error(format!("{err:#}")),
@@ -658,7 +658,7 @@ impl<H: Host> Node<H> {
         }
     }
 
-    async fn fetch_wasm(self, peer: PublicKey, program: ProgramHash) {
+    async fn fetch_wasm(self, peer: PublicKey, program: ProgramId) {
         let result = async {
             let conn = match lock(&self.connections).get(&peer).cloned() {
                 Some(conn) => conn,
@@ -672,8 +672,13 @@ impl<H: Host> Node<H> {
                     .await?
                     .ok_or_else(|| anyhow::anyhow!("peer closed the stream"))
             };
+            let expected = lock(&self.peers)
+                .get(&peer)
+                .and_then(|p| p.catalog.as_ref()?.iter().find(|p| p.id == program))
+                .map(|p| p.module)
+                .ok_or_else(|| "the peer doesn't offer it".to_string())?;
             let wasm = fetch.await.map_err(|e| format!("{e:#}"))??.into_vec();
-            if ProgramHash::of(&wasm) != program {
+            if ModuleHash::of(&wasm) != expected {
                 return Err("the peer sent a different program".into());
             }
             Ok(wasm)
@@ -695,7 +700,7 @@ impl<H: Host> Node<H> {
         let mut advert = ADVERT_PREFIX.to_string();
         for (i, program) in programs.iter().enumerate() {
             let sep = if i == 0 { "" } else { "," };
-            if advert.len() + sep.len() + ProgramHash::SHORT_HEX_LEN > UserData::MAX_LENGTH {
+            if advert.len() + sep.len() + ProgramId::SHORT_HEX_LEN > UserData::MAX_LENGTH {
                 break;
             }
             advert.push_str(sep);
@@ -731,12 +736,12 @@ impl<H: Host> Node<H> {
     }
 }
 
-/// The short program hashes in an advert, if it's one.
+/// The short program ids in an advert, if it's one.
 fn parse_advert(user_data: &str) -> Option<Vec<String>> {
     let list = user_data.strip_prefix(ADVERT_PREFIX)?;
     Some(
         list.split(',')
-            .filter(|s| s.len() == ProgramHash::SHORT_HEX_LEN)
+            .filter(|s| s.len() == ProgramId::SHORT_HEX_LEN)
             .map(str::to_string)
             .collect(),
     )
@@ -963,7 +968,12 @@ mod tests {
         format!("{COUNTER_WAT};; {n}").into_bytes()
     }
 
-    /// Programs by hash; `open` is offered to everyone, `guarded` to no one, but synced with a
+    /// Tests know programs by the hash of their WASM.
+    fn id(wasm: &[u8]) -> ProgramId {
+        ProgramId(ModuleHash::of(wasm).0)
+    }
+
+    /// Programs by id; `open` is offered to everyone, `guarded` to no one, but synced with a
     /// token if `require_token`; `extra` is only offered.
     struct Programs {
         open: (Vec<u8>, SharedEnv<MemStore>),
@@ -974,7 +984,8 @@ mod tests {
 
     fn info(wasm: &[u8], name: &str) -> ProgramInfo {
         ProgramInfo {
-            hash: ProgramHash::of(wasm),
+            id: id(wasm),
+            module: ModuleHash::of(wasm),
             name: name.into(),
             size: wasm.len() as u64,
         }
@@ -992,32 +1003,32 @@ mod tests {
             catalog
         }
 
-        fn advertised(&self) -> Vec<ProgramHash> {
-            vec![ProgramHash::of(&self.open.0)]
+        fn advertised(&self) -> Vec<ProgramId> {
+            vec![id(&self.open.0)]
         }
 
-        fn env(&self, program: &ProgramHash) -> Result<SharedEnv<MemStore>, String> {
+        fn env(&self, program: &ProgramId) -> Result<SharedEnv<MemStore>, String> {
             match program {
-                p if *p == ProgramHash::of(&self.open.0) => Ok(self.open.1.clone()),
-                p if *p == ProgramHash::of(&self.guarded.0) => Ok(self.guarded.1.clone()),
+                p if *p == id(&self.open.0) => Ok(self.open.1.clone()),
+                p if *p == id(&self.guarded.0) => Ok(self.guarded.1.clone()),
                 _ => Err("unknown program".into()),
             }
         }
 
-        fn wasm(&self, program: &ProgramHash) -> Result<Vec<u8>, String> {
+        fn wasm(&self, program: &ProgramId) -> Result<Vec<u8>, String> {
             self.extra
                 .clone()
-                .filter(|w| ProgramHash::of(w) == *program)
+                .filter(|w| id(w) == *program)
                 .ok_or_else(|| "unknown program".into())
         }
 
         fn authorize(
             &self,
-            program: &ProgramHash,
+            program: &ProgramId,
             _: &PublicKey,
             token: Option<&str>,
         ) -> Result<(), String> {
-            let guarded = *program == ProgramHash::of(&self.guarded.0);
+            let guarded = *program == id(&self.guarded.0);
             if guarded && self.require_token && token != Some("secret") {
                 return Err("bad token".into());
             }
@@ -1147,8 +1158,7 @@ mod tests {
         assert_eq!(history[0].from, prefix_of(&server_id));
 
         // a program only the server has can be downloaded
-        let extra_hash = ProgramHash::of(&extra);
-        device.clone().fetch_wasm(server_id, extra_hash).await;
+        device.clone().fetch_wasm(server_id, id(&extra)).await;
         let (wasm, device_events) = event(device_events, |e| match e {
             Event::Wasm { result, .. } => Some(result),
             _ => None,
@@ -1158,11 +1168,11 @@ mod tests {
 
         // with a token the guarded program syncs too; and changes made on the server are
         // pushed back
-        let guarded_hash = ProgramHash::of(&guarded);
+        let guarded_id = id(&guarded);
         tokio::spawn(
             device
                 .clone()
-                .connect(ticket, vec![(guarded_hash, "secret".into())]),
+                .connect(ticket, vec![(guarded_id, "secret".into())]),
         );
         wait_for("the guarded program to sync", || {
             count(&server_guarded) == 8 && count(&device_guarded) == 8
@@ -1174,10 +1184,10 @@ mod tests {
             .add("k".into(), vec![], Some(1))
             .unwrap();
         wait_for("the server to know the device has it", || {
-            server.knows(device.endpoint.id(), guarded_hash)
+            server.knows(device.endpoint.id(), guarded_id)
         })
         .await;
-        server.sync(Some(guarded_hash)).await;
+        server.sync(Some(guarded_id)).await;
         wait_for("the server's change to reach the device", || {
             count(&device_guarded) == 9
         })
@@ -1205,17 +1215,17 @@ mod tests {
             _ => None,
         })
         .await;
-        assert_eq!(programs, vec![ProgramHash::of(&program(1)).short()]);
+        assert_eq!(programs, vec![id(&program(1)).short()]);
     }
 
     impl<H: Host> Node<H> {
         /// whether this node knows `peer` has `program`, or a token for it
-        fn knows(&self, peer: PublicKey, program: ProgramHash) -> bool {
+        fn knows(&self, peer: PublicKey, program: ProgramId) -> bool {
             lock(&self.peers).get(&peer).is_some_and(|p| {
                 p.tokens.contains_key(&program)
                     || p.catalog
                         .as_ref()
-                        .is_some_and(|c| c.iter().any(|i| i.hash == program))
+                        .is_some_and(|c| c.iter().any(|i| i.id == program))
             })
         }
     }

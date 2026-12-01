@@ -16,7 +16,7 @@ pub use view::{Input, UiView, Widget};
 use iroh::PublicKey;
 use library::lock;
 use peers::{PeerBook, SourceKind};
-use ribolita::{ProgramHash, Query, RedbStore, RunError, entry_values, now_secs};
+use ribolita::{ModuleHash, ProgramId, Query, RedbStore, RunError, entry_values, now_secs};
 use ribolita_common::entry::{EntryId, PeerPrefix, StoredEntry};
 use ribolita_common::{rmp_json, ui::EntryValues};
 use ribolita_node::{
@@ -73,9 +73,9 @@ impl<F: Fn() + Send + Sync> AppListener for F {
 /// What the program screen draws.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AppView {
-    /// the selected program's name and hash, if there's any
+    /// the selected program's name and id, if there's any
     pub program: Option<String>,
-    pub program_hash: Option<String>,
+    pub program_id: Option<String>,
     /// its elements
     pub ui: UiView,
     /// what went wrong lately, if anything
@@ -84,9 +84,11 @@ pub struct AppView {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProgramView {
-    pub hash: String,
-    /// the first 16 hex digits of the hash
+    pub id: String,
+    /// the first 16 hex digits of the id
     pub short: String,
+    /// the first 16 hex digits of the hash of the module it runs
+    pub module: String,
     pub name: String,
     /// bytes of WASM
     pub size: u64,
@@ -178,7 +180,7 @@ pub struct PeerView {
     pub around: Vec<String>,
     /// the names of the programs it has too, which sync
     pub shared: Vec<String>,
-    /// the programs it has that this device doesn't
+    /// the programs it has that this device doesn't, or runs another module of
     pub offers: Vec<OfferView>,
     /// kept connected (the user added it)
     pub kept: bool,
@@ -190,9 +192,11 @@ pub struct PeerView {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct OfferView {
-    pub hash: String,
+    pub id: String,
     pub name: String,
     pub size: u64,
+    /// this device has the program, with another module: getting it updates it
+    pub update: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -222,21 +226,21 @@ impl Host for AppHost {
         self.library.list().iter().map(|p| info(p)).collect()
     }
 
-    fn advertised(&self) -> Vec<ProgramHash> {
-        self.library.list().iter().map(|p| p.hash).collect()
+    fn advertised(&self) -> Vec<ProgramId> {
+        self.library.list().iter().map(|p| p.id).collect()
     }
 
-    fn env(&self, program: &ProgramHash) -> Result<SharedEnv<RedbStore>, String> {
+    fn env(&self, program: &ProgramId) -> Result<SharedEnv<RedbStore>, String> {
         self.library
             .get(program)
             .map(|p| p.env.clone())
             .ok_or_else(|| format!("program {} isn't here", program.short()))
     }
 
-    fn wasm(&self, program: &ProgramHash) -> Result<Vec<u8>, String> {
+    fn wasm(&self, program: &ProgramId) -> Result<Vec<u8>, String> {
         self.library
             .get(program)
-            .map(|p| p.wasm.to_vec())
+            .map(|p| p.wasm().to_vec())
             .ok_or_else(|| format!("program {} isn't here", program.short()))
     }
 
@@ -247,9 +251,10 @@ impl Host for AppHost {
 
 fn info(program: &Program) -> ProgramInfo {
     ProgramInfo {
-        hash: program.hash,
+        id: program.id,
+        module: program.module(),
         name: program.name(),
-        size: program.wasm.len() as u64,
+        size: program.wasm().len() as u64,
     }
 }
 
@@ -298,20 +303,17 @@ impl Shared {
     /// Runs `program`'s UI (dropping the one running), or nothing.
     fn select(self: &Arc<Self>, program: Option<Arc<Program>>) {
         let current = program.map(|program| {
-            let hash = program.hash;
+            let id = program.id;
             let node = self.node.cmd_tx.clone();
             let listener = self.listener.clone();
             let engine = Engine::start(
                 program.env.clone(),
                 move || {
-                    node.send(net::Cmd::Sync {
-                        program: Some(hash),
-                    })
-                    .ok();
+                    node.send(net::Cmd::Sync { program: Some(id) }).ok();
                 },
                 move || listener.changed(),
             );
-            std::fs::write(self.data_dir.join("selected"), hash.to_hex()).ok();
+            std::fs::write(self.data_dir.join("selected"), id.to_hex()).ok();
             Current { program, engine }
         });
         *lock(&self.current) = current;
@@ -319,9 +321,9 @@ impl Shared {
     }
 
     /// The state of `program` changed besides through its UI: it redraws, and peers hear.
-    fn changed_entries(&self, program: &ProgramHash, local: bool) {
+    fn changed_entries(&self, program: &ProgramId, local: bool) {
         if let Some((current, engine)) = self.current()
-            && current.hash == *program
+            && current.id == *program
         {
             engine.state_changed();
         }
@@ -333,14 +335,36 @@ impl Shared {
         }
     }
 
-    fn install(self: &Arc<Self>, name: &str, wasm: Vec<u8>) -> Result<Arc<Program>, AppError> {
+    /// Adds a program: a new one, or program `id` from a peer.
+    fn install(
+        self: &Arc<Self>,
+        id: Option<ProgramId>,
+        name: &str,
+        wasm: Vec<u8>,
+    ) -> Result<Arc<Program>, AppError> {
         let had_any = !self.library.list().is_empty();
-        let program = self.library.install(name, wasm)?;
+        let program = match id {
+            Some(id) => self.library.adopt(id, name, wasm)?,
+            None => self.library.install(name, wasm)?,
+        };
         self.cmd(net::Cmd::ProgramsChanged).ok();
         if !had_any {
             self.select(Some(program.clone()));
         }
         Ok(program)
+    }
+
+    /// Runs a program's entries with another module. Returns how many of them it rejects.
+    fn update(self: &Arc<Self>, id: &ProgramId, wasm: Vec<u8>) -> Result<usize, AppError> {
+        let report = self.library.update(id, wasm)?;
+        self.cmd(net::Cmd::ProgramsChanged).ok();
+        // its UI runs the old module
+        if let Some((current, _)) = self.current()
+            && current.id == *id
+        {
+            self.select(Some(current));
+        }
+        Ok(report.failed.len())
     }
 }
 
@@ -367,7 +391,7 @@ impl RibolitaApp {
         for problem in problems {
             lock(&book).note(problem);
         }
-        install_builtin(&data_dir, &library)?;
+        let builtin = install_builtin(&data_dir, &library)?;
 
         let bluetooth = bluetooth && cfg!(feature = "ble");
         let options = net::Options {
@@ -393,9 +417,9 @@ impl RibolitaApp {
 
         let selected = std::fs::read_to_string(data_dir.join("selected"))
             .ok()
-            .and_then(|s| s.trim().parse::<ProgramHash>().ok())
-            .and_then(|hash| library.get(&hash))
-            .or_else(|| library.get(&ProgramHash::of(WASM)))
+            .and_then(|s| s.trim().parse::<ProgramId>().ok())
+            .and_then(|id| library.get(&id))
+            .or_else(|| library.get(&builtin?))
             .or_else(|| library.list().into_iter().next());
         shared.select(selected);
 
@@ -428,14 +452,14 @@ impl RibolitaApp {
                 let own = lock(&self.shared.status).clone();
                 AppView {
                     program: Some(program.name()),
-                    program_hash: Some(program.hash.to_hex()),
+                    program_id: Some(program.id.to_hex()),
                     ui,
                     status: if own.is_empty() { status } else { own },
                 }
             }
             None => AppView {
                 program: None,
-                program_hash: None,
+                program_id: None,
                 ui: UiView {
                     root: Vec::new(),
                     elements: Default::default(),
@@ -455,43 +479,53 @@ impl RibolitaApp {
     // programs
 
     pub fn programs(&self) -> Vec<ProgramView> {
-        let current = self.shared.current().map(|(p, _)| p.hash);
+        let current = self.shared.current().map(|(p, _)| p.id);
         self.shared
             .library
             .list()
             .iter()
-            .map(|p| self.program_view(p, Some(p.hash) == current))
+            .map(|p| self.program_view(p, Some(p.id) == current))
             .collect()
     }
 
-    pub fn select_program(&self, hash: String) -> Result<(), AppError> {
-        let program = self.program(&hash)?;
+    pub fn select_program(&self, id: String) -> Result<(), AppError> {
+        let program = self.program(&id)?;
         self.shared.select(Some(program));
         Ok(())
     }
 
-    /// Adds a program from its WASM (e.g. a file the user picked). Returns its hash.
+    /// Adds a new program from its WASM (e.g. a file the user picked). Returns its id.
     pub fn import_program(&self, name: String, wasm: Vec<u8>) -> Result<String, AppError> {
         let program = self
             .shared
-            .install(&name, wasm)
+            .install(None, &name, wasm)
             .map_err(|e| failed(format!("That isn't a program that runs here: {e}")))?;
-        Ok(program.hash.to_hex())
+        Ok(program.id.to_hex())
     }
 
-    pub fn rename_program(&self, hash: String, name: String) -> Result<(), AppError> {
-        self.shared.library.rename(&parse_hash(&hash)?, &name)?;
+    /// Runs a program's entries with another build of it (e.g. a file the user picked),
+    /// rebuilding its state. Returns how many of its entries the new one rejects.
+    pub fn update_program(&self, id: String, wasm: Vec<u8>) -> Result<u32, AppError> {
+        let rejected = self
+            .shared
+            .update(&parse_program(&id)?, wasm)
+            .map_err(|e| failed(format!("That isn't a program that runs here: {e}")))?;
+        Ok(rejected as u32)
+    }
+
+    pub fn rename_program(&self, id: String, name: String) -> Result<(), AppError> {
+        self.shared.library.rename(&parse_program(&id)?, &name)?;
         self.shared.cmd(net::Cmd::ProgramsChanged)
     }
 
     /// Drops a program, with its entries and state: they stay on the peers that have them.
-    pub fn remove_program(&self, hash: String) -> Result<(), AppError> {
-        let hash = parse_hash(&hash)?;
-        let was_current = self.shared.current().is_some_and(|(p, _)| p.hash == hash);
+    pub fn remove_program(&self, id: String) -> Result<(), AppError> {
+        let id = parse_program(&id)?;
+        let was_current = self.shared.current().is_some_and(|(p, _)| p.id == id);
         if was_current {
             self.shared.select(None);
         }
-        self.shared.library.remove(&hash)?;
+        self.shared.library.remove(&id)?;
         if was_current {
             self.shared
                 .select(self.shared.library.list().into_iter().next());
@@ -499,11 +533,12 @@ impl RibolitaApp {
         self.shared.cmd(net::Cmd::ProgramsChanged)
     }
 
-    /// Downloads a program a peer offers. It shows up in [`Self::programs`] once it's here.
-    pub fn fetch_program(&self, peer: String, hash: String) -> Result<(), AppError> {
+    /// Downloads a program a peer offers. It shows up in [`Self::programs`] once it's here;
+    /// if it's here already, it runs the peer's module from then on.
+    pub fn fetch_program(&self, peer: String, id: String) -> Result<(), AppError> {
         self.shared.cmd(net::Cmd::FetchWasm {
             peer: parse_peer(&peer)?,
-            program: parse_hash(&hash)?,
+            program: parse_program(&id)?,
         })
     }
 
@@ -569,7 +604,7 @@ impl RibolitaApp {
         program
             .env()
             .edit(parse_id(&id)?, kind, entry_values(&values))?;
-        self.shared.changed_entries(&program.hash, true);
+        self.shared.changed_entries(&program.id, true);
         Ok(())
     }
 
@@ -577,7 +612,7 @@ impl RibolitaApp {
     pub fn delete_entry(&self, id: String) -> Result<(), AppError> {
         let program = self.shared.current_program()?;
         program.env().delete(parse_id(&id)?)?;
-        self.shared.changed_entries(&program.hash, true);
+        self.shared.changed_entries(&program.id, true);
         Ok(())
     }
 
@@ -587,7 +622,7 @@ impl RibolitaApp {
         let key = ribolita_common::entry::from_hex(&version)
             .ok_or_else(|| failed("That's not a version."))?;
         program.env().revert(parse_id(&id)?, &key)?;
-        self.shared.changed_entries(&program.hash, true);
+        self.shared.changed_entries(&program.id, true);
         Ok(())
     }
 
@@ -602,7 +637,7 @@ impl RibolitaApp {
             let mut shared_names = Vec::new();
             let mut others = 0;
             for short in shorts {
-                match programs.iter().find(|p| p.hash.short() == *short) {
+                match programs.iter().find(|p| p.id.short() == *short) {
                     Some(p) => shared_names.push(p.name()),
                     None => others += 1,
                 }
@@ -635,7 +670,7 @@ impl RibolitaApp {
                     .get(&peer.id)
                     .into_iter()
                     .flatten()
-                    .filter_map(|p| shared.library.get(&p.hash).map(|p| p.name()))
+                    .filter_map(|p| shared.library.get(&p.id).map(|p| p.name()))
                     .collect();
                 PeerView {
                     id: peer.id.to_string(),
@@ -652,10 +687,16 @@ impl RibolitaApp {
                     around: around(&peer.id),
                     shared: shared_programs,
                     offers: book
-                        .offers(&peer.id, |h| shared.library.contains(h))
+                        .offers(&peer.id, |offer| {
+                            shared
+                                .library
+                                .get(&offer.id)
+                                .is_some_and(|p| p.module() == offer.module)
+                        })
                         .into_iter()
                         .map(|p| OfferView {
-                            hash: p.hash.to_hex(),
+                            id: p.id.to_hex(),
+                            update: shared.library.contains(&p.id),
                             name: p.name,
                             size: p.size,
                         })
@@ -725,7 +766,7 @@ impl RibolitaApp {
         {
             Some(token) => {
                 let program = self.shared.current_program()?;
-                vec![(program.hash, token)]
+                vec![(program.id, token)]
             }
             None => Vec::new(),
         };
@@ -765,10 +806,10 @@ impl RibolitaApp {
 }
 
 impl RibolitaApp {
-    fn program(&self, hash: &str) -> Result<Arc<Program>, AppError> {
+    fn program(&self, id: &str) -> Result<Arc<Program>, AppError> {
         self.shared
             .library
-            .get(&parse_hash(hash)?)
+            .get(&parse_program(id)?)
             .ok_or_else(|| failed("That program isn't here anymore."))
     }
 
@@ -781,10 +822,11 @@ impl RibolitaApp {
             )
         };
         ProgramView {
-            hash: program.hash.to_hex(),
-            short: program.hash.short(),
+            id: program.id.to_hex(),
+            short: program.id.short(),
+            module: program.module().short(),
             name: program.name(),
-            size: program.wasm.len() as u64,
+            size: program.wasm().len() as u64,
             selected,
             has_ui,
             entries,
@@ -815,17 +857,42 @@ impl RibolitaApp {
     }
 }
 
-/// Installs the built-in program the first time this build runs, so that removing it sticks.
-fn install_builtin(data_dir: &Path, library: &Library) -> anyhow::Result<()> {
-    let hash = ProgramHash::of(WASM).to_hex();
+/// Installs the built-in program the first time the app runs, and updates it when a build has
+/// another module of it, unless it was removed: that sticks. Returns its id, which comes from
+/// its name, so that every device with the app syncs it.
+fn install_builtin(data_dir: &Path, library: &Library) -> anyhow::Result<Option<ProgramId>> {
+    let module = ModuleHash::of(WASM);
     let marker = data_dir.join("builtin");
+    // its id and the module last built in; builds from before programs had ids listed the
+    // modules they built in, which the programs they installed were known by
     let installed = std::fs::read_to_string(&marker).unwrap_or_default();
-    if installed.lines().any(|line| line.trim() == hash) {
-        return Ok(());
-    }
-    library.install(PROGRAM_NAME, WASM.to_vec())?;
-    std::fs::write(&marker, format!("{installed}{hash}\n"))?;
-    Ok(())
+    let last = installed
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.split_whitespace();
+            let id: ProgramId = parts.next()?.parse().ok()?;
+            let built_in = match parts.next() {
+                Some(module) => module.parse().ok()?,
+                None => ModuleHash(id.0),
+            };
+            Some((id, built_in))
+        })
+        .last();
+    let id = match last {
+        Some((id, _)) if !library.contains(&id) => return Ok(None),
+        Some((id, built_in)) if built_in == module => return Ok(Some(id)),
+        Some((id, _)) => {
+            library.update(&id, WASM.to_vec())?;
+            id
+        }
+        None => {
+            let id = ProgramId::derive(PROGRAM_NAME);
+            library.adopt(id, PROGRAM_NAME, WASM.to_vec())?;
+            id
+        }
+    };
+    std::fs::write(&marker, format!("{id} {module}\n"))?;
+    Ok(Some(id))
 }
 
 /// Keeps the peer book, redraws when entries arrive, and installs downloaded programs.
@@ -905,14 +972,21 @@ fn handle_node_events(events: mpsc::Receiver<net::Event>, shared: &Arc<Shared>) 
                 let name = book()
                     .catalogs
                     .get(&peer)
-                    .and_then(|c| c.iter().find(|p| p.hash == program))
+                    .and_then(|c| c.iter().find(|p| p.id == program))
                     .map(|p| p.name.clone())
                     .unwrap_or_else(|| program.short());
-                let outcome = result
+                let had_it = shared.library.contains(&program);
+                let outcome = result.map_err(|e| e.to_string()).and_then(|wasm| {
+                    if had_it {
+                        shared.update(&program, wasm).map(|_| ())
+                    } else {
+                        shared.install(Some(program), &name, wasm).map(|_| ())
+                    }
                     .map_err(|e| e.to_string())
-                    .and_then(|wasm| shared.install(&name, wasm).map_err(|e| e.to_string()));
+                });
                 match outcome {
-                    Ok(_) => shared.set_status(format!("Got {name}.")),
+                    Ok(()) if had_it => shared.set_status(format!("Updated {name}.")),
+                    Ok(()) => shared.set_status(format!("Got {name}.")),
                     Err(err) => shared.set_status(format!("Couldn't get {name}: {err}")),
                 }
             }
@@ -922,7 +996,7 @@ fn handle_node_events(events: mpsc::Receiver<net::Event>, shared: &Arc<Shared>) 
     }
 }
 
-fn name_of(shared: &Shared, program: &ProgramHash) -> String {
+fn name_of(shared: &Shared, program: &ProgramId) -> String {
     shared
         .library
         .get(program)
@@ -930,8 +1004,8 @@ fn name_of(shared: &Shared, program: &ProgramHash) -> String {
         .unwrap_or_else(|| program.short())
 }
 
-fn parse_hash(hash: &str) -> Result<ProgramHash, AppError> {
-    hash.parse().map_err(|_| failed("That's not a program."))
+fn parse_program(id: &str) -> Result<ProgramId, AppError> {
+    id.parse().map_err(|_| failed("That's not a program."))
 }
 
 fn parse_id(id: &str) -> Result<EntryId, AppError> {

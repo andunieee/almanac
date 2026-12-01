@@ -1,3 +1,4 @@
+use crate::program::{ModuleHash, ProgramId};
 use crate::store::{ReadTxn, Row, Store, Table, WriteTxn};
 use crate::sync::{Key, KeySource};
 use log::trace;
@@ -41,6 +42,10 @@ const META_CLOCK: &[u8] = b"clock";
 /// how the store's keys are laid out: [`FORMAT`] (missing before versions were clock readings)
 const META_FORMAT: &[u8] = b"format";
 const FORMAT: u8 = 1;
+/// the [`ProgramId`] of the program whose log this is
+const META_PROGRAM: &[u8] = b"program";
+/// the [`ModuleHash`] of the module that built the state, which is rebuilt when it's another
+const META_MODULE: &[u8] = b"module";
 
 /// Where an entry goes in the order entries are applied in: its id, big-endian.
 fn order_key(id: EntryId) -> Vec<u8> {
@@ -54,6 +59,8 @@ fn order_key(id: EntryId) -> Vec<u8> {
 pub struct RunEnvironment<S: Store + 'static> {
     pub(crate) engine: Engine,
     pub(crate) module: Module,
+    module_hash: ModuleHash,
+    program: ProgramId,
     linker: Linker<WasmData<S>>,
     pub(crate) db: Arc<S>,
     /// writes of entries already applied in this batch, not yet committed
@@ -581,7 +588,9 @@ impl<S: Store + 'static> RunEnvironment<S> {
         config.consume_fuel(true);
         let engine = Engine::new(&config).map_err(RunError::Wasm)?;
         let module = compile(&engine, wasm_module)?;
+        let module_hash = ModuleHash::of(wasm_module);
         let db = Arc::new(S::open(db_path).map_err(RunError::Store)?);
+        let program = Self::identify(&db, module_hash)?;
         let migrated = Self::migrate(&db)?;
         let linker = build_linker(&engine)?;
 
@@ -592,9 +601,12 @@ impl<S: Store + 'static> RunEnvironment<S> {
             clock.observe(latest, now_secs());
         }
 
+        let built_by = db.read()?.get(Table::Meta, META_MODULE)?;
         let mut env = RunEnvironment {
             engine,
             module,
+            module_hash,
+            program,
             linker,
             db,
             base: Overlay::default(),
@@ -604,11 +616,33 @@ impl<S: Store + 'static> RunEnvironment<S> {
             snapshot_interval: DEFAULT_SNAPSHOT_INTERVAL,
             max_snapshots: DEFAULT_MAX_SNAPSHOTS,
         };
-        if migrated {
-            // the program sees versions, which changed
+        // the program sees versions, which changed when migrating
+        if migrated || built_by.as_deref() != Some(&module_hash.0[..]) {
             env.replay()?;
         }
         Ok(env)
+    }
+
+    /// The id of the program whose log the store holds, made up the first time it's opened.
+    /// Stores from before programs had ids get the hash of their module, which is what peers
+    /// knew them by then.
+    fn identify(db: &S, module: ModuleHash) -> Result<ProgramId, RunError> {
+        let txn = db.write()?;
+        if let Some(id) = txn.get(Table::Meta, META_PROGRAM)?
+            && let Ok(id) = id.try_into()
+        {
+            return Ok(ProgramId(id));
+        }
+        let existed = txn.get(Table::Meta, META_FORMAT)?.is_some()
+            || !txn.scan(Table::Entries, &[])?.is_empty();
+        let id = if existed {
+            ProgramId(module.0)
+        } else {
+            ProgramId::random()
+        };
+        txn.put(Table::Meta, META_PROGRAM, &id.0)?;
+        txn.commit()?;
+        Ok(id)
     }
 
     /// Brings a store from before versions were clock readings up to date. Versions counted
@@ -642,9 +676,31 @@ impl<S: Store + 'static> RunEnvironment<S> {
         &self.db
     }
 
-    /// Swaps the program. Existing state is left as is, call [`Self::replay`] to rebuild it.
+    /// The program whose log this is, which peers sync it by.
+    pub fn program_id(&self) -> ProgramId {
+        self.program
+    }
+
+    /// Makes the log another program's, e.g. one downloaded from a peer, to sync with the
+    /// peers that have it.
+    pub fn set_program_id(&mut self, id: ProgramId) -> Result<(), RunError> {
+        let txn = self.db().write()?;
+        txn.put(Table::Meta, META_PROGRAM, &id.0)?;
+        txn.commit()?;
+        self.program = id;
+        Ok(())
+    }
+
+    /// The hash of the module that runs the entries.
+    pub fn module_hash(&self) -> ModuleHash {
+        self.module_hash
+    }
+
+    /// Swaps the module, keeping the entries. Existing state is left as is, call
+    /// [`Self::replay`] to rebuild it (which happens anyway the next time the store is opened).
     pub fn set_module(&mut self, wasm_module: &[u8]) -> Result<(), RunError> {
         self.module = compile(&self.engine, wasm_module)?;
+        self.module_hash = ModuleHash::of(wasm_module);
         Ok(())
     }
 
@@ -973,6 +1029,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
             delete_snapshot(&txn, &key)?;
         }
         txn.put(Table::Meta, META_DIRTY, &[])?;
+        txn.put(Table::Meta, META_MODULE, &self.module_hash.0)?;
         txn.commit()?;
         self.catch_up()
     }
@@ -1377,6 +1434,36 @@ mod tests {
 
     fn state<S: Store>(env: &RunEnvironment<S>) -> serde_json::Value {
         env.state_json("").unwrap()
+    }
+
+    #[test]
+    fn another_module_keeps_the_log_and_rebuilds_the_state() {
+        let mut env = env(1);
+        let id = env.program_id();
+        assert_ne!(
+            id,
+            RunEnvironment::<MemStore>::new(
+                std::path::Path::new(""),
+                COUNTER_WAT.as_bytes(),
+                PeerPrefix([1; 8]),
+            )
+            .unwrap()
+            .program_id()
+        );
+        for kind in ["a", "b", "c"] {
+            env.add(kind.into(), vec![], None).unwrap();
+        }
+        assert_eq!(env.state_json("c").unwrap(), 3);
+
+        // rejects every entry
+        let strict = COUNTER_WAT.replace("(i32.const 100)", "(i32.const 1)");
+        env.set_module(strict.as_bytes()).unwrap();
+        assert_eq!(env.module_hash(), ModuleHash::of(strict.as_bytes()));
+        let report = env.replay().unwrap();
+        assert_eq!(report.failed.len(), 3);
+        assert_eq!(env.state_json("c").unwrap(), serde_json::Value::Null);
+        assert_eq!(env.entries(Query::ALL).unwrap().len(), 3);
+        assert_eq!(env.program_id(), id);
     }
 
     #[test]

@@ -169,12 +169,12 @@ impl Component for ProgramPicker {
                 Select::new()
                     .selected_item(current)
                     .children(snapshot.programs.iter().map(|program| {
-                        let (model, hash, on_picked) =
-                            (model.clone(), program.hash.clone(), self.on_picked.clone());
+                        let (model, id, on_picked) =
+                            (model.clone(), program.id.clone(), self.on_picked.clone());
                         MenuItem::new()
                             .selected(program.selected)
                             .on_press(move |_| {
-                                model.select_program(&hash);
+                                model.select_program(&id);
                                 on_picked.call(());
                             })
                             .child(program.name.clone())

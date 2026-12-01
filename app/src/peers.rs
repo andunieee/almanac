@@ -290,17 +290,22 @@ impl Component for Peer {
                 ))
             })
             .children(peer.offers.iter().map(|offer| {
-                let (model, id, hash) = (model.clone(), id.clone(), offer.hash.clone());
+                let (model, id, program) = (model.clone(), id.clone(), offer.id.clone());
+                let (what, get) = if offer.update {
+                    ("another build of it than this device", "Update to it")
+                } else {
+                    ("which this device doesn't", "Get it")
+                };
                 button_row()
                     .child(label().font_size(12.).color(p.text_muted).text(format!(
-                        "Has {} ({} KiB), which this device doesn't",
+                        "Has {} ({} KiB), {what}",
                         offer.name,
                         offer.size / 1024
                     )))
                     .child(
-                        Btn::new("Get it")
+                        Btn::new(get)
                             .text()
-                            .on_press(move |()| problem.set(model.fetch_program(&id, &hash))),
+                            .on_press(move |()| problem.set(model.fetch_program(&id, &program))),
                     )
                     .into_element()
             }))
