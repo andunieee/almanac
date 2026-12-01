@@ -97,7 +97,7 @@ pub async fn sync_session<S: Store + 'static>(
         let reply = {
             let mut env = lock(env);
             if !turn.entries.is_empty() {
-                stats.received += env.store_entries(turn.entries, peer)?.len();
+                stats.received += env.store_log(turn.entries, peer)?.len();
             }
             let outcome = sync::reconcile(&*env, &turn.ranges)?;
             outbox.extend(turn.want);
@@ -108,7 +108,7 @@ pub async fn sync_session<S: Store + 'static>(
             Turn {
                 ranges: outcome.ranges,
                 want: outcome.want,
-                entries: env.entries_for_sync(&keys)?,
+                entries: env.log_for_sync(&keys)?,
             }
         };
         stats.sent += reply.entries.len();

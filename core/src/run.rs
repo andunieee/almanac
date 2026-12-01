@@ -484,17 +484,17 @@ fn lower_dirty(dirty: &mut Option<Vec<u8>>, key: Vec<u8>) {
     }
 }
 
-/// A version key with its version and id swapped: its key in `Ids` from its key in `Entries`,
+/// A version key with its version and id swapped: its key in `Entries` from its key in `Log`,
 /// and back.
 fn flip(key: &[u8]) -> Vec<u8> {
     [&key[8..16], &key[..8], &key[16..]].concat()
 }
 
-/// The version a key of `Ids` stands for.
+/// The version a key of `Entries` stands for.
 fn stored_at_id_key(txn: &impl ReadTxn, id_key: &[u8]) -> Result<StoredEntry, RunError> {
     let bytes = txn
-        .get(Table::Entries, &flip(id_key))?
-        .ok_or_else(|| anyhow::anyhow!("the ids table has a version the entries table hasn't"))?;
+        .get(Table::Log, &flip(id_key))?
+        .ok_or_else(|| anyhow::anyhow!("the entries table has a version the log hasn't"))?;
     decode_stored(&bytes)
 }
 
@@ -509,7 +509,7 @@ fn slots(
     // each entry's newest key, and its number of versions
     let mut rows: Vec<(Vec<u8>, usize)> = Vec::new();
     let mut bad_key = false;
-    txn.visit(Table::Ids, lower, &mut |key, _| {
+    txn.visit(Table::Entries, lower, &mut |key, _| {
         if key >= upper {
             return ControlFlow::Break(());
         }
@@ -532,7 +532,7 @@ fn slots(
         ControlFlow::Continue(())
     })?;
     if bad_key {
-        return Err(anyhow::anyhow!("invalid key in the ids table").into());
+        return Err(anyhow::anyhow!("invalid key in the entries table").into());
     }
     rows.into_iter()
         .map(|(key, versions)| Ok((stored_at_id_key(txn, &key)?, versions)))
@@ -541,7 +541,7 @@ fn slots(
 
 /// Every version of an entry, oldest first.
 fn versions(txn: &impl ReadTxn, id: EntryId) -> Result<Vec<StoredEntry>, RunError> {
-    txn.scan(Table::Ids, &id.to_bytes())?
+    txn.scan(Table::Entries, &id.to_bytes())?
         .into_iter()
         .map(|(key, _)| stored_at_id_key(txn, &key))
         .collect()
@@ -634,7 +634,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
             return Ok(ProgramId(id));
         }
         let existed = txn.get(Table::Meta, META_FORMAT)?.is_some()
-            || !txn.scan(Table::Entries, &[])?.is_empty();
+            || !txn.scan(Table::Log, &[])?.is_empty();
         let id = if existed {
             ProgramId(module.0)
         } else {
@@ -655,9 +655,9 @@ impl<S: Store + 'static> RunEnvironment<S> {
         if txn.get(Table::Meta, META_FORMAT)?.is_some() {
             return Ok(false);
         }
-        let old = txn.scan(Table::Entries, &[])?;
+        let old = txn.scan(Table::Log, &[])?;
         for (key, bytes) in &old {
-            txn.delete(Table::Entries, key)?;
+            txn.delete(Table::Log, key)?;
             let mut stored = decode_stored(bytes)?;
             let edits = stored.entry.version.0;
             stored.entry.version = EntryId(stored.entry.id.0.saturating_add(edits));
@@ -870,7 +870,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
                 Some(when) => self.clock.at(when, now),
                 None => self.clock.next(now),
             };
-            if txn.scan(Table::Ids, &id.to_bytes())?.is_empty() {
+            if txn.scan(Table::Entries, &id.to_bytes())?.is_empty() {
                 return Ok(id);
             }
         }
@@ -938,7 +938,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
 
     /// Stores versions received from `from` without running them; call [`Self::catch_up`]
     /// to apply them. Returns the keys of those that were new.
-    pub fn store_entries(
+    pub fn store_log(
         &mut self,
         entries: Vec<Entry>,
         from: PeerPrefix,
@@ -956,7 +956,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
                 entry.values.clear();
             }
             let key = Key::of(&entry);
-            if txn.get(Table::Entries, &key.0)?.is_some() {
+            if txn.get(Table::Log, &key.0)?.is_some() {
                 continue;
             }
             self.clock.observe(entry.version, now);
@@ -989,12 +989,12 @@ impl<S: Store + 'static> RunEnvironment<S> {
     /// case the state has to be recomputed from there.
     fn insert(txn: &impl WriteTxn, stored: &StoredEntry) -> Result<Option<Vec<u8>>, RunError> {
         let key = stored.entry.version_key();
-        txn.put(Table::Entries, &key, &rmp_serde::to_vec(stored)?)?;
+        txn.put(Table::Log, &key, &rmp_serde::to_vec(stored)?)?;
         let key = flip(&key);
-        txn.put(Table::Ids, &key, &[])?;
+        txn.put(Table::Entries, &key, &[])?;
         let id = stored.entry.id.to_bytes();
         let mut newer = false;
-        txn.visit(Table::Ids, &key, &mut |k, _| {
+        txn.visit(Table::Entries, &key, &mut |k, _| {
             if k == key {
                 return ControlFlow::Continue(());
             }
@@ -1004,12 +1004,12 @@ impl<S: Store + 'static> RunEnvironment<S> {
         Ok((!newer).then(|| order_key(stored.entry.id)))
     }
 
-    /// Stored versions, as sync peers exchange them.
-    pub fn entries_for_sync(&self, keys: &[Key]) -> Result<Vec<Entry>, RunError> {
+    /// Stored versions from the log, as sync peers exchange them.
+    pub fn log_for_sync(&self, keys: &[Key]) -> Result<Vec<Entry>, RunError> {
         let txn = self.db().read()?;
         let mut entries = Vec::with_capacity(keys.len());
         for key in keys {
-            if let Some(bytes) = txn.get(Table::Entries, &key.0)? {
+            if let Some(bytes) = txn.get(Table::Log, &key.0)? {
                 entries.push(decode_stored(&bytes)?.entry);
             }
         }
@@ -1312,7 +1312,7 @@ impl<S: Store + 'static> KeySource for RunEnvironment<S> {
         let rows = self
             .db()
             .read()?
-            .range(Table::Entries, &lower.0, &upper.0, usize::MAX)?;
+            .range(Table::Log, &lower.0, &upper.0, usize::MAX)?;
         Ok(rows.into_iter().map(|(key, _)| Key(key)).collect())
     }
 }
@@ -1476,14 +1476,14 @@ mod tests {
         let expected = serde_json::json!({ "c": 20, "last": size_of(last_event) });
 
         let mut in_order = env(9);
-        in_order.store_entries(entries.clone(), REMOTE).unwrap();
+        in_order.store_log(entries.clone(), REMOTE).unwrap();
         assert_eq!(in_order.catch_up().unwrap().applied, 20);
         assert_eq!(state(&in_order), expected);
 
         // one at a time, newest first, catching up after each: every arrival rolls back
         let mut reversed = env(9);
         for e in entries.iter().rev() {
-            reversed.store_entries(vec![e.clone()], REMOTE).unwrap();
+            reversed.store_log(vec![e.clone()], REMOTE).unwrap();
             reversed.catch_up().unwrap();
         }
         assert_eq!(state(&reversed), expected);
@@ -1496,7 +1496,7 @@ mod tests {
             &entries[15..20],
             &entries[3..10],
         ] {
-            shuffled.store_entries(chunk.to_vec(), REMOTE).unwrap();
+            shuffled.store_log(chunk.to_vec(), REMOTE).unwrap();
             shuffled.catch_up().unwrap();
         }
         assert_eq!(state(&shuffled), expected);
@@ -1528,11 +1528,11 @@ mod tests {
             .collect();
         {
             let mut env = open();
-            env.store_entries(entries[4..].to_vec(), REMOTE).unwrap();
+            env.store_log(entries[4..].to_vec(), REMOTE).unwrap();
             env.catch_up().unwrap();
         }
         let mut env = open();
-        env.store_entries(entries[..4].to_vec(), REMOTE).unwrap();
+        env.store_log(entries[..4].to_vec(), REMOTE).unwrap();
         env.catch_up().unwrap();
         assert_eq!(
             state(&env),
@@ -1555,7 +1555,7 @@ mod tests {
         // visiting from past the last key finds nothing
         let txn = env.db().read().unwrap();
         let mut seen = 0;
-        txn.visit(Table::Ids, &IDS_END, &mut |_, _| {
+        txn.visit(Table::Entries, &IDS_END, &mut |_, _| {
             seen += 1;
             ControlFlow::Continue(())
         })
@@ -1584,7 +1584,7 @@ mod tests {
         assert_eq!(a.author, PeerPrefix([1; 8]));
         // an entry from a peer whose clock is ahead pushes ours
         let ahead = remote(now_secs() + 30, "c");
-        env.store_entries(vec![ahead.clone()], REMOTE).unwrap();
+        env.store_log(vec![ahead.clone()], REMOTE).unwrap();
         let d = env.add("d".into(), vec![], None).unwrap();
         assert!(d.id > ahead.id);
         // backdated entries keep their time, and are published now
@@ -1600,7 +1600,7 @@ mod tests {
             kind: "f".into(),
             ..d.clone()
         };
-        env.store_entries(vec![future.clone()], REMOTE).unwrap();
+        env.store_log(vec![future.clone()], REMOTE).unwrap();
         env.catch_up().unwrap();
         let (edit, _) = env.edit(d.id, "g".into(), vec![]).unwrap();
         assert!(edit.version > future.version);
@@ -1625,7 +1625,7 @@ mod tests {
     fn rejected_remote_entries_are_no_ops_until_fixed() {
         let mut env = env(1);
         let bad = remote(5, &"x".repeat(80));
-        env.store_entries(vec![remote(1, "a"), bad.clone(), remote(9, "b")], REMOTE)
+        env.store_log(vec![remote(1, "a"), bad.clone(), remote(9, "b")], REMOTE)
             .unwrap();
         let report = env.catch_up().unwrap();
         assert_eq!(report.applied, 3);
@@ -1707,10 +1707,10 @@ mod tests {
         let a = remote(10, "a");
         let b = remote(20, "bb");
         // b's deletion arrives before b
-        env.store_entries(vec![remote_void(&b), a.clone()], REMOTE)
+        env.store_log(vec![remote_void(&b), a.clone()], REMOTE)
             .unwrap();
         env.catch_up().unwrap();
-        env.store_entries(vec![b.clone()], PeerPrefix([3; 8]))
+        env.store_log(vec![b.clone()], PeerPrefix([3; 8]))
             .unwrap();
         env.catch_up().unwrap();
         assert_eq!(
@@ -1728,28 +1728,28 @@ mod tests {
             kind: kind.into(),
             ..a.clone()
         };
-        env.store_entries(vec![edit(7, "from-7", 5)], REMOTE)
+        env.store_log(vec![edit(7, "from-7", 5)], REMOTE)
             .unwrap();
         env.catch_up().unwrap();
-        env.store_entries(vec![edit(4, "from-4", 9)], REMOTE)
+        env.store_log(vec![edit(4, "from-4", 9)], REMOTE)
             .unwrap();
         env.catch_up().unwrap();
         assert_eq!(env.get_entry(a.id).unwrap().unwrap().kind, "from-4");
         // and one published before the newest one is history right away
-        env.store_entries(vec![edit(8, "from-8", 7)], REMOTE)
+        env.store_log(vec![edit(8, "from-8", 7)], REMOTE)
             .unwrap();
         env.catch_up().unwrap();
         assert_eq!(env.get_entry(a.id).unwrap().unwrap().kind, "from-4");
         assert_eq!(env.history(a.id).unwrap().len(), 4);
         // and a version that's already there is no news
-        assert!(env.store_entries(vec![a], REMOTE).unwrap().is_empty());
+        assert!(env.store_log(vec![a], REMOTE).unwrap().is_empty());
     }
 
     #[test]
     fn snapshots_are_bounded_and_invalidated() {
         let mut env = env(1);
         for i in 0..30 {
-            env.store_entries(vec![remote(100 + i, "a")], REMOTE)
+            env.store_log(vec![remote(100 + i, "a")], REMOTE)
                 .unwrap();
         }
         env.catch_up().unwrap();
@@ -1758,7 +1758,7 @@ mod tests {
 
         // an entry in the middle of the snapshot range drops the snapshots after it, and
         // processing resumes from the one before it
-        env.store_entries(vec![remote(125, "b")], REMOTE).unwrap();
+        env.store_log(vec![remote(125, "b")], REMOTE).unwrap();
         let report = env.catch_up().unwrap();
         assert!(report.applied <= 8, "replayed {} entries", report.applied);
         assert_eq!(state(&env)["c"], 31);
@@ -1785,14 +1785,14 @@ mod tests {
         {
             let txn = db.write().unwrap();
             for (key, value) in [old(a, 0, "a"), old(b, 0, "b"), old(b, 1, "bb")] {
-                txn.put(Table::Entries, &key, &value).unwrap();
+                txn.put(Table::Log, &key, &value).unwrap();
             }
             txn.commit().unwrap();
         }
         let db = Arc::new(db);
         assert!(RunEnvironment::<MemStore>::migrate(&db).unwrap());
         let txn = db.read().unwrap();
-        assert_eq!(txn.scan(Table::Entries, &[]).unwrap().len(), 3);
+        assert_eq!(txn.scan(Table::Log, &[]).unwrap().len(), 3);
         let versions = versions(&txn, b).unwrap();
         let kinds: Vec<&str> = versions.iter().map(|v| v.entry.kind.as_str()).collect();
         assert_eq!(kinds, ["b", "bb"]);

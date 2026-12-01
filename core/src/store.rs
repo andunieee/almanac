@@ -12,12 +12,12 @@ pub type Visitor<'a> = dyn FnMut(&[u8], &[u8]) -> ControlFlow<()> + 'a;
 pub enum Table {
     /// version key (version, entry id, author, content hash) => messagepack stored entry: every
     /// version, in the order they were published. Peers sync this table.
-    Entries,
-    /// the same keys with id and version swapped (see `id_key`) => nothing: the versions by
+    Log,
+    /// the same keys with id and version swapped (see `flip`) => nothing: the versions by
     /// entry, entries in the order of their ids (when their events happened, which is the order
     /// they're applied in), and each entry's versions in the order they were published, so an
     /// id's last version is the entry.
-    Ids,
+    Entries,
     /// encoded state path => messagepack value
     State,
     /// length-prefixed order key of the snapshot ++ encoded state path => messagepack value
@@ -28,8 +28,8 @@ pub enum Table {
 
 impl Table {
     pub const ALL: [Table; 5] = [
+        Table::Log,
         Table::Entries,
-        Table::Ids,
         Table::State,
         Table::Snapshots,
         Table::Meta,
@@ -37,8 +37,8 @@ impl Table {
 
     pub fn name(self) -> &'static str {
         match self {
+            Table::Log => "log",
             Table::Entries => "entries",
-            Table::Ids => "ids",
             Table::State => "state",
             Table::Snapshots => "snapshots",
             Table::Meta => "meta",
