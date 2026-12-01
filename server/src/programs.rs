@@ -1,5 +1,5 @@
 use crate::errors::ApiError;
-use rand::{rngs::OsRng, RngCore};
+use rand::{RngCore, rngs::OsRng};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},

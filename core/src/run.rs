@@ -633,8 +633,8 @@ impl<S: Store + 'static> RunEnvironment<S> {
         {
             return Ok(ProgramId(id));
         }
-        let existed = txn.get(Table::Meta, META_FORMAT)?.is_some()
-            || !txn.scan(Table::Log, &[])?.is_empty();
+        let existed =
+            txn.get(Table::Meta, META_FORMAT)?.is_some() || !txn.scan(Table::Log, &[])?.is_empty();
         let id = if existed {
             ProgramId(module.0)
         } else {
@@ -1710,8 +1710,7 @@ mod tests {
         env.store_log(vec![remote_void(&b), a.clone()], REMOTE)
             .unwrap();
         env.catch_up().unwrap();
-        env.store_log(vec![b.clone()], PeerPrefix([3; 8]))
-            .unwrap();
+        env.store_log(vec![b.clone()], PeerPrefix([3; 8])).unwrap();
         env.catch_up().unwrap();
         assert_eq!(
             state(&env),
@@ -1728,16 +1727,13 @@ mod tests {
             kind: kind.into(),
             ..a.clone()
         };
-        env.store_log(vec![edit(7, "from-7", 5)], REMOTE)
-            .unwrap();
+        env.store_log(vec![edit(7, "from-7", 5)], REMOTE).unwrap();
         env.catch_up().unwrap();
-        env.store_log(vec![edit(4, "from-4", 9)], REMOTE)
-            .unwrap();
+        env.store_log(vec![edit(4, "from-4", 9)], REMOTE).unwrap();
         env.catch_up().unwrap();
         assert_eq!(env.get_entry(a.id).unwrap().unwrap().kind, "from-4");
         // and one published before the newest one is history right away
-        env.store_log(vec![edit(8, "from-8", 7)], REMOTE)
-            .unwrap();
+        env.store_log(vec![edit(8, "from-8", 7)], REMOTE).unwrap();
         env.catch_up().unwrap();
         assert_eq!(env.get_entry(a.id).unwrap().unwrap().kind, "from-4");
         assert_eq!(env.history(a.id).unwrap().len(), 4);
@@ -1749,8 +1745,7 @@ mod tests {
     fn snapshots_are_bounded_and_invalidated() {
         let mut env = env(1);
         for i in 0..30 {
-            env.store_log(vec![remote(100 + i, "a")], REMOTE)
-                .unwrap();
+            env.store_log(vec![remote(100 + i, "a")], REMOTE).unwrap();
         }
         env.catch_up().unwrap();
         let snapshots = snapshot_keys(&env.db().read().unwrap()).unwrap();
