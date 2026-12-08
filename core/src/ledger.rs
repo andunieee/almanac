@@ -1,0 +1,338 @@
+//! What a ledger's members agree on besides its log: its [`Config`], set by its leader.
+//!
+//! Each version of the config is signed by the leader of the one before it (the first, by the
+//! founder, whose key the ledger's id is made from), so a chain of them proves itself: anyone
+//! holding it can check that the config is the leader's, and follow it. The leader picks the
+//! program everybody runs, who the members are (only they sync the ledger), and the rule that
+//! says who may write what. Every peer enforces the rule on every version, so they all reach the
+//! same state from the same log.
+
+use crate::author::signed_by;
+use crate::program::{LedgerId, ModuleHash};
+use ribolita_common::entry::{Entry, to_hex};
+use ribolita_common::rmp_json;
+use serde::{Deserialize, Serialize};
+
+/// The rule of a new ledger: anyone who has it may write.
+pub const DEFAULT_RULE: &str = "true";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Member {
+    #[serde(with = "serde_bytes")]
+    pub key: [u8; 32],
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Config {
+    pub ledger: LedgerId,
+    /// what the ledger's id is made from, with its founder's key
+    #[serde(with = "serde_bytes")]
+    pub seed: [u8; 16],
+    /// from 1, one more with every change
+    pub version: u64,
+    pub name: String,
+    /// who signs the next version
+    #[serde(with = "serde_bytes")]
+    pub leader: [u8; 32],
+    /// the module everybody runs: its WASM is fetched from any peer that has it
+    pub program: ModuleHash,
+    /// who syncs the ledger, besides the leader
+    pub members: Vec<Member>,
+    /// a CEL expression: whether a version may be in effect (see [`Rule`])
+    pub rule: String,
+}
+
+impl Config {
+    /// The first config of a new ledger, which `founder` leads.
+    pub fn first(founder: [u8; 32], name: &str, program: ModuleHash) -> Config {
+        let mut seed = [0; 16];
+        getrandom::fill(&mut seed).expect("no randomness available");
+        Config {
+            ledger: LedgerId::founded(&founder, &seed),
+            seed,
+            version: 1,
+            name: name.trim().to_string(),
+            leader: founder,
+            program,
+            members: Vec::new(),
+            rule: DEFAULT_RULE.into(),
+        }
+    }
+
+    /// What the leader signs, after a tag that keeps it from passing for anything else.
+    pub(crate) fn signed_bytes(&self) -> Vec<u8> {
+        rmp_serde::to_vec(&("ribolita config", self)).expect("configs always encode")
+    }
+
+    /// Whether `key` syncs the ledger: it's the leader or a member.
+    pub fn is_member(&self, key: &[u8; 32]) -> bool {
+        self.leader == *key || self.members.iter().any(|m| m.key == *key)
+    }
+
+    /// The name the leader gave a member, if `key` is one.
+    pub fn name_of(&self, key: &[u8; 32]) -> Option<&str> {
+        self.members
+            .iter()
+            .find(|m| m.key == *key)
+            .map(|m| m.name.as_str())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignedConfig {
+    pub config: Config,
+    #[serde(with = "serde_bytes")]
+    pub signature: [u8; 64],
+}
+
+/// Why a chain of configs isn't a ledger's.
+#[derive(thiserror::Error, Debug, PartialEq)]
+pub enum InvalidConfig {
+    #[error("there's no config")]
+    Empty,
+    #[error("config {0} isn't of this ledger")]
+    OtherLedger(u64),
+    #[error("config {0} doesn't follow the one before it")]
+    OutOfOrder(u64),
+    #[error("config {0} isn't signed by the leader")]
+    NotTheLeader(u64),
+    #[error("config {0} differs from the one known here")]
+    Forked(u64),
+}
+
+/// Checks that `chain` is a ledger's configs, from the first one on, each signed by the leader
+/// of the one before it. Returns the newest.
+pub fn verify_chain(chain: &[SignedConfig]) -> Result<&Config, InvalidConfig> {
+    let first = &chain.first().ok_or(InvalidConfig::Empty)?.config;
+    let ledger = first.ledger;
+    if LedgerId::founded(&first.leader, &first.seed) != ledger {
+        return Err(InvalidConfig::OtherLedger(first.version));
+    }
+    let mut signer = first.leader;
+    for (i, signed) in chain.iter().enumerate() {
+        let config = &signed.config;
+        if config.ledger != ledger || config.seed != first.seed {
+            return Err(InvalidConfig::OtherLedger(config.version));
+        }
+        if config.version != i as u64 + 1 {
+            return Err(InvalidConfig::OutOfOrder(config.version));
+        }
+        if !signed_by(&signer, &config.signed_bytes(), &signed.signature) {
+            return Err(InvalidConfig::NotTheLeader(config.version));
+        }
+        signer = config.leader;
+    }
+    Ok(&chain.last().unwrap().config)
+}
+
+/// Checks that `newer` is a chain of the same ledger as `known` that goes on from it. Returns
+/// whether it's longer.
+pub fn extends(known: &[SignedConfig], newer: &[SignedConfig]) -> Result<bool, InvalidConfig> {
+    verify_chain(newer)?;
+    for (ours, theirs) in known.iter().zip(newer) {
+        if ours != theirs {
+            return Err(InvalidConfig::Forked(ours.config.version));
+        }
+    }
+    Ok(newer.len() > known.len())
+}
+
+/// A config's rule, compiled. It's evaluated for every version of every entry, oldest first,
+/// with:
+///
+/// - `entry`: the version, as `kind`, `values` (a map), `void`, `when` (when the event
+///   happened) and `published` (seconds)
+/// - `previous`: the version in effect before it, the same way, or `null` for a new entry
+/// - `author`: who made it, as `key` (hex), `name` (the member's, or empty), `member` and
+///   `leader`
+/// - `creator`: the key (hex) of who made the first version in effect
+///
+/// Versions it allows go into effect; the others are skipped. A rule that doesn't compile, or
+/// doesn't give a bool, allows nothing.
+pub struct Rule {
+    program: Result<cel::Program, String>,
+}
+
+impl Rule {
+    pub fn compile(source: &str) -> Rule {
+        Rule {
+            program: cel::Program::compile(source).map_err(|e| e.to_string()),
+        }
+    }
+
+    /// Why `source` doesn't compile, if it doesn't.
+    pub fn check(source: &str) -> Result<(), String> {
+        Rule::compile(source).program.map(|_| ())
+    }
+
+    /// Whether `version` may go into effect after `previous`, which `creator` made, under
+    /// `config`.
+    pub fn allows(
+        &self,
+        config: &Config,
+        version: &Entry,
+        previous: Option<&Entry>,
+        creator: Option<&[u8; 32]>,
+    ) -> Result<(), String> {
+        let program = self
+            .program
+            .as_ref()
+            .map_err(|e| format!("the ledger's rule doesn't compile: {e}"))?;
+        let key = version
+            .signature
+            .as_ref()
+            .map(|s| s.key)
+            .ok_or("it isn't signed")?;
+        let author = serde_json::json!({
+            "key": to_hex(&key),
+            "name": config.name_of(&key).unwrap_or(""),
+            "member": config.is_member(&key),
+            "leader": config.leader == key,
+        });
+        let creator = creator.or(previous.is_none().then_some(&key));
+        let mut context = cel::Context::default();
+        let bindings = [
+            ("entry", version_json(version)),
+            (
+                "previous",
+                previous.map_or(serde_json::Value::Null, version_json),
+            ),
+            ("author", author),
+            ("creator", serde_json::json!(creator.map(|k| to_hex(k)))),
+        ];
+        for (name, value) in bindings {
+            context
+                .add_variable(name, value)
+                .map_err(|e| format!("binding {name}: {e}"))?;
+        }
+        match program.execute(&context) {
+            Ok(cel::Value::Bool(true)) => Ok(()),
+            Ok(cel::Value::Bool(false)) => Err("the ledger's rule doesn't allow it".into()),
+            Ok(other) => Err(format!(
+                "the ledger's rule gives {other:?}, not true or false"
+            )),
+            Err(err) => Err(format!("the ledger's rule failed: {err}")),
+        }
+    }
+}
+
+fn version_json(version: &Entry) -> serde_json::Value {
+    let values: serde_json::Map<String, serde_json::Value> = version
+        .values
+        .iter()
+        .map(|(k, v)| (k.clone(), rmp_json::rmp_value_to_json_value(v)))
+        .collect();
+    serde_json::json!({
+        "kind": version.kind,
+        "values": values,
+        "void": version.void,
+        "when": version.when(),
+        "published": version.version.secs(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Author;
+    use ribolita_common::entry::EntryId;
+
+    fn chain(leader: &Author) -> Vec<SignedConfig> {
+        vec![leader.sign_config(Config::first(leader.public(), "L", ModuleHash([0; 32])))]
+    }
+
+    fn next(chain: &[SignedConfig], by: &Author, f: impl FnOnce(&mut Config)) -> SignedConfig {
+        let mut config = chain.last().unwrap().config.clone();
+        config.version += 1;
+        f(&mut config);
+        by.sign_config(config)
+    }
+
+    #[test]
+    fn only_the_leader_signs_the_next_config() {
+        let (a, b) = (Author::from_secret([1; 32]), Author::from_secret([2; 32]));
+        let mut configs = chain(&a);
+        assert!(verify_chain(&configs).is_ok());
+
+        // b can't make itself the leader
+        let mut forged = configs.clone();
+        forged.push(next(&configs, &b, |c| c.leader = b.public()));
+        assert_eq!(verify_chain(&forged), Err(InvalidConfig::NotTheLeader(2)));
+
+        // a hands it to b, who signs from then on
+        configs.push(next(&configs, &a, |c| c.leader = b.public()));
+        configs.push(next(&configs, &b, |c| c.rule = "false".into()));
+        assert_eq!(verify_chain(&configs).unwrap().rule, "false");
+        assert_eq!(extends(&configs[..1], &configs), Ok(true));
+
+        // nor can anyone make up a ledger with the same id
+        let mut first = configs[0].config.clone();
+        first.leader = b.public();
+        assert_eq!(
+            verify_chain(&[b.sign_config(first)]),
+            Err(InvalidConfig::OtherLedger(1))
+        );
+        // nor rewrite its past
+        let mut fork = configs[..2].to_vec();
+        fork.push(next(&fork, &b, |c| c.rule = "true || false".into()));
+        assert_eq!(extends(&configs, &fork), Err(InvalidConfig::Forked(3)));
+    }
+
+    #[test]
+    fn rules_see_the_version_its_author_and_what_it_replaces() {
+        let (a, b) = (Author::from_secret([1; 32]), Author::from_secret([2; 32]));
+        let mut config = chain(&a).remove(0).config;
+        config.members.push(Member {
+            key: b.public(),
+            name: "Bea".into(),
+        });
+        let version = |by: &Author, kind: &str| {
+            let id = EntryId::new(1000, 0, 1);
+            let mut entry = Entry {
+                id,
+                version: id,
+                author: Default::default(),
+                kind: kind.into(),
+                values: vec![("n".into(), rmpv::Value::from(3))],
+                void: false,
+                signature: None,
+            };
+            by.sign(&mut entry, &config.ledger);
+            entry
+        };
+        let (sale, b_sale) = (version(&a, "sale"), version(&b, "sale"));
+
+        let rule = Rule::compile("entry.kind == 'sale' && entry.values.n > 2");
+        assert!(rule.allows(&config, &sale, None, None).is_ok());
+        assert!(rule.allows(&config, &version(&a, "x"), None, None).is_err());
+
+        // only the creator, or the leader, edits
+        let rule = Rule::compile("previous == null || creator == author.key || author.leader");
+        let creator = b.public();
+        assert!(
+            rule.allows(&config, &sale, Some(&b_sale), Some(&creator))
+                .is_ok()
+        );
+        let creator = a.public();
+        assert!(
+            rule.allows(&config, &b_sale, Some(&sale), Some(&creator))
+                .is_err()
+        );
+
+        let rule = Rule::compile("author.name == 'Bea' && author.member && !author.leader");
+        assert!(rule.allows(&config, &b_sale, None, None).is_ok());
+
+        assert!(Rule::check("entry.kind ==").is_err());
+        assert!(
+            Rule::compile("entry.kind ==")
+                .allows(&config, &sale, None, None)
+                .is_err()
+        );
+        assert!(
+            Rule::compile("1")
+                .allows(&config, &sale, None, None)
+                .is_err()
+        );
+    }
+}

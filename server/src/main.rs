@@ -1,15 +1,19 @@
+//! A Ribolita peer that runs as a server: the same as the apps' (it holds ledgers, founds them or
+//! joins them, and syncs them with their other members over iroh), without a UI, and with an
+//! HTTP API on top (see `api`).
+
 use axum::{
     Router,
     extract::DefaultBodyLimit,
     routing::{get, post, put},
 };
+use ribolita::MdbxStore;
+use ribolita_node::{Library, net};
 use serde::Deserialize;
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
 mod api;
 mod errors;
-mod programs;
-mod sync;
 mod web;
 
 const MAX_WASM_SIZE: usize = 64 * 1024 * 1024;
@@ -22,6 +26,9 @@ struct Settings {
     host: String,
     #[serde(default = "default_port")]
     port: u16,
+    /// find peers on the local network, as the apps do
+    #[serde(default = "default_mdns")]
+    mdns: bool,
 }
 
 fn default_data_dir() -> PathBuf {
@@ -36,46 +43,125 @@ fn default_port() -> u16 {
     7333
 }
 
+fn default_mdns() -> bool {
+    true
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    // reads RIBOLITA_DATA_DIR, RIBOLITA_HOST and RIBOLITA_PORT
+    // reads RIBOLITA_DATA_DIR, RIBOLITA_HOST, RIBOLITA_PORT and RIBOLITA_MDNS
     let settings: Settings = envy::prefixed("RIBOLITA_").from_env()?;
-    std::fs::create_dir_all(&settings.data_dir)?;
-
+    let data_dir = settings.data_dir;
+    std::fs::create_dir_all(&data_dir)?;
     let addr: SocketAddr = format!("{}:{}", settings.host, settings.port).parse()?;
 
-    let api_keys = programs::load_api_keys(&settings.data_dir)?;
+    let secret = net::load_or_create_secret(&data_dir)?;
+    let (library, problems) =
+        Library::<MdbxStore>::open(&data_dir.join("ledgers"), net::author_of(&secret))?;
+    for problem in problems {
+        eprintln!("{problem}");
+    }
+    let library = Arc::new(library);
+    let options = net::Options {
+        mdns: settings.mdns,
+        ble: false,
+    };
+    let (node, events) = net::spawn(library.clone(), secret, options);
+    {
+        let (library, cmd_tx) = (library.clone(), node.cmd_tx.clone());
+        std::thread::spawn(move || handle_events(events, &library, &cmd_tx));
+    }
 
-    let secret = ribolita_node::net::load_or_create_secret(&settings.data_dir)?;
-    let app_state = Arc::new(api::AppState {
-        data_dir: settings.data_dir,
-        api_keys: tokio::sync::RwLock::new(api_keys),
-        author: ribolita_node::net::author_of(&secret),
-        envs: Default::default(),
-        aliases: Default::default(),
-        node_id: secret.public().to_string(),
-        node: Default::default(),
+    let state = Arc::new(api::AppState {
+        api_key: api::load_or_create_api_key(&data_dir)?,
+        peers_path: data_dir.join("peers"),
+        data_dir,
+        library,
+        node,
     });
-    println!("iroh node id: {}", app_state.node_id);
-    sync::spawn(app_state.clone(), secret);
+    for peer in state.saved_peers() {
+        state.node.cmd_tx.send(net::Cmd::Connect { peer }).ok();
+    }
+    println!("iroh node id: {}", state.node.node_id);
 
     let app = Router::new()
         .route("/", get(web::index))
         .route(
-            "/upload",
-            post(web::upload).layer(DefaultBodyLimit::max(MAX_WASM_SIZE)),
+            "/api/ledgers",
+            get(api::ledgers)
+                .post(api::found)
+                .layer(DefaultBodyLimit::max(MAX_WASM_SIZE)),
         )
+        .route("/api/node", get(api::node))
+        .route("/api/peers", post(api::add_peer))
+        .route("/api/:ledger/join", post(api::join))
+        .route("/api/:ledger/config", put(api::configure))
         .route(
-            "/api/:program_id/program",
+            "/api/:ledger/program",
             put(api::update_program).layer(DefaultBodyLimit::max(MAX_WASM_SIZE)),
         )
-        .route("/api/:program_id/entry", post(api::entry))
-        .route("/api/:program_id/state", get(api::state))
-        .route("/api/:program_id/entries", get(api::entries))
-        .with_state(app_state);
+        .route("/api/:ledger/entry", post(api::entry))
+        .route("/api/:ledger/state", get(api::state))
+        .route("/api/:ledger/entries", get(api::entries))
+        .with_state(state);
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
     println!("listening on http://{}", addr);
     axum::serve(listener, app).await?;
     Ok(())
+}
+
+/// Logs what the node does, and joins the ledgers peers share with the server: it holds every
+/// ledger it's made a member of.
+fn handle_events(
+    events: std::sync::mpsc::Receiver<net::Event>,
+    library: &Library<MdbxStore>,
+    cmd_tx: &tokio::sync::mpsc::UnboundedSender<net::Cmd>,
+) {
+    for event in events {
+        match event {
+            net::Event::Catalog { peer, ledgers } => {
+                for ledger in ledgers.iter().filter(|l| !library.contains(&l.id)) {
+                    println!(
+                        "joining {} ({}) from {peer}",
+                        ledger.name,
+                        ledger.id.short()
+                    );
+                    let ledger = ledger.id;
+                    cmd_tx.send(net::Cmd::Fetch { peer, ledger }).ok();
+                }
+            }
+            net::Event::PeerConnected(peer) => println!("peer connected: {peer}"),
+            net::Event::PeerDisconnected(peer) => println!("peer disconnected: {peer}"),
+            net::Event::Synced {
+                peer,
+                ledger,
+                received,
+                sent,
+                report,
+            } => {
+                println!(
+                    "synced {} with {peer}: {received} in, {sent} out",
+                    ledger.short()
+                );
+                for (id, err) in report.failed {
+                    println!("  entry {id} isn't in effect: {err}");
+                }
+            }
+            net::Event::Followed { peer, ledger, .. } => {
+                println!("{} has a new config, via {peer}", ledger.short())
+            }
+            net::Event::Fetched {
+                peer,
+                ledger,
+                result,
+            } => match result {
+                Ok(()) => println!("joined {} from {peer}", ledger.short()),
+                Err(err) => eprintln!("joining {} from {peer}: {err}", ledger.short()),
+            },
+            net::Event::Unreachable { peer, error } => eprintln!("{peer} unreachable: {error}"),
+            net::Event::Error(err) => eprintln!("sync: {err}"),
+            _ => {}
+        }
+    }
 }

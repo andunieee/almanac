@@ -1,113 +1,102 @@
-use crate::{errors::ApiError, programs};
+//! The HTTP API, for what has no UI to go through: every request carries the server's API key
+//! (`<data dir>/api.key`) as `Authorization: Bearer <key>`. It acts as the server's peer does:
+//! entries made through it are the server's, signed with its key, and only the ledgers it leads
+//! can have their configs changed.
+
+use crate::errors::ApiError;
 use axum::{
     Json,
     body::Bytes,
     extract::{Path, Query, State as AxumState},
     http::{HeaderMap, header::AUTHORIZATION},
 };
-use ribolita::{Author, MdbxStore, ProgramId, Query as EntriesQuery, RunEnvironment, RunError};
+use rand::{RngCore, rngs::OsRng};
+use ribolita::{
+    ApplyReport, LedgerId, MdbxStore, Member, Query as EntriesQuery, Rule, RunEnvironment, RunError,
+};
 use ribolita_common::{
-    entry::{EntryId, EntryOutput, entry_to_json},
+    entry::{EntryId, EntryOutput, entry_to_json, from_hex, to_hex},
     rmp_json,
 };
+use ribolita_node::{Ledger, Library, net};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashMap},
-    path::PathBuf,
-    sync::{Arc, Mutex, OnceLock},
+    collections::BTreeMap,
+    path::{Path as FsPath, PathBuf},
+    sync::Arc,
 };
-use tokio::sync::RwLock;
 
 type Env = RunEnvironment<MdbxStore>;
 
 pub(crate) struct AppState {
     pub(crate) data_dir: PathBuf,
-    pub(crate) api_keys: RwLock<HashMap<String, String>>,
-    /// entries created through the API are the server's, signed with its key
-    pub(crate) author: Author,
-    /// one open environment per program: databases can't be opened twice in a process, and
-    /// entries of a program must be processed one at a time
-    pub(crate) envs: Mutex<HashMap<String, Arc<Mutex<Env>>>>,
-    /// other ids devices sync a program by (they have it as another program, made on their
-    /// own), which its api key let them
-    pub(crate) aliases: Mutex<HashMap<ProgramId, String>>,
-    /// the server's iroh node id, which devices connect to
-    pub(crate) node_id: String,
-    pub(crate) node: OnceLock<tokio::sync::mpsc::UnboundedSender<ribolita_node::net::Cmd>>,
+    pub(crate) api_key: String,
+    pub(crate) library: Arc<Library<MdbxStore>>,
+    pub(crate) node: net::Handle,
+    /// the peers to keep connected to, one ticket or node id per line
+    pub(crate) peers_path: PathBuf,
 }
 
 impl AppState {
-    /// Pushes a program's changes to the peers it's synced with.
-    fn sync(&self, program_id: &str) {
-        let Some(node) = self.node.get() else {
-            return;
-        };
-        let mut ids = self.sync_id(program_id).into_iter().collect::<Vec<_>>();
-        ids.extend(
-            self.aliases
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|(_, program)| *program == program_id)
-                .map(|(id, _)| *id),
-        );
-        for id in ids {
-            let program = Some(id);
-            node.send(ribolita_node::net::Cmd::Sync { program }).ok();
-        }
+    /// Pushes a ledger's changes to its members.
+    fn sync(&self, ledger: LedgerId) {
+        let ledger = Some(ledger);
+        self.node.cmd_tx.send(net::Cmd::Sync { ledger }).ok();
     }
 
-    /// The id of a program's log, which peers sync it by.
-    pub(crate) fn sync_id(&self, program_id: &str) -> Option<ProgramId> {
-        let env = self.env(program_id).ok()?;
-        let id = env.lock().unwrap_or_else(|p| p.into_inner()).program_id();
-        Some(id)
+    pub(crate) fn saved_peers(&self) -> Vec<String> {
+        std::fs::read_to_string(&self.peers_path)
+            .unwrap_or_default()
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(str::to_string)
+            .collect()
     }
 
-    /// The program peers sync by `id`: its own, or an alias of it.
-    pub(crate) fn program_by_sync_id(&self, id: &ProgramId) -> Result<String, ApiError> {
-        if let Some(program) = self.aliases.lock().unwrap().get(id) {
-            return Ok(program.clone());
-        }
-        programs::list_programs(&self.data_dir)?
-            .into_iter()
-            .map(|p| p.id)
-            .find(|program| self.sync_id(program).as_ref() == Some(id))
-            .ok_or_else(|| ApiError::not_found("program not found"))
-    }
-
-    pub(crate) fn env(&self, program_id: &str) -> Result<Arc<Mutex<Env>>, ApiError> {
-        let mut envs = self.envs.lock().unwrap();
-        if let Some(env) = envs.get(program_id) {
-            return Ok(env.clone());
-        }
-        let program = programs::load_program(&self.data_dir, program_id)?;
-        let wasm = std::fs::read(&program.wasm_path)
-            .map_err(|e| ApiError::internal(format!("failed to read wasm: {e}")))?;
-        let env = Env::new(&program.dir, &wasm, self.author.clone())
-            .map_err(ApiError::internal_anyhow)?;
-        let env = Arc::new(Mutex::new(env));
-        envs.insert(program_id.to_string(), env.clone());
-        Ok(env)
+    fn ledger(&self, id: &str) -> Result<Arc<Ledger<MdbxStore>>, ApiError> {
+        let id: LedgerId = id
+            .parse()
+            .map_err(|_| ApiError::not_found("ledger not found"))?;
+        self.library
+            .get(&id)
+            .ok_or_else(|| ApiError::not_found("ledger not found"))
     }
 }
 
-/// Runs blocking work (wasm, database access) on a program's environment off the async runtime.
+/// The server's API key, made up the first time.
+pub(crate) fn load_or_create_api_key(data_dir: &FsPath) -> anyhow::Result<String> {
+    let path = data_dir.join("api.key");
+    if let Ok(key) = std::fs::read_to_string(&path)
+        && !key.trim().is_empty()
+    {
+        return Ok(key.trim().to_string());
+    }
+    let mut bytes = [0u8; 32];
+    OsRng.fill_bytes(&mut bytes);
+    let key = to_hex(&bytes);
+    std::fs::write(&path, &key)?;
+    println!("made an API key, in {}", path.display());
+    Ok(key)
+}
+
+/// Runs blocking work (wasm, database access) on a ledger's environment off the async runtime.
 async fn with_env<T: Send + 'static>(
     state: Arc<AppState>,
-    program_id: String,
+    ledger: String,
     f: impl FnOnce(&mut Env) -> Result<T, ApiError> + Send + 'static,
 ) -> Result<T, ApiError> {
     tokio::task::spawn_blocking(move || {
-        let env = state.env(&program_id)?;
-        let mut env = env.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let ledger = state.ledger(&ledger)?;
+        let mut env = ledger.env();
         f(&mut env)
     })
     .await
     .map_err(ApiError::internal_anyhow)?
 }
 
-/// Failures caused by the program or the request are the client's problem, not the server's.
+/// Failures caused by the program, the rule or the request are the client's problem, not the
+/// server's.
 fn run_error(err: RunError) -> ApiError {
     match err {
         RunError::Rejected(_) | RunError::Wasm(_) | RunError::BadWasm(_) => {
@@ -116,6 +105,275 @@ fn run_error(err: RunError) -> ApiError {
         RunError::NotFound(_) => ApiError::not_found(err.to_string()),
         _ => ApiError::internal(err.to_string()),
     }
+}
+
+fn library_error(err: anyhow::Error) -> ApiError {
+    match err.downcast::<RunError>() {
+        Ok(err) => run_error(err),
+        Err(err) => ApiError::bad_request(format!("{err:#}")),
+    }
+}
+
+#[derive(Serialize)]
+pub struct LedgerOutput {
+    id: String,
+    name: String,
+    version: u64,
+    /// the hash of the module it runs
+    program: String,
+    /// the leader's key
+    leader: String,
+    /// whether the server leads it
+    leads: bool,
+    members: Vec<MemberOutput>,
+    rule: String,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct MemberOutput {
+    key: String,
+    name: String,
+}
+
+fn ledger_output(ledger: &Ledger<MdbxStore>) -> LedgerOutput {
+    let name = ledger.name();
+    let env = ledger.env();
+    let config = env.config();
+    LedgerOutput {
+        id: ledger.id.to_hex(),
+        name,
+        version: config.version,
+        program: config.program.to_hex(),
+        leader: to_hex(&config.leader),
+        leads: env.leads(),
+        members: config
+            .members
+            .iter()
+            .map(|m| MemberOutput {
+                key: to_hex(&m.key),
+                name: m.name.clone(),
+            })
+            .collect(),
+        rule: config.rule.clone(),
+    }
+}
+
+/// The server's node id, and a ticket peers can dial it with.
+pub(crate) async fn node(
+    AxumState(state): AxumState<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    authorize(&headers, &state)?;
+    Ok(Json(serde_json::json!({
+        "id": state.node.node_id.to_string(),
+        "ticket": state.node.ticket(),
+    })))
+}
+
+pub(crate) async fn ledgers(
+    AxumState(state): AxumState<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<LedgerOutput>>, ApiError> {
+    authorize(&headers, &state)?;
+    Ok(Json(
+        state
+            .library
+            .list()
+            .iter()
+            .map(|l| ledger_output(l))
+            .collect(),
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct FoundQuery {
+    name: Option<String>,
+}
+
+/// Founds a ledger the server leads, running the program in the body.
+pub(crate) async fn found(
+    AxumState(state): AxumState<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<FoundQuery>,
+    wasm: Bytes,
+) -> Result<Json<LedgerOutput>, ApiError> {
+    authorize(&headers, &state)?;
+    let library = state.library.clone();
+    let name = query.name.unwrap_or_default();
+    let ledger = tokio::task::spawn_blocking(move || library.found(&name, wasm.to_vec()))
+        .await
+        .map_err(ApiError::internal_anyhow)?
+        .map_err(library_error)?;
+    state.node.cmd_tx.send(net::Cmd::LedgersChanged).ok();
+    Ok(Json(ledger_output(&ledger)))
+}
+
+#[derive(Deserialize)]
+pub struct PeerRequest {
+    /// a ticket or a node id
+    peer: String,
+}
+
+/// Connects to a peer and keeps connected to it, now and after restarts.
+pub(crate) async fn add_peer(
+    AxumState(state): AxumState<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(request): Json<PeerRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    authorize(&headers, &state)?;
+    let peer = request.peer.trim().to_string();
+    net::parse_addr(&peer).map_err(|e| ApiError::bad_request(e.to_string()))?;
+    let mut peers = state.saved_peers();
+    if !peers.contains(&peer) {
+        peers.push(peer.clone());
+        std::fs::write(&state.peers_path, peers.join("\n"))
+            .map_err(|e| ApiError::internal(format!("saving the peers: {e}")))?;
+    }
+    state.node.cmd_tx.send(net::Cmd::Connect { peer }).ok();
+    Ok(Json(serde_json::json!({})))
+}
+
+#[derive(Deserialize)]
+pub struct JoinRequest {
+    /// the node id of a connected member that has it
+    peer: String,
+}
+
+/// Joins a ledger a connected peer shares with the server. It's here once the node says so.
+pub(crate) async fn join(
+    AxumState(state): AxumState<Arc<AppState>>,
+    Path(ledger): Path<String>,
+    headers: HeaderMap,
+    Json(request): Json<JoinRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    authorize(&headers, &state)?;
+    let ledger: LedgerId = ledger
+        .parse()
+        .map_err(|_| ApiError::bad_request("not a ledger id"))?;
+    let peer = request
+        .peer
+        .trim()
+        .parse()
+        .map_err(|_| ApiError::bad_request("not a node id"))?;
+    state
+        .node
+        .cmd_tx
+        .send(net::Cmd::Fetch { peer, ledger })
+        .ok();
+    Ok(Json(serde_json::json!({})))
+}
+
+/// Changes to a ledger's config; what's left out stays as it is.
+#[derive(Deserialize)]
+pub struct ConfigRequest {
+    name: Option<String>,
+    rule: Option<String>,
+    members: Option<Vec<MemberOutput>>,
+    /// a member's key, which leads it from then on
+    leader: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct ConfigResponse {
+    version: u64,
+    /// entries that aren't in effect under the new config
+    rejected: Vec<RejectedEntry>,
+}
+
+fn key(hex: &str) -> Result<[u8; 32], ApiError> {
+    from_hex(hex.trim())
+        .and_then(|k| k.try_into().ok())
+        .ok_or_else(|| ApiError::bad_request(format!("not a key: {hex}")))
+}
+
+/// Changes a ledger's config, which only works if the server leads it.
+pub(crate) async fn configure(
+    AxumState(state): AxumState<Arc<AppState>>,
+    Path(ledger): Path<String>,
+    headers: HeaderMap,
+    Json(request): Json<ConfigRequest>,
+) -> Result<Json<ConfigResponse>, ApiError> {
+    authorize(&headers, &state)?;
+    if let Some(rule) = &request.rule {
+        Rule::check(rule).map_err(|e| ApiError::bad_request(format!("the rule: {e}")))?;
+    }
+    let members = request
+        .members
+        .map(|members| {
+            members
+                .into_iter()
+                .map(|m| {
+                    Ok(Member {
+                        key: key(&m.key)?,
+                        name: m.name,
+                    })
+                })
+                .collect::<Result<Vec<_>, ApiError>>()
+        })
+        .transpose()?;
+    let leader = request.leader.as_deref().map(key).transpose()?;
+    let id = state.ledger(&ledger)?.id;
+    let library = state.library.clone();
+    let report = tokio::task::spawn_blocking(move || {
+        library.reconfigure(
+            &id,
+            |c| {
+                if let Some(name) = request.name {
+                    c.name = name;
+                }
+                if let Some(rule) = request.rule {
+                    c.rule = rule;
+                }
+                if let Some(members) = members {
+                    c.members = members;
+                }
+                if let Some(leader) = leader {
+                    // the leader steps down to a member
+                    let old = c.leader;
+                    c.members.retain(|m| m.key != leader && m.key != old);
+                    c.members.push(Member {
+                        key: old,
+                        name: String::new(),
+                    });
+                    c.leader = leader;
+                }
+            },
+            None,
+        )
+    })
+    .await
+    .map_err(ApiError::internal_anyhow)?
+    .map_err(library_error)?;
+    state.node.cmd_tx.send(net::Cmd::LedgersChanged).ok();
+    let version = state.ledger(&ledger)?.env().config().version;
+    Ok(Json(ConfigResponse {
+        version,
+        rejected: rejected(report),
+    }))
+}
+
+/// Runs the ledger with the program in the body, which only works if the server leads it:
+/// every member runs it from then on.
+pub(crate) async fn update_program(
+    AxumState(state): AxumState<Arc<AppState>>,
+    Path(ledger): Path<String>,
+    headers: HeaderMap,
+    wasm: Bytes,
+) -> Result<Json<ConfigResponse>, ApiError> {
+    authorize(&headers, &state)?;
+    let id = state.ledger(&ledger)?.id;
+    let library = state.library.clone();
+    let report =
+        tokio::task::spawn_blocking(move || library.reconfigure(&id, |_| {}, Some(wasm.to_vec())))
+            .await
+            .map_err(ApiError::internal_anyhow)?
+            .map_err(library_error)?;
+    state.node.cmd_tx.send(net::Cmd::LedgersChanged).ok();
+    let version = state.ledger(&ledger)?.env().config().version;
+    Ok(Json(ConfigResponse {
+        version,
+        rejected: rejected(report),
+    }))
 }
 
 #[derive(Deserialize)]
@@ -140,85 +398,40 @@ pub struct RejectedEntry {
     error: String,
 }
 
-#[derive(Serialize)]
-pub struct ProgramResponse {
-    replayed: usize,
-}
-
-pub(crate) async fn entry(
-    AxumState(state): AxumState<Arc<AppState>>,
-    Path(program_id): Path<String>,
-    headers: HeaderMap,
-    Json(payload): Json<EntryRequest>,
-) -> Result<Json<EntryResponse>, ApiError> {
-    authorize(&headers, &state, &program_id).await?;
-
-    let values = payload
-        .data
-        .into_iter()
-        .map(|(k, v)| (k, rmp_json::json_value_to_rmp_value(&v)))
-        .collect();
-
-    let (entry, report) = with_env(state.clone(), program_id.clone(), move |env| {
-        env.add_with_report(payload.kind, values, payload.when)
-            .map_err(run_error)
-    })
-    .await?;
-    let rejected = report
+fn rejected(report: ApplyReport) -> Vec<RejectedEntry> {
+    report
         .failed
         .into_iter()
         .map(|(id, error)| RejectedEntry {
             id: id.to_string(),
             error,
         })
-        .collect();
-    state.sync(&program_id);
-    Ok(Json(EntryResponse {
-        id: entry.id.to_string(),
-        rejected,
-    }))
+        .collect()
 }
 
-/// Replaces the program's wasm module (raw request body) and rebuilds its state from the log.
-/// If any entry fails under the new module, the old one is kept and nothing changes. The
-/// program keeps its id, so it syncs with the same peers as before, whatever module they run.
-pub(crate) async fn update_program(
+pub(crate) async fn entry(
     AxumState(state): AxumState<Arc<AppState>>,
-    Path(program_id): Path<String>,
+    Path(ledger): Path<String>,
     headers: HeaderMap,
-    wasm: Bytes,
-) -> Result<Json<ProgramResponse>, ApiError> {
-    authorize(&headers, &state, &program_id).await?;
-    let program = programs::load_program(&state.data_dir, &program_id)?;
-    let old_wasm = std::fs::read(&program.wasm_path)
-        .map_err(|e| ApiError::internal(format!("failed to read wasm: {e}")))?;
-
-    let replayed = with_env(state, program_id, move |env| {
-        env.set_module(&wasm).map_err(run_error)?;
-        let replayed = match env.replay() {
-            Ok(report) if report.failed.is_empty() => report.applied,
-            result => {
-                // put the old module back and rebuild the state it produced
-                env.set_module(&old_wasm).map_err(run_error)?;
-                env.replay().map_err(run_error)?;
-                return Err(match result {
-                    Ok(report) => {
-                        let (id, err) = &report.failed[0];
-                        ApiError::bad_request(format!(
-                            "new module rejects {} existing entries, e.g. {id}: {err}",
-                            report.failed.len()
-                        ))
-                    }
-                    Err(err) => run_error(err),
-                });
-            }
-        };
-        programs::write_wasm(&program.dir, &wasm)?;
-        Ok(replayed)
+    Json(payload): Json<EntryRequest>,
+) -> Result<Json<EntryResponse>, ApiError> {
+    authorize(&headers, &state)?;
+    let id = state.ledger(&ledger)?.id;
+    let values = payload
+        .data
+        .into_iter()
+        .map(|(k, v)| (k, rmp_json::json_value_to_rmp_value(&v)))
+        .collect();
+    let (entry, report) = with_env(state.clone(), ledger, move |env| {
+        env.add_with_report(payload.kind, values, payload.when)
+            .map_err(run_error)
     })
     .await?;
-
-    Ok(Json(ProgramResponse { replayed }))
+    state.sync(id);
+    Ok(Json(EntryResponse {
+        id: entry.id.to_string(),
+        rejected: rejected(report),
+    }))
 }
 
 #[derive(Deserialize)]
@@ -228,17 +441,16 @@ pub struct StateQuery {
 
 pub(crate) async fn state(
     AxumState(state): AxumState<Arc<AppState>>,
-    Path(program_id): Path<String>,
+    Path(ledger): Path<String>,
     headers: HeaderMap,
     Query(query): Query<StateQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    authorize(&headers, &state, &program_id).await?;
+    authorize(&headers, &state)?;
     let path = query.path.unwrap_or_default();
-    let json_value = with_env(state, program_id, move |env| {
+    let json_value = with_env(state, ledger, move |env| {
         env.state_json(&path).map_err(ApiError::internal_anyhow)
     })
     .await?;
-
     Ok(Json(json_value))
 }
 
@@ -253,12 +465,11 @@ pub struct EntriesQueryParams {
 
 pub(crate) async fn entries(
     AxumState(state): AxumState<Arc<AppState>>,
-    Path(program_id): Path<String>,
+    Path(ledger): Path<String>,
     headers: HeaderMap,
     Query(query): Query<EntriesQueryParams>,
 ) -> Result<Json<Vec<EntryOutput>>, ApiError> {
-    authorize(&headers, &state, &program_id).await?;
-
+    authorize(&headers, &state)?;
     let query = if let Some(ids) = query.id {
         let ids = ids
             .split(',')
@@ -273,45 +484,23 @@ pub(crate) async fn entries(
             limit: query.last,
         }
     };
-
-    let entries = with_env(state, program_id, move |env| {
+    let entries = with_env(state, ledger, move |env| {
         env.entries(query).map_err(run_error)
     })
     .await?;
-    let output = entries.into_iter().map(entry_to_json).collect();
-
-    Ok(Json(output))
+    Ok(Json(entries.into_iter().map(entry_to_json).collect()))
 }
 
-async fn authorize(
-    headers: &HeaderMap,
-    state: &AppState,
-    program_id: &str,
-) -> Result<(), ApiError> {
+fn authorize(headers: &HeaderMap, state: &AppState) -> Result<(), ApiError> {
     let token = bearer_token(headers)
         .ok_or_else(|| ApiError::unauthorized("missing Authorization header"))?;
-    let expected = get_or_load_api_key(state, program_id).await?;
-    if !constant_time_eq(token.as_bytes(), expected.as_bytes()) {
+    if !constant_time_eq(token.as_bytes(), state.api_key.as_bytes()) {
         return Err(ApiError::unauthorized("invalid api key"));
     }
     Ok(())
 }
 
-async fn get_or_load_api_key(state: &AppState, program_id: &str) -> Result<String, ApiError> {
-    if let Some(api_key) = state.api_keys.read().await.get(program_id).cloned() {
-        return Ok(api_key);
-    }
-
-    let api_key = programs::load_api_key_for_program(&state.data_dir, program_id)?;
-    state
-        .api_keys
-        .write()
-        .await
-        .insert(program_id.to_string(), api_key.clone());
-    Ok(api_key)
-}
-
-pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 

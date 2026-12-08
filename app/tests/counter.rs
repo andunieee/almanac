@@ -146,5 +146,11 @@ fn counts_through_rust() {
     click(&mut test, "Programs");
     wait_for(&mut test, "Counter (open)", false);
     snapshot(&mut test, "programs");
-    assert!(shows(&test, "Import a program…"));
+    assert!(shows(&test, "This device leads it."));
+    assert!(shows(&test, "No other members."));
+    // the leader edits the rule
+    click(&mut test, "Rule");
+    wait_for(&mut test, "Who may write what (CEL)", false);
+    snapshot(&mut test, "rule");
+    assert!(shows(&test, "New with a program…"));
 }

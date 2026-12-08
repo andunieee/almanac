@@ -3,7 +3,7 @@
 //! learned about them while running (what they offer, when they last synced) isn't.
 
 use iroh::PublicKey;
-use ribolita_node::net::{ProgramInfo, Source};
+use ribolita_node::net::{LedgerInfo, Source};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -32,7 +32,7 @@ pub struct SavedPeer {
 #[derive(Debug, Clone, Default)]
 pub struct Nearby {
     pub sources: HashSet<SourceKind>,
-    /// short hashes of the programs it advertises
+    /// short ids of the ledgers it advertises
     pub programs: Vec<String>,
 }
 
@@ -54,7 +54,7 @@ impl From<Source> for SourceKind {
 pub struct PeerBook {
     path: PathBuf,
     pub saved: Vec<SavedPeer>,
-    pub catalogs: HashMap<PublicKey, Vec<ProgramInfo>>,
+    pub catalogs: HashMap<PublicKey, Vec<LedgerInfo>>,
     pub nearby: HashMap<PublicKey, Nearby>,
     /// when each peer last synced something, in seconds since the unix epoch
     pub last_sync: HashMap<PublicKey, u64>,
@@ -174,8 +174,8 @@ impl PeerBook {
         self.save()
     }
 
-    /// The programs a connected peer offers that this device doesn't `have` as they are.
-    pub fn offers(&self, id: &PublicKey, have: impl Fn(&ProgramInfo) -> bool) -> Vec<ProgramInfo> {
+    /// The ledgers a connected peer offers that this device doesn't `have`.
+    pub fn offers(&self, id: &PublicKey, have: impl Fn(&LedgerInfo) -> bool) -> Vec<LedgerInfo> {
         self.catalogs
             .get(id)
             .into_iter()

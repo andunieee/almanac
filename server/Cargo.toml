@@ -5,7 +5,7 @@ edition.workspace = true
 
 [dependencies]
 anyhow = { workspace = true }
-axum = { version = "0.7", features = ["multipart"] }
+axum = "0.7"
 envy = "0.4"
 maud = "0.26"
 rand = "0.8"

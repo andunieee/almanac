@@ -1,19 +1,23 @@
-//! Keeps programs' logs in sync with peers over iroh.
+//! Keeps ledgers in sync with peers over iroh.
 //!
-//! One endpoint serves any number of programs, each known by its [`ProgramId`]. A peer opens
-//! a bidirectional stream for each thing it wants (a [`Request`]): the programs this node
-//! offers it, a program's WASM, or a sync session of a program's entries. When two peers
-//! connect, each asks for the other's catalog and syncs the programs they both have; programs
-//! one of them lacks can be downloaded ([`Cmd::FetchWasm`]). Programs are synced again when
-//! they change locally ([`Cmd::Sync`]) and every minute, and peers this node was asked to keep
+//! One endpoint serves any number of ledgers, each known by its [`LedgerId`], and only to their
+//! members. A peer opens a bidirectional stream for each thing it wants (a [`Request`]): the
+//! ledgers this node offers it, a ledger's configs or program, or a sync session of a ledger's
+//! entries. When two peers connect, each asks for the other's catalog and syncs the ledgers they
+//! both have, following first the newer config of either, with the program it names; ledgers one
+//! of them lacks can be joined ([`Cmd::Fetch`]). Ledgers are synced again when they change
+//! locally ([`Cmd::Sync`]) and every minute, and peers this node was asked to keep
 //! ([`Cmd::Connect`]) are redialed whenever they're gone.
 //!
 //! Peers on the local network are found with mDNS, which also advertises the (short) ids of
-//! the programs this node offers; with the `ble` feature, peers nearby are also reached over
-//! Bluetooth Low Energy, which carries iroh's connections when there's no network at all.
+//! the ledgers this node has. Networks often carry multicast one way only (e.g. from Wi-Fi to
+//! wired, not back), so a node that finds a peer also says hello to it directly ([`HELLO_ALPN`]),
+//! and each knows the other is around. With the `ble` feature, peers nearby are also reached
+//! over Bluetooth Low Energy, which carries iroh's connections when there's no network at all.
 
 use std::{
     collections::{HashMap, HashSet},
+    net::{IpAddr, Ipv4Addr, SocketAddr},
     path::Path,
     str::FromStr,
     sync::{Arc, Mutex, mpsc},
@@ -27,81 +31,81 @@ use iroh::{
     endpoint::{Connection, RecvStream, SendStream, presets},
 };
 use iroh_tickets::endpoint::EndpointTicket;
-use ribolita::{ApplyReport, Author, ModuleHash, ProgramId, Store};
+use ribolita::{ApplyReport, Author, LedgerId, ModuleHash, SignedConfig, Store};
 use ribolita_common::entry::PeerPrefix;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
+use crate::library::{Ledger, Library};
 use crate::session::{SharedEnv, SyncStats, read_frame, sync_session, write_frame};
 
-pub const ALPN: &[u8] = b"ribolita/sync/5";
+pub const ALPN: &[u8] = b"ribolita/sync/6";
+/// Tells a peer found on the local network that this node is around too: a [`Hello`] on a
+/// unidirectional stream, and the connection closes.
+pub const HELLO_ALPN: &[u8] = b"ribolita/hello/1";
+/// How often peers around are said hello to again, and how long one is around after its last.
+const HELLO_INTERVAL: Duration = Duration::from_secs(30);
+const HELLO_EXPIRY: Duration = Duration::from_secs(95);
 const RESYNC_INTERVAL: Duration = Duration::from_secs(60);
 /// How often the node's own address is refreshed, and BLE neighbours are looked at.
 const WATCH_INTERVAL: Duration = Duration::from_secs(5);
-/// Advertised (as mDNS user data) before the programs' short ids, comma-separated.
+/// Advertised (as mDNS user data) before the ledgers' short ids, comma-separated.
 const ADVERT_PREFIX: &str = "rbl:";
 
-/// A program a node offers.
+/// A ledger a node offers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProgramInfo {
-    pub id: ProgramId,
-    /// the build of it the node has
-    pub module: ModuleHash,
+pub struct LedgerInfo {
+    pub id: LedgerId,
     pub name: String,
+    /// the version of its config the node has
+    pub version: u64,
+    /// the module that config names
+    pub program: ModuleHash,
     /// bytes of WASM
     pub size: u64,
+}
+
+/// What a node around says when it says hello.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Hello {
+    /// the short ids of the ledgers it has, as its advert lists them
+    ledgers: Vec<String>,
+    /// where to dial it
+    addr: EndpointAddr,
+}
+
+/// A peer on the local network, found with mDNS or because it said hello.
+struct Around {
+    mdns: bool,
+    /// when it last said hello
+    heard: Option<tokio::time::Instant>,
+    /// when this node last said hello to it
+    greeted: Option<tokio::time::Instant>,
+    addr: EndpointAddr,
 }
 
 /// What a peer asks for, first thing on a stream.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Request {
-    /// the programs offered to it; answered with a `Vec<ProgramInfo>`
+    /// the ledgers offered to it (those it's a member of); answered with a `Vec<LedgerInfo>`
     Catalog,
-    /// a program's WASM; answered with a `Result<serde_bytes::ByteBuf, String>`
-    Wasm { program: ProgramId },
-    /// a sync session of a program's entries; answered with a `Result<(), String>`, then the
+    /// a ledger's configs; answered with a `Result<Vec<SignedConfig>, String>`
+    Config { ledger: LedgerId },
+    /// the WASM of the program a ledger runs; answered with a
+    /// `Result<serde_bytes::ByteBuf, String>`
+    Wasm { ledger: LedgerId },
+    /// a sync session of a ledger's entries; answered with a `Result<(), String>`, then the
     /// session's turns
-    Sync {
-        program: ProgramId,
-        token: Option<String>,
-    },
-    /// the programs the sender offers changed: ask again; not answered
+    Sync { ledger: LedgerId },
+    /// the ledgers the sender offers, or their configs, changed: ask again; not answered
     CatalogChanged,
 }
 
-/// Decides which programs a node offers, and to whom.
+/// The ledgers a node holds, and whom it talks to.
 pub trait Host: Send + Sync + 'static {
     type Store: Store + Send + Sync + 'static;
 
-    /// The programs offered to `peer`: it may sync them and download them.
-    fn catalog(&self, peer: &PublicKey) -> Vec<ProgramInfo>;
-
-    /// The programs advertised to everyone around (by short id).
-    fn advertised(&self) -> Vec<ProgramId> {
-        Vec::new()
-    }
-
-    /// The environment of a program hosted here.
-    fn env(&self, program: &ProgramId) -> Result<SharedEnv<Self::Store>, String>;
-
-    /// A program's WASM.
-    fn wasm(&self, program: &ProgramId) -> Result<Vec<u8>, String>;
-
-    /// Whether `peer`, presenting `token`, may sync or download `program`. By default, if it's
-    /// in the peer's catalog.
-    fn authorize(
-        &self,
-        program: &ProgramId,
-        peer: &PublicKey,
-        token: Option<&str>,
-    ) -> Result<(), String> {
-        let _ = token;
-        if self.catalog(peer).iter().any(|p| p.id == *program) {
-            Ok(())
-        } else {
-            Err(format!("program {} isn't offered here", program.short()))
-        }
-    }
+    fn library(&self) -> &Library<Self::Store>;
 
     /// Whether to talk to `peer` at all (e.g. it's not blocked).
     fn accept(&self, peer: &PublicKey) -> bool {
@@ -110,42 +114,30 @@ pub trait Host: Send + Sync + 'static {
     }
 }
 
-/// Hosts a single program that any peer may sync, as devices of the same user do.
-pub struct SingleProgram<S: Store + 'static> {
-    pub info: ProgramInfo,
-    pub wasm: Arc<Vec<u8>>,
-    pub env: SharedEnv<S>,
-}
-
-impl<S: Store + Send + Sync + 'static> Host for SingleProgram<S> {
+impl<S: Store + Send + Sync + 'static> Host for Arc<Library<S>> {
     type Store = S;
 
-    fn catalog(&self, _: &PublicKey) -> Vec<ProgramInfo> {
-        vec![self.info.clone()]
+    fn library(&self) -> &Library<S> {
+        self
     }
+}
 
-    fn advertised(&self) -> Vec<ProgramId> {
-        vec![self.info.id]
-    }
-
-    fn env(&self, program: &ProgramId) -> Result<SharedEnv<S>, String> {
-        if *program == self.info.id {
-            Ok(self.env.clone())
-        } else {
-            Err(format!("program {} isn't hosted here", program.short()))
-        }
-    }
-
-    fn wasm(&self, program: &ProgramId) -> Result<Vec<u8>, String> {
-        self.env(program)?;
-        Ok(self.wasm.to_vec())
-    }
+/// A ledger `peer` is a member of.
+fn shared_with<H: Host>(
+    host: &H,
+    ledger: &LedgerId,
+    peer: &PublicKey,
+) -> Result<Arc<Ledger<H::Store>>, String> {
+    host.library()
+        .get(ledger)
+        .filter(|l| l.env().config().is_member(peer.as_bytes()))
+        .ok_or_else(|| format!("ledger {} isn't shared with you here", ledger.short()))
 }
 
 /// How the node may reach peers besides the internet (iroh's relays and hole punching).
 #[derive(Debug, Clone, Copy)]
 pub struct Options {
-    /// find peers on the local network, and advertise the programs offered to them
+    /// find peers on the local network, and advertise the ledgers held to them
     pub mdns: bool,
     /// reach peers nearby over Bluetooth Low Energy (needs the `ble` feature)
     pub ble: bool,
@@ -162,20 +154,18 @@ impl Default for Options {
 
 pub enum Cmd {
     /// connect to a peer (a node id or a ticket) and keep connected to it, syncing what's
-    /// shared; `tokens` are for programs it requires one for, as servers do
-    Connect {
-        peer: String,
-        tokens: Vec<(ProgramId, String)>,
-    },
+    /// shared
+    Connect { peer: String },
     /// stop keeping a peer, and drop the connection to it
     Disconnect { peer: PublicKey },
-    /// reconcile a program (or all of them) with every connected peer that has it, e.g. after
+    /// reconcile a ledger (or all of them) with every connected peer that has it, e.g. after
     /// a local change
-    Sync { program: Option<ProgramId> },
-    /// the programs offered changed: advertise them again, and tell connected peers
-    ProgramsChanged,
-    /// download a program's WASM from a peer
-    FetchWasm { peer: PublicKey, program: ProgramId },
+    Sync { ledger: Option<LedgerId> },
+    /// the ledgers held, or their configs, changed: advertise them again, and tell connected
+    /// peers
+    LedgersChanged,
+    /// join a ledger a peer offers: get its configs and program from it
+    Fetch { peer: PublicKey, ledger: LedgerId },
 }
 
 /// How a peer was found.
@@ -196,13 +186,13 @@ pub enum Event {
     /// what a connected peer offers
     Catalog {
         peer: PublicKey,
-        programs: Vec<ProgramInfo>,
+        ledgers: Vec<LedgerInfo>,
     },
-    /// a peer around, with the short ids of the programs it advertises
+    /// a peer around, with the short ids of the ledgers it advertises
     Discovered {
         peer: PublicKey,
         source: Source,
-        programs: Vec<String>,
+        ledgers: Vec<String>,
     },
     /// a peer isn't around anymore
     Lost {
@@ -212,17 +202,22 @@ pub enum Event {
     /// a session finished; the entries it brought in have been applied
     Synced {
         peer: PublicKey,
-        program: ProgramId,
+        ledger: LedgerId,
         received: usize,
         sent: usize,
         report: ApplyReport,
     },
-    /// a download asked for with [`Cmd::FetchWasm`] finished; the WASM is checked to be the
-    /// build the peer's catalog lists
-    Wasm {
+    /// a ledger's newer config, got from a peer, is in effect: the state was rebuilt under it
+    Followed {
         peer: PublicKey,
-        program: ProgramId,
-        result: Result<Vec<u8>, String>,
+        ledger: LedgerId,
+        report: ApplyReport,
+    },
+    /// joining a ledger, asked for with [`Cmd::Fetch`], finished
+    Fetched {
+        peer: PublicKey,
+        ledger: LedgerId,
+        result: Result<(), String>,
     },
     Error(String),
 }
@@ -354,9 +349,8 @@ struct Peer {
     /// keep connected to it: redial when it's gone
     keep: bool,
     addr: Option<EndpointAddr>,
-    tokens: HashMap<ProgramId, String>,
     /// what it offers, as of the last time it said
-    catalog: Option<Vec<ProgramInfo>>,
+    catalog: Option<Vec<LedgerInfo>>,
 }
 
 struct Node<H: Host> {
@@ -364,8 +358,10 @@ struct Node<H: Host> {
     endpoint: Endpoint,
     connections: Connections,
     peers: Arc<Mutex<HashMap<PublicKey, Peer>>>,
-    /// programs being synced with a peer right now: no point in starting another session
-    syncing: Arc<Mutex<HashSet<(PublicKey, ProgramId)>>>,
+    /// ledgers being synced with a peer right now: no point in starting another session
+    syncing: Arc<Mutex<HashSet<(PublicKey, LedgerId)>>>,
+    /// the peers on the local network
+    around: Arc<Mutex<HashMap<PublicKey, Around>>>,
     events: mpsc::Sender<Event>,
 }
 
@@ -377,6 +373,7 @@ impl<H: Host> Clone for Node<H> {
             connections: self.connections.clone(),
             peers: self.peers.clone(),
             syncing: self.syncing.clone(),
+            around: self.around.clone(),
             events: self.events.clone(),
         }
     }
@@ -398,6 +395,19 @@ impl<H: Host> Node<H> {
     ) -> anyhow::Result<T> {
         let host = self.host.clone();
         Ok(tokio::task::spawn_blocking(move || f(&host)).await?)
+    }
+
+    /// The ledgers offered to `peer`: those it's a member of.
+    fn catalog(host: &H, peer: &PublicKey) -> Vec<LedgerInfo> {
+        if !host.accept(peer) {
+            return Vec::new();
+        }
+        host.library()
+            .list()
+            .iter()
+            .filter(|l| l.env().config().is_member(peer.as_bytes()))
+            .map(|l| l.info())
+            .collect()
     }
 
     /// Registers a connection, answers what the peer asks on it, and syncs what's shared.
@@ -427,47 +437,116 @@ impl<H: Host> Node<H> {
         }
     }
 
-    /// Asks a connected peer what it offers, and syncs the programs both have (and those it
-    /// has a token for).
+    /// Asks a connected peer what it offers, and syncs the ledgers both have, following its
+    /// configs first where they're newer.
     async fn refresh(self, conn: Connection) {
         let peer = conn.remote_id();
-        let catalog = match self.ask_catalog(&conn).await {
+        let catalog: Vec<LedgerInfo> = match self.ask(&conn, &Request::Catalog).await {
             Ok(catalog) => catalog,
             Err(err) => return self.error(format!("catalog of {}: {err:#}", peer.fmt_short())),
         };
-        let tokens = {
-            let mut peers = lock(&self.peers);
-            let known = peers.entry(peer).or_default();
-            known.catalog = Some(catalog.clone());
-            known.tokens.clone()
-        };
+        lock(&self.peers).entry(peer).or_default().catalog = Some(catalog.clone());
         self.emit(Event::Catalog {
             peer,
-            programs: catalog.clone(),
+            ledgers: catalog.clone(),
         });
-        let ours: HashSet<ProgramId> = match self.blocking(move |h| h.catalog(&peer)).await {
-            Ok(ours) => ours.into_iter().map(|p| p.id).collect(),
-            Err(err) => return self.error(format!("{err:#}")),
-        };
-        let mut programs: Vec<(ProgramId, Option<String>)> = catalog
-            .iter()
-            .map(|p| p.id)
-            .filter(|id| ours.contains(id) && !tokens.contains_key(id))
-            .map(|id| (id, None))
-            .collect();
-        programs.extend(tokens.into_iter().map(|(id, token)| (id, Some(token))));
-        for (program, token) in programs {
-            tokio::spawn(self.clone().sync_with(conn.clone(), program, token));
+        let ours: HashMap<LedgerId, u64> =
+            match self.blocking(move |h| Self::catalog(h, &peer)).await {
+                Ok(ours) => ours.into_iter().map(|l| (l.id, l.version)).collect(),
+                Err(err) => return self.error(format!("{err:#}")),
+            };
+        for theirs in catalog {
+            let Some(&version) = ours.get(&theirs.id) else {
+                continue;
+            };
+            let node = self.clone();
+            let conn = conn.clone();
+            tokio::spawn(async move {
+                if theirs.version > version {
+                    node.follow(&conn, theirs.id).await;
+                }
+                node.sync_with(conn, theirs.id).await;
+            });
         }
     }
 
-    async fn ask_catalog(&self, conn: &Connection) -> anyhow::Result<Vec<ProgramInfo>> {
+    /// Sends a request that's answered with a single frame, and reads the answer.
+    async fn ask<T: serde::de::DeserializeOwned>(
+        &self,
+        conn: &Connection,
+        request: &Request,
+    ) -> anyhow::Result<T> {
         let (mut send, mut recv) = conn.open_bi().await?;
-        write_frame(&mut send, &Request::Catalog).await?;
+        write_frame(&mut send, request).await?;
         send.finish().ok();
         read_frame(&mut recv)
             .await?
             .ok_or_else(|| anyhow::anyhow!("peer closed the stream"))
+    }
+
+    /// Gets a ledger's configs from a peer, and the program the last one names if `have` isn't
+    /// it.
+    async fn ask_ledger(
+        &self,
+        conn: &Connection,
+        ledger: LedgerId,
+        have: Option<ModuleHash>,
+    ) -> Result<(Vec<SignedConfig>, Option<Vec<u8>>), String> {
+        let chain = self
+            .ask::<Result<Vec<SignedConfig>, String>>(conn, &Request::Config { ledger })
+            .await
+            .map_err(|e| format!("{e:#}"))??;
+        let config = ribolita::verify_chain(&chain).map_err(|e| e.to_string())?;
+        if config.ledger != ledger {
+            return Err("the peer sent another ledger's configs".into());
+        }
+        let program = config.program;
+        if have == Some(program) {
+            return Ok((chain, None));
+        }
+        let wasm = self
+            .ask::<Result<serde_bytes::ByteBuf, String>>(conn, &Request::Wasm { ledger })
+            .await
+            .map_err(|e| format!("{e:#}"))??
+            .into_vec();
+        if ModuleHash::of(&wasm) != program {
+            return Err("the peer sent another program than the ledger's config names".into());
+        }
+        Ok((chain, Some(wasm)))
+    }
+
+    /// Follows a ledger's newer config from a connected peer.
+    async fn follow(&self, conn: &Connection, ledger: LedgerId) {
+        let peer = conn.remote_id();
+        let have = self
+            .host
+            .library()
+            .get(&ledger)
+            .map(|l| l.env().module_hash());
+        let result = match self.ask_ledger(conn, ledger, have).await {
+            Ok((chain, wasm)) => self
+                .blocking(move |h| h.library().follow(&ledger, chain, wasm))
+                .await
+                .and_then(|r| r)
+                .map_err(|e| format!("{e:#}")),
+            Err(err) => Err(err),
+        };
+        match result {
+            Ok(Some(report)) => {
+                self.emit(Event::Followed {
+                    peer,
+                    ledger,
+                    report,
+                });
+                self.ledgers_changed().await;
+            }
+            Ok(None) => {}
+            Err(err) => self.error(format!(
+                "following {} from {}: {err}",
+                ledger.short(),
+                peer.fmt_short()
+            )),
+        }
     }
 
     /// Answers a stream the peer opened.
@@ -479,27 +558,30 @@ impl<H: Host> Node<H> {
             };
             match request {
                 Request::Catalog => {
-                    let catalog = self.blocking(move |h| h.catalog(&peer)).await?;
+                    let catalog = self.blocking(move |h| Self::catalog(h, &peer)).await?;
                     write_frame(&mut send, &catalog).await?;
                     send.finish().ok();
                 }
-                Request::Wasm { program } => {
+                Request::Config { ledger } => {
+                    let chain = self
+                        .blocking(move |h| shared_with(h, &ledger, &peer).map(|l| l.chain()))
+                        .await?;
+                    write_frame(&mut send, &chain).await?;
+                    send.finish().ok();
+                }
+                Request::Wasm { ledger } => {
                     let wasm = self
                         .blocking(move |h| {
-                            h.authorize(&program, &peer, None)?;
-                            h.wasm(&program)
+                            shared_with(h, &ledger, &peer)
+                                .map(|l| serde_bytes::ByteBuf::from(l.wasm().to_vec()))
                         })
-                        .await?
-                        .map(serde_bytes::ByteBuf::from);
+                        .await?;
                     write_frame(&mut send, &wasm).await?;
                     send.finish().ok();
                 }
-                Request::Sync { program, token } => {
+                Request::Sync { ledger } => {
                     let env = self
-                        .blocking(move |h| {
-                            h.authorize(&program, &peer, token.as_deref())?;
-                            h.env(&program)
-                        })
+                        .blocking(move |h| shared_with(h, &ledger, &peer).map(|l| l.env.clone()))
                         .await?;
                     let reply: Result<(), String> = env.as_ref().map(|_| ()).map_err(Clone::clone);
                     write_frame(&mut send, &reply).await?;
@@ -507,11 +589,11 @@ impl<H: Host> Node<H> {
                         Ok(env) => env,
                         Err(error) => {
                             send.finish().ok();
-                            anyhow::bail!("refused to sync {}: {error}", program.short());
+                            anyhow::bail!("refused to sync {}: {error}", ledger.short());
                         }
                     };
                     let stats = sync_session(&env, recv, send, false, prefix_of(&peer)).await?;
-                    self.finish(peer, program, stats, env).await;
+                    self.finish(peer, ledger, stats, env).await;
                 }
                 Request::CatalogChanged => {
                     send.finish().ok();
@@ -528,19 +610,20 @@ impl<H: Host> Node<H> {
         }
     }
 
-    /// Opens a sync session for `program` with a connected peer, unless one is going on.
-    async fn sync_with(self, conn: Connection, program: ProgramId, token: Option<String>) {
+    /// Opens a sync session for `ledger` with a connected peer that's a member of it, unless
+    /// one is going on.
+    async fn sync_with(self, conn: Connection, ledger: LedgerId) {
         let peer = conn.remote_id();
-        if !lock(&self.syncing).insert((peer, program)) {
+        if !lock(&self.syncing).insert((peer, ledger)) {
             return;
         }
         let result = async {
             let env = self
-                .blocking(move |h| h.env(&program))
+                .blocking(move |h| shared_with(h, &ledger, &peer).map(|l| l.env.clone()))
                 .await?
                 .map_err(anyhow::Error::msg)?;
             let (mut send, mut recv) = conn.open_bi().await?;
-            write_frame(&mut send, &Request::Sync { program, token }).await?;
+            write_frame(&mut send, &Request::Sync { ledger }).await?;
             let reply = read_frame::<Result<(), String>>(&mut recv)
                 .await?
                 .ok_or_else(|| anyhow::anyhow!("peer closed the stream"))?;
@@ -549,12 +632,12 @@ impl<H: Host> Node<H> {
             anyhow::Ok((stats, env))
         }
         .await;
-        lock(&self.syncing).remove(&(peer, program));
+        lock(&self.syncing).remove(&(peer, ledger));
         match result {
-            Ok((stats, env)) => self.finish(peer, program, stats, env).await,
+            Ok((stats, env)) => self.finish(peer, ledger, stats, env).await,
             Err(err) => self.error(format!(
                 "syncing {} with {}: {err:#}",
-                program.short(),
+                ledger.short(),
                 peer.fmt_short()
             )),
         }
@@ -564,7 +647,7 @@ impl<H: Host> Node<H> {
     async fn finish(
         &self,
         peer: PublicKey,
-        program: ProgramId,
+        ledger: LedgerId,
         stats: SyncStats,
         env: SharedEnv<H::Store>,
     ) {
@@ -574,13 +657,19 @@ impl<H: Host> Node<H> {
             tokio::task::spawn_blocking(move || lock(&env).catch_up()).await
         };
         match report {
-            Ok(Ok(report)) => self.emit(Event::Synced {
-                peer,
-                program,
-                received: stats.received,
-                sent: stats.sent,
-                report,
-            }),
+            Ok(Ok(report)) => {
+                self.emit(Event::Synced {
+                    peer,
+                    ledger,
+                    received: stats.received,
+                    sent: stats.sent,
+                    report,
+                });
+                // what's new here goes on to the other members connected
+                if stats.received > 0 {
+                    tokio::spawn(self.forward(ledger, peer));
+                }
+            }
             Ok(Err(err)) => {
                 self.error(format!("applying entries from {}: {err}", peer.fmt_short()))
             }
@@ -588,25 +677,49 @@ impl<H: Host> Node<H> {
         }
     }
 
-    /// Syncs `program` (or everything) with the connected peers that have it, and redials the
+    /// Syncs `ledger` with the connected peers that have it, besides `from`. Boxed, as syncing
+    /// ends up here again.
+    fn forward(
+        &self,
+        ledger: LedgerId,
+        from: PublicKey,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>> {
+        let node = self.clone();
+        Box::pin(async move {
+            let peers = lock(&node.peers).clone();
+            let connections = lock(&node.connections).clone();
+            for (id, peer) in peers {
+                let has_it = peer
+                    .catalog
+                    .is_some_and(|c| c.iter().any(|l| l.id == ledger));
+                if id != from
+                    && has_it
+                    && let Some(conn) = connections.get(&id)
+                {
+                    tokio::spawn(node.clone().sync_with(conn.clone(), ledger));
+                }
+            }
+        })
+    }
+
+    /// Syncs `ledger` (or everything) with the connected peers that have it, and redials the
     /// peers this node keeps.
-    async fn sync(&self, program: Option<ProgramId>) {
+    async fn sync(&self, ledger: Option<LedgerId>) {
         let peers = lock(&self.peers).clone();
         let connections = lock(&self.connections).clone();
         for (id, peer) in peers {
             match connections.get(&id) {
                 // everything: ask again what it has, which may have changed
-                Some(conn) if program.is_none() => {
+                Some(conn) if ledger.is_none() => {
                     tokio::spawn(self.clone().refresh(conn.clone()));
                 }
                 Some(conn) => {
-                    let program = program.unwrap();
-                    let token = peer.tokens.get(&program).cloned();
+                    let ledger = ledger.unwrap();
                     let has_it = peer
                         .catalog
-                        .is_some_and(|c| c.iter().any(|p| p.id == program));
-                    if token.is_some() || has_it {
-                        tokio::spawn(self.clone().sync_with(conn.clone(), program, token));
+                        .is_some_and(|c| c.iter().any(|l| l.id == ledger));
+                    if has_it {
+                        tokio::spawn(self.clone().sync_with(conn.clone(), ledger));
                     }
                 }
                 // serving the new connection syncs what's shared
@@ -630,11 +743,17 @@ impl<H: Host> Node<H> {
         }
     }
 
-    async fn connect(self, peer: String, tokens: Vec<(ProgramId, String)>) {
-        let addr = match parse_addr(&peer) {
+    async fn connect(self, peer: String) {
+        let mut addr = match parse_addr(&peer) {
             Ok(addr) => addr,
             Err(err) => return self.error(format!("{err:#}")),
         };
+        // one around can be dialed straight on the local network
+        if addr.is_empty()
+            && let Some(around) = lock(&self.around).get(&addr.id)
+        {
+            addr = around.addr.clone();
+        }
         let id = addr.id;
         if id == self.endpoint.id() {
             return self.error("that's this device".into());
@@ -646,7 +765,6 @@ impl<H: Host> Node<H> {
             if !addr.is_empty() {
                 known.addr = Some(addr.clone());
             }
-            known.tokens.extend(tokens);
         }
         let existing = lock(&self.connections).get(&id).cloned();
         match existing {
@@ -663,60 +781,218 @@ impl<H: Host> Node<H> {
         }
     }
 
-    async fn fetch_wasm(self, peer: PublicKey, program: ProgramId) {
+    /// Joins a ledger a connected peer offers.
+    async fn fetch(self, peer: PublicKey, ledger: LedgerId) {
+        let conn = lock(&self.connections).get(&peer).cloned();
         let result = async {
-            let conn = match lock(&self.connections).get(&peer).cloned() {
-                Some(conn) => conn,
-                None => return Err("the peer isn't connected".to_string()),
-            };
-            let fetch = async {
-                let (mut send, mut recv) = conn.open_bi().await?;
-                write_frame(&mut send, &Request::Wasm { program }).await?;
-                send.finish().ok();
-                read_frame::<Result<serde_bytes::ByteBuf, String>>(&mut recv)
-                    .await?
-                    .ok_or_else(|| anyhow::anyhow!("peer closed the stream"))
-            };
-            let expected = lock(&self.peers)
-                .get(&peer)
-                .and_then(|p| p.catalog.as_ref()?.iter().find(|p| p.id == program))
-                .map(|p| p.module)
-                .ok_or_else(|| "the peer doesn't offer it".to_string())?;
-            let wasm = fetch.await.map_err(|e| format!("{e:#}"))??.into_vec();
-            if ModuleHash::of(&wasm) != expected {
-                return Err("the peer sent a different program".into());
-            }
-            Ok(wasm)
+            let conn = conn.ok_or("the peer isn't connected")?;
+            let (chain, wasm) = self.ask_ledger(&conn, ledger, None).await?;
+            let wasm = wasm.ok_or("the peer sent no program")?;
+            self.blocking(move |h| h.library().join(chain, wasm).map(|_| ()))
+                .await
+                .and_then(|r| r)
+                .map_err(|e| format!("{e:#}"))?;
+            Ok::<_, String>(conn)
         }
         .await;
-        self.emit(Event::Wasm {
+        self.emit(Event::Fetched {
             peer,
-            program,
-            result,
+            ledger,
+            result: result.as_ref().map(|_| ()).map_err(Clone::clone),
         });
+        if let Ok(conn) = result {
+            self.ledgers_changed().await;
+            self.sync_with(conn, ledger).await;
+        }
     }
 
-    /// Advertises the programs offered, as many as fit.
-    async fn advertise(&self) {
-        let programs = match self.blocking(|h| h.advertised()).await {
-            Ok(programs) => programs,
-            Err(_) => return,
-        };
-        let mut advert = ADVERT_PREFIX.to_string();
-        for (i, program) in programs.iter().enumerate() {
-            let sep = if i == 0 { "" } else { "," };
-            if advert.len() + sep.len() + ProgramId::SHORT_HEX_LEN > UserData::MAX_LENGTH {
+    /// Lets peers on the local network know where to dial this node, on Android, where the
+    /// interfaces can't be listed (so the endpoint finds no addresses of its own, and there's
+    /// nothing to announce over mDNS). `last` is the address it was told about.
+    async fn watch_local_addr(&self, last: &mut Option<IpAddr>) {
+        if !cfg!(target_os = "android") {
+            return;
+        }
+        let ip = local_ip();
+        if ip == *last {
+            return;
+        }
+        *last = ip;
+        let Some(ip) = ip else { return };
+        for socket in self.endpoint.bound_sockets() {
+            if socket.is_ipv4() {
+                self.endpoint
+                    .add_external_addr(SocketAddr::new(ip, socket.port()))
+                    .await;
+            }
+        }
+    }
+
+    /// The short ids of the ledgers held, as many as fit in an advert.
+    async fn advert(&self) -> Vec<String> {
+        let ledgers = self
+            .blocking(|h| h.library().list().iter().map(|l| l.id).collect::<Vec<_>>())
+            .await
+            .unwrap_or_default();
+        let mut len = ADVERT_PREFIX.len();
+        let mut advert = Vec::new();
+        for ledger in ledgers {
+            len += LedgerId::SHORT_HEX_LEN + usize::from(!advert.is_empty());
+            if len > UserData::MAX_LENGTH {
                 break;
             }
-            advert.push_str(sep);
-            advert.push_str(&program.short());
+            advert.push(ledger.short());
         }
+        advert
+    }
+
+    /// Notes a peer found on the local network (`mdns`, or because it said hello), and tells
+    /// the host the first time, or when its ledgers changed.
+    fn found(&self, peer: PublicKey, addr: EndpointAddr, ledgers: Vec<String>, mdns: bool) {
+        // dialing it later can go straight to its local addresses
+        if let Some(known) = lock(&self.peers).get_mut(&peer) {
+            known.addr = Some(addr.clone());
+        }
+        {
+            let mut around = lock(&self.around);
+            let entry = around.entry(peer).or_insert(Around {
+                mdns: false,
+                heard: None,
+                greeted: None,
+                addr: addr.clone(),
+            });
+            entry.addr = addr;
+            if mdns {
+                entry.mdns = true;
+            } else {
+                entry.heard = Some(tokio::time::Instant::now());
+            }
+        }
+        self.emit(Event::Discovered {
+            peer,
+            source: Source::Mdns,
+            ledgers,
+        });
+        if mdns {
+            tokio::spawn(self.clone().greet(peer));
+        }
+    }
+
+    /// Says hello to a peer around, unless it was lately.
+    async fn greet(self, peer: PublicKey) {
+        let addr = {
+            let mut around = lock(&self.around);
+            let Some(entry) = around.get_mut(&peer) else {
+                return;
+            };
+            if entry
+                .greeted
+                .is_some_and(|at| at.elapsed() < HELLO_INTERVAL)
+            {
+                return;
+            }
+            entry.greeted = Some(tokio::time::Instant::now());
+            entry.addr.clone()
+        };
+        let hello = Hello {
+            ledgers: self.advert().await,
+            addr: self.endpoint.addr(),
+        };
+        let result = async {
+            let conn = self.endpoint.connect(addr, HELLO_ALPN).await?;
+            let mut send = conn.open_uni().await?;
+            write_frame(&mut send, &hello).await?;
+            send.finish()?;
+            send.stopped().await?;
+            conn.close(0u32.into(), b"hello");
+            anyhow::Ok(())
+        }
+        .await;
+        if let Err(err) = result {
+            log::info!("saying hello to {}: {err:#}", peer.fmt_short());
+        }
+    }
+
+    /// Reads the hello of a peer around.
+    async fn heard(self, conn: Connection) {
+        let peer = conn.remote_id();
+        if !self.host.accept(&peer) {
+            return;
+        }
+        let hello = async {
+            let mut recv = conn.accept_uni().await?;
+            read_frame::<Hello>(&mut recv)
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("no hello"))
+        }
+        .await;
+        match hello {
+            Ok(hello) if hello.addr.id == peer => {
+                self.found(peer, hello.addr, hello.ledgers, false)
+            }
+            Ok(_) => {}
+            Err(err) => log::info!("hello from {}: {err:#}", peer.fmt_short()),
+        }
+    }
+
+    /// Says hello again to the peers mDNS finds, and forgets those not around anymore.
+    fn tend_around(&self) {
+        let mut lost = Vec::new();
+        let mut greet = Vec::new();
+        lock(&self.around).retain(|peer, around| {
+            let heard = around.heard.is_some_and(|at| at.elapsed() < HELLO_EXPIRY);
+            if around.mdns {
+                greet.push(*peer);
+            }
+            if !around.mdns && !heard {
+                lost.push(*peer);
+            }
+            around.mdns || heard
+        });
+        for peer in lost {
+            self.emit(Event::Lost {
+                peer,
+                source: Source::Mdns,
+            });
+        }
+        for peer in greet {
+            tokio::spawn(self.clone().greet(peer));
+        }
+    }
+
+    /// mDNS lost a peer: it's gone unless it said hello lately.
+    fn mdns_lost(&self, peer: PublicKey) {
+        let gone = {
+            let mut around = lock(&self.around);
+            match around.get_mut(&peer) {
+                Some(entry) => {
+                    entry.mdns = false;
+                    let heard = entry.heard.is_some_and(|at| at.elapsed() < HELLO_EXPIRY);
+                    if !heard {
+                        around.remove(&peer);
+                    }
+                    !heard
+                }
+                None => true,
+            }
+        };
+        if gone {
+            self.emit(Event::Lost {
+                peer,
+                source: Source::Mdns,
+            });
+        }
+    }
+
+    /// Advertises the ledgers held, as many as fit.
+    async fn advertise(&self) {
+        let advert = format!("{ADVERT_PREFIX}{}", self.advert().await.join(","));
         self.endpoint
             .set_user_data_for_address_lookup(UserData::try_from(advert).ok());
     }
 
-    /// Tells connected peers the programs changed, so they ask again what's offered.
-    async fn programs_changed(&self) {
+    /// Tells connected peers the ledgers changed, so they ask again what's offered.
+    async fn ledgers_changed(&self) {
         self.advertise().await;
         let connections = lock(&self.connections).clone();
         for conn in connections.into_values() {
@@ -731,22 +1007,21 @@ impl<H: Host> Node<H> {
                 };
                 if let Err(err) = notify.await {
                     node.error(format!(
-                        "telling {} about programs: {err:#}",
+                        "telling {} about ledgers: {err:#}",
                         conn.remote_id().fmt_short()
                     ));
                 }
             });
         }
-        self.sync(None).await;
     }
 }
 
-/// The short program ids in an advert, if it's one.
+/// The short ledger ids in an advert, if it's one.
 fn parse_advert(user_data: &str) -> Option<Vec<String>> {
     let list = user_data.strip_prefix(ADVERT_PREFIX)?;
     Some(
         list.split(',')
-            .filter(|s| s.len() == ProgramId::SHORT_HEX_LEN)
+            .filter(|s| s.len() == LedgerId::SHORT_HEX_LEN)
             .map(str::to_string)
             .collect(),
     )
@@ -760,7 +1035,7 @@ async fn bind(
     #[allow(unused_mut)]
     let mut builder = Endpoint::builder(presets::N0)
         .secret_key(secret.clone())
-        .alpns(vec![ALPN.to_vec()]);
+        .alpns(vec![ALPN.to_vec(), HELLO_ALPN.to_vec()]);
     #[allow(unused_mut, unused_assignments)]
     let mut ble: Option<Ble> = None;
     if options.ble {
@@ -809,7 +1084,7 @@ fn watch_mdns<H: Host>(node: &Node<H>) -> anyhow::Result<()> {
         while let Some(event) = events.next().await {
             match event {
                 DiscoveryEvent::Discovered { endpoint_info, .. } => {
-                    let Some(programs) = endpoint_info
+                    let Some(ledgers) = endpoint_info
                         .data
                         .user_data()
                         .and_then(|d| parse_advert(&d.to_string()))
@@ -818,20 +1093,9 @@ fn watch_mdns<H: Host>(node: &Node<H>) -> anyhow::Result<()> {
                         continue;
                     };
                     let peer = endpoint_info.endpoint_id;
-                    // dialing it later can go straight to its local addresses
-                    if let Some(known) = lock(&node.peers).get_mut(&peer) {
-                        known.addr = Some(endpoint_info.to_endpoint_addr());
-                    }
-                    node.emit(Event::Discovered {
-                        peer,
-                        source: Source::Mdns,
-                        programs,
-                    });
+                    node.found(peer, endpoint_info.to_endpoint_addr(), ledgers, true);
                 }
-                DiscoveryEvent::Expired { endpoint_id } => node.emit(Event::Lost {
-                    peer: endpoint_id,
-                    source: Source::Mdns,
-                }),
+                DiscoveryEvent::Expired { endpoint_id } => node.mdns_lost(endpoint_id),
                 _ => {}
             }
         }
@@ -857,7 +1121,7 @@ fn watch_ble<H: Host>(node: &Node<H>, ble: Ble) {
                 node.emit(Event::Discovered {
                     peer: *peer,
                     source: Source::Ble,
-                    programs: Vec::new(),
+                    ledgers: Vec::new(),
                 });
             }
             for peer in nearby.difference(&now) {
@@ -898,6 +1162,7 @@ async fn run<H: Host>(
         connections,
         peers: Arc::default(),
         syncing: Arc::default(),
+        around: Arc::default(),
         events,
     };
     serve_incoming(&node);
@@ -915,24 +1180,40 @@ async fn run<H: Host>(
     let first = tokio::time::Instant::now() + RESYNC_INTERVAL;
     let mut resync = tokio::time::interval_at(first, RESYNC_INTERVAL);
     let mut watch = tokio::time::interval(WATCH_INTERVAL);
+    let mut local = None;
     loop {
         tokio::select! {
             cmd = cmd_rx.recv() => match cmd {
-                Some(Cmd::Connect { peer, tokens }) => {
-                    tokio::spawn(node.clone().connect(peer, tokens));
+                Some(Cmd::Connect { peer }) => {
+                    tokio::spawn(node.clone().connect(peer));
                 }
                 Some(Cmd::Disconnect { peer }) => node.disconnect(peer),
-                Some(Cmd::Sync { program }) => node.sync(program).await,
-                Some(Cmd::ProgramsChanged) => node.programs_changed().await,
-                Some(Cmd::FetchWasm { peer, program }) => {
-                    tokio::spawn(node.clone().fetch_wasm(peer, program));
+                Some(Cmd::Sync { ledger }) => node.sync(ledger).await,
+                Some(Cmd::LedgersChanged) => {
+                    node.ledgers_changed().await;
+                    node.sync(None).await;
+                }
+                Some(Cmd::Fetch { peer, ledger }) => {
+                    tokio::spawn(node.clone().fetch(peer, ledger));
                 }
                 None => break,
             },
             _ = resync.tick() => node.sync(None).await,
-            _ = watch.tick() => *lock(&addr) = node.endpoint.addr(),
+            _ = watch.tick() => {
+                node.watch_local_addr(&mut local).await;
+                node.tend_around();
+                *lock(&addr) = node.endpoint.addr();
+            }
         }
     }
+}
+
+/// This device's address on the network it reaches the internet through, which is what peers on
+/// the same network can dial. Connecting a UDP socket sends nothing: it only picks the route.
+fn local_ip() -> Option<IpAddr> {
+    let socket = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
+    Some(socket.local_addr().ok()?.ip())
 }
 
 fn serve_incoming<H: Host>(node: &Node<H>) {
@@ -943,6 +1224,7 @@ fn serve_incoming<H: Host>(node: &Node<H>) {
             let node = node.clone();
             tokio::spawn(async move {
                 match incoming.await {
+                    Ok(conn) if conn.alpn() == HELLO_ALPN => node.heard(conn).await,
                     Ok(conn) => node.serve(conn).await,
                     Err(err) => node.error(format!("accept: {err}")),
                 }
@@ -954,118 +1236,70 @@ fn serve_incoming<H: Host>(node: &Node<H>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ribolita::{MemStore, Query, RunEnvironment, testing::COUNTER_WAT};
+    use ribolita::{Member, Query, RedbStore, testing::COUNTER_WAT};
     use std::net::{Ipv4Addr, SocketAddr};
 
-    fn env(peer: u8, entries: u64) -> SharedEnv<MemStore> {
-        let mut env = RunEnvironment::new(
-            std::path::Path::new(""),
-            &program(0),
-            Author::from_secret([peer; 32]),
-        )
-        .unwrap();
-        for i in 0..entries {
-            env.add("k".into(), vec![], Some(100 + i * 2 + peer as u64))
-                .unwrap();
-        }
-        Arc::new(std::sync::Mutex::new(env))
-    }
+    type Lib = Arc<Library<RedbStore>>;
 
-    /// The counter program, made different by a comment.
-    fn program(n: u8) -> Vec<u8> {
-        format!("{COUNTER_WAT};; {n}").into_bytes()
-    }
-
-    /// Tests know programs by the hash of their WASM.
-    fn id(wasm: &[u8]) -> ProgramId {
-        ProgramId(ModuleHash::of(wasm).0)
-    }
-
-    /// Programs by id; `open` is offered to everyone, `guarded` to no one, but synced with a
-    /// token if `require_token`; `extra` is only offered.
-    struct Programs {
-        open: (Vec<u8>, SharedEnv<MemStore>),
-        guarded: (Vec<u8>, SharedEnv<MemStore>),
-        extra: Option<Vec<u8>>,
-        require_token: bool,
-    }
-
-    fn info(wasm: &[u8], name: &str) -> ProgramInfo {
-        ProgramInfo {
-            id: id(wasm),
-            module: ModuleHash::of(wasm),
-            name: name.into(),
-            size: wasm.len() as u64,
-        }
-    }
-
-    impl Host for Programs {
-        type Store = MemStore;
-
-        fn catalog(&self, _: &PublicKey) -> Vec<ProgramInfo> {
-            let mut catalog = vec![info(&self.open.0, "open")];
-            if !self.require_token {
-                catalog.push(info(&self.guarded.0, "guarded"));
-            }
-            catalog.extend(self.extra.iter().map(|w| info(w, "extra")));
-            catalog
-        }
-
-        fn advertised(&self) -> Vec<ProgramId> {
-            vec![id(&self.open.0)]
-        }
-
-        fn env(&self, program: &ProgramId) -> Result<SharedEnv<MemStore>, String> {
-            match program {
-                p if *p == id(&self.open.0) => Ok(self.open.1.clone()),
-                p if *p == id(&self.guarded.0) => Ok(self.guarded.1.clone()),
-                _ => Err("unknown program".into()),
-            }
-        }
-
-        fn wasm(&self, program: &ProgramId) -> Result<Vec<u8>, String> {
-            self.extra
-                .clone()
-                .filter(|w| id(w) == *program)
-                .ok_or_else(|| "unknown program".into())
-        }
-
-        fn authorize(
-            &self,
-            program: &ProgramId,
-            _: &PublicKey,
-            token: Option<&str>,
-        ) -> Result<(), String> {
-            let guarded = *program == id(&self.guarded.0);
-            if guarded && self.require_token && token != Some("secret") {
-                return Err("bad token".into());
-            }
-            Ok(())
-        }
-    }
-
-    async fn node<H: Host>(host: H) -> (Node<H>, mpsc::Receiver<Event>) {
+    /// A node with a library of its own, which it signs with its key.
+    async fn node() -> (Node<Lib>, mpsc::Receiver<Event>, tempfile::TempDir) {
+        let secret = SecretKey::generate();
+        let dir = tempfile::tempdir().unwrap();
+        let (library, _) = Library::open(dir.path(), author_of(&secret)).unwrap();
         let endpoint = Endpoint::builder(presets::Minimal)
-            .secret_key(SecretKey::generate())
-            .alpns(vec![ALPN.to_vec()])
+            .secret_key(secret)
+            .alpns(vec![ALPN.to_vec(), HELLO_ALPN.to_vec()])
             .bind()
             .await
             .unwrap();
         let (events, rx) = mpsc::channel();
         let node = Node {
-            host: Arc::new(host),
+            host: Arc::new(Arc::new(library)),
             endpoint,
             connections: Arc::default(),
             peers: Arc::default(),
             syncing: Arc::default(),
+            around: Arc::default(),
             events,
         };
         serve_incoming(&node);
-        (node, rx)
+        (node, rx, dir)
     }
 
-    fn count(env: &SharedEnv<MemStore>) -> usize {
-        env.lock().unwrap().entries(Query::ALL).unwrap().len()
+    /// Where to dial `node`, as there's no discovery in tests.
+    fn local_addr(node: &Node<Lib>) -> EndpointAddr {
+        let port = node.endpoint.bound_sockets()[0].port();
+        EndpointAddr::from(node.endpoint.id())
+            .with_ip_addr(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port))
+    }
+
+    fn ticket(node: &Node<Lib>) -> String {
+        EndpointTicket::new(local_addr(node)).to_string()
+    }
+
+    fn count(node: &Node<Lib>, ledger: &LedgerId) -> usize {
+        node.host
+            .library()
+            .get(ledger)
+            .map_or(0, |l| l.env().entries(Query::ALL).unwrap().len())
+    }
+
+    fn add_member(leader: &Node<Lib>, ledger: &LedgerId, member: &Node<Lib>, name: &str) {
+        let key = *member.endpoint.id().as_bytes();
+        leader
+            .host
+            .library()
+            .reconfigure(
+                ledger,
+                |c| {
+                    c.members.push(Member {
+                        key,
+                        name: name.into(),
+                    })
+                },
+                None,
+            )
+            .unwrap();
     }
 
     async fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
@@ -1106,135 +1340,150 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn syncs_shared_programs_over_iroh() {
-        let (open, guarded, extra) = (program(1), program(2), program(3));
-        let (server_open, server_guarded) = (env(1, 30), env(1, 5));
-        let (server, _server_events) = node(Programs {
-            open: (open.clone(), server_open.clone()),
-            guarded: (guarded.clone(), server_guarded.clone()),
-            extra: Some(extra.clone()),
-            require_token: true,
-        })
-        .await;
-        let (device_open, device_guarded) = (env(2, 40), env(2, 3));
-        let (device, device_events) = node(Programs {
-            open: (open.clone(), device_open.clone()),
-            guarded: (guarded.clone(), device_guarded.clone()),
-            extra: None,
-            require_token: false,
-        })
-        .await;
+    async fn members_join_sync_and_follow_the_leader() {
+        let (leader, _leader_events, _a) = node().await;
+        let (member, member_events, _b) = node().await;
+        let (outsider, outsider_events, _c) = node().await;
+        let ledger = leader
+            .host
+            .library()
+            .found("Counter", COUNTER_WAT.as_bytes().to_vec())
+            .unwrap();
+        let id = ledger.id;
+        for i in 0..30 {
+            ledger.env().add("k".into(), vec![], Some(100 + i)).unwrap();
+        }
 
-        // the device dials the server by ticket, as there's no discovery in tests
-        let port = server.endpoint.bound_sockets()[0].port();
-        let addr = EndpointAddr::from(server.endpoint.id())
-            .with_ip_addr(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port));
-        let ticket = EndpointTicket::new(addr).to_string();
-        let server_id = server.endpoint.id();
-        tokio::spawn(device.clone().connect(ticket.clone(), vec![]));
-
-        // the device learns what the server has
-        let (catalog, device_events) = event(device_events, |e| match e {
-            Event::Catalog { programs, .. } => Some(programs),
+        // the ledger isn't offered to whom isn't a member
+        tokio::spawn(member.clone().connect(ticket(&leader)));
+        let (catalog, member_events) = event(member_events, |e| match e {
+            Event::Catalog { ledgers, .. } => Some(ledgers),
             _ => None,
         })
         .await;
-        assert_eq!(catalog.len(), 2);
+        assert!(catalog.is_empty());
 
-        // the shared program syncs, the guarded one isn't offered without a token
-        wait_for("the open program to sync", || {
-            count(&server_open) == 70 && count(&device_open) == 70
+        // once it's one, it is, and it can join it, getting everything
+        add_member(&leader, &id, &member, "Bea");
+        leader.ledgers_changed().await;
+        let (catalog, member_events) = event(member_events, |e| match e {
+            Event::Catalog { ledgers, .. } if !ledgers.is_empty() => Some(ledgers),
+            _ => None,
         })
         .await;
-        wait_for("both to apply", || {
-            server_open.lock().unwrap().state_json("c").unwrap() == 70
-                && device_open.lock().unwrap().state_json("c").unwrap() == 70
+        assert_eq!(catalog, vec![ledger.info()]);
+        member.clone().fetch(leader.endpoint.id(), id).await;
+        wait_for("the member to get the entries", || {
+            count(&member, &id) == 30
         })
         .await;
+        let joined = member.host.library().get(&id).unwrap();
+        assert_eq!(joined.info(), ledger.info());
         assert_eq!(
-            server_open.lock().unwrap().state_json("").unwrap(),
-            device_open.lock().unwrap().state_json("").unwrap()
+            joined
+                .env()
+                .config()
+                .name_of(member.endpoint.id().as_bytes()),
+            Some("Bea")
         );
-        assert_eq!((count(&server_guarded), count(&device_guarded)), (5, 3));
-        // entries remember who handed them over
-        let received = device_open.lock().unwrap().entries(Query::ALL).unwrap();
-        let from_server = received
-            .iter()
-            .find(|e| e.author == PeerPrefix([1; 8]))
-            .unwrap();
-        let history = device_open.lock().unwrap().history(from_server.id).unwrap();
-        assert_eq!(history[0].from, prefix_of(&server_id));
 
-        // a program only the server has can be downloaded
-        device.clone().fetch_wasm(server_id, id(&extra)).await;
-        let (wasm, device_events) = event(device_events, |e| match e {
-            Event::Wasm { result, .. } => Some(result),
+        // what it adds reaches the leader, which remembers who handed it over
+        let added = joined.env().add("k".into(), vec![], Some(1)).unwrap();
+        member.sync(Some(id)).await;
+        wait_for("the leader to get the entry", || count(&leader, &id) == 31).await;
+        let history = ledger.env().history(added.id).unwrap();
+        assert_eq!(history[0].from, prefix_of(&member.endpoint.id()));
+
+        // the leader's new program and rule reach the member, which runs and enforces them
+        let strict = COUNTER_WAT.replace("(i32.const 100)", "(i32.const 1)");
+        leader
+            .host
+            .library()
+            .reconfigure(
+                &id,
+                |c| c.rule = "author.leader".into(),
+                Some(strict.clone().into_bytes()),
+            )
+            .unwrap();
+        leader.ledgers_changed().await;
+        let (report, _member_events) = event(member_events, |e| match e {
+            Event::Followed { report, .. } => Some(report),
             _ => None,
         })
         .await;
-        assert_eq!(wasm.unwrap(), extra);
+        assert_eq!(report.failed.len(), 31);
+        assert_eq!(joined.wasm().as_slice(), strict.as_bytes());
+        assert_eq!(joined.config(), ledger.config());
+        assert!(joined.env().add("k".into(), vec![], None).is_err());
 
-        // with a token the guarded program syncs too; and changes made on the server are
-        // pushed back
-        let guarded_id = id(&guarded);
-        tokio::spawn(
-            device
-                .clone()
-                .connect(ticket, vec![(guarded_id, "secret".into())]),
-        );
-        wait_for("the guarded program to sync", || {
-            count(&server_guarded) == 8 && count(&device_guarded) == 8
+        // whom isn't a member gets nothing, even asking for it
+        tokio::spawn(outsider.clone().connect(ticket(&leader)));
+        let (catalog, _outsider_events) = event(outsider_events, |e| match e {
+            Event::Catalog { ledgers, .. } => Some(ledgers),
+            _ => None,
         })
         .await;
-        server_guarded
-            .lock()
-            .unwrap()
-            .add("k".into(), vec![], Some(1))
+        assert!(catalog.is_empty());
+        let conn = lock(&outsider.connections)
+            .get(&leader.endpoint.id())
+            .cloned()
             .unwrap();
-        wait_for("the server to know the device has it", || {
-            server.knows(device.endpoint.id(), guarded_id)
-        })
-        .await;
-        server.sync(Some(guarded_id)).await;
-        wait_for("the server's change to reach the device", || {
-            count(&device_guarded) == 9
-        })
-        .await;
-        drop(device_events);
+        assert!(outsider.ask_ledger(&conn, id, None).await.is_err());
+        let refused = outsider
+            .ask::<Result<(), String>>(&conn, &Request::Sync { ledger: id })
+            .await
+            .unwrap();
+        assert!(refused.is_err());
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn finds_peers_on_the_local_network_by_program() {
-        let host = || Programs {
-            open: (program(1), env(1, 0)),
-            guarded: (program(2), env(1, 0)),
-            extra: None,
-            require_token: false,
-        };
-        let (a, _a_events) = node(host()).await;
-        let (b, b_events) = node(host()).await;
+    async fn finds_peers_on_the_local_network_by_ledger() {
+        let (a, _a_events, _a) = node().await;
+        let (b, b_events, _b) = node().await;
+        let ledger = a
+            .host
+            .library()
+            .found("Counter", COUNTER_WAT.as_bytes().to_vec())
+            .unwrap();
         for node in [&a, &b] {
             watch_mdns(node).unwrap();
             node.advertise().await;
         }
         let a_id = a.endpoint.id();
-        let (programs, _) = event(b_events, move |e| match e {
-            Event::Discovered { peer, programs, .. } if peer == a_id => Some(programs),
+        let (ledgers, _) = event(b_events, move |e| match e {
+            Event::Discovered { peer, ledgers, .. } if peer == a_id => Some(ledgers),
             _ => None,
         })
         .await;
-        assert_eq!(programs, vec![id(&program(1)).short()]);
+        assert_eq!(ledgers, vec![ledger.id.short()]);
     }
 
-    impl<H: Host> Node<H> {
-        /// whether this node knows `peer` has `program`, or a token for it
-        fn knows(&self, peer: PublicKey, program: ProgramId) -> bool {
-            lock(&self.peers).get(&peer).is_some_and(|p| {
-                p.tokens.contains_key(&program)
-                    || p.catalog
-                        .as_ref()
-                        .is_some_and(|c| c.iter().any(|i| i.id == program))
-            })
-        }
+    /// Where multicast only goes one way, the node that hears the other says hello.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn those_found_hear_hello() {
+        let (a, _a_events, _a) = node().await;
+        let (b, b_events, _b) = node().await;
+        let ledger = a
+            .host
+            .library()
+            .found("Counter", COUNTER_WAT.as_bytes().to_vec())
+            .unwrap();
+        // as if a heard b over mDNS, while b doesn't listen
+        a.found(b.endpoint.id(), local_addr(&b), Vec::new(), true);
+        let a_id = a.endpoint.id();
+        let (ledgers, b_events) = event(b_events, move |e| match e {
+            Event::Discovered { peer, ledgers, .. } if peer == a_id => Some(ledgers),
+            _ => None,
+        })
+        .await;
+        assert_eq!(ledgers, vec![ledger.id.short()]);
+        // and dialing it by its id alone goes to where it said it is
+        assert!(
+            lock(&b.around)
+                .get(&a_id)
+                .is_some_and(|p| !p.addr.is_empty())
+        );
+        assert!(lock(&b.connections).is_empty());
+        drop(b_events);
     }
 }

@@ -134,14 +134,30 @@ impl Model {
         self.attempt(|a| a.import_program(name, wasm).map(|_| ()))
     }
 
+    pub fn found_builtin(&self) -> Option<String> {
+        self.attempt(|a| a.found_builtin(String::new()).map(|_| ()))
+    }
+
     /// Fails if the new module rejects entries too, saying how many.
     pub fn update_program(&self, id: &str, wasm: Vec<u8>) -> Option<String> {
-        self.attempt(|a| match a.update_program(id.into(), wasm)? {
-            0 => Ok(()),
-            n => Err(AppError::Failed(format!(
-                "Updated, but it rejects {n} of the entries."
-            ))),
-        })
+        self.attempt(|a| rejected(a.update_program(id.into(), wasm)?, "Updated"))
+    }
+
+    /// Fails if entries aren't in effect under the new rule, saying how many.
+    pub fn set_rule(&self, id: &str, rule: &str) -> Option<String> {
+        self.attempt(|a| rejected(a.set_rule(id.into(), rule.into())?, "Changed"))
+    }
+
+    pub fn add_member(&self, id: &str, peer: &str, name: &str) -> Option<String> {
+        self.attempt(|a| a.add_member(id.into(), peer.into(), name.into()))
+    }
+
+    pub fn remove_member(&self, id: &str, peer: &str) -> Option<String> {
+        self.attempt(|a| a.remove_member(id.into(), peer.into()))
+    }
+
+    pub fn hand_over(&self, id: &str, peer: &str) -> Option<String> {
+        self.attempt(|a| a.hand_over(id.into(), peer.into()))
     }
 
     pub fn rename_program(&self, id: &str, name: &str) -> Option<String> {
@@ -156,9 +172,8 @@ impl Model {
         self.attempt(|a| a.fetch_program(peer.into(), id.into()))
     }
 
-    pub fn add_peer(&self, address: &str, label: &str, token: &str) -> Option<String> {
-        let token = (!token.trim().is_empty()).then(|| token.to_string());
-        self.attempt(|a| a.add_peer(address.into(), label.into(), token))
+    pub fn add_peer(&self, address: &str, label: &str) -> Option<String> {
+        self.attempt(|a| a.add_peer(address.into(), label.into()))
     }
 
     pub fn rename_peer(&self, id: &str, label: &str) -> Option<String> {
@@ -175,6 +190,16 @@ impl Model {
 
     pub fn sync_now(&self) -> Option<String> {
         self.attempt(|a| a.sync_now())
+    }
+}
+
+/// A change went through, but `rejected` entries aren't in effect under it.
+fn rejected(rejected: u32, done: &str) -> Result<(), AppError> {
+    match rejected {
+        0 => Ok(()),
+        n => Err(AppError::Failed(format!(
+            "{done}, but {n} of the entries aren't in effect under it."
+        ))),
     }
 }
 

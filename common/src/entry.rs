@@ -224,10 +224,8 @@ pub struct Entry {
     pub values: Vec<(String, rmpv::Value)>,
     /// this version deletes the entry: it has no kind nor values, and isn't applied
     pub void: bool,
-    /// the version of the quorum its author made it under; 0 until there are quorums
-    #[serde(default)]
-    pub quorum: u64,
-    /// its author's signature of the rest; none on versions made before there were signatures
+    /// its author's signature of the rest, for the ledger it's in; programs get versions
+    /// without it
     #[serde(default)]
     pub signature: Option<Signature>,
 }
@@ -264,14 +262,15 @@ impl Entry {
     }
 
     /// What its author signs: everything but the signature, after a tag that keeps it from
-    /// passing for anything else signed with the same key.
-    pub fn signed_bytes(&self) -> Vec<u8> {
+    /// passing for anything else signed with the same key, and the id of the ledger it's in,
+    /// which keeps it from being copied into another.
+    pub fn signed_bytes(&self, ledger: &[u8; 32]) -> Vec<u8> {
         rmp_serde::to_vec(&(
             "ribolita version",
+            serde_bytes::Bytes::new(ledger),
             self.id,
             self.version,
             self.author,
-            self.quorum,
             &self.kind,
             &self.values,
             self.void,
@@ -279,8 +278,7 @@ impl Entry {
         .expect("entries always encode")
     }
 
-    /// How programs get it: without the quorum and the signature, which are no business of
-    /// theirs, so programs built before there were any still read it.
+    /// How programs get it: without the signature, which is no business of theirs.
     pub fn program_bytes(&self) -> Vec<u8> {
         rmp_serde::to_vec(&(
             self.id,
@@ -574,7 +572,6 @@ mod tests {
             kind: "test".to_string(),
             values,
             void: false,
-            quorum: 0,
             signature: None,
         }
     }
@@ -582,7 +579,6 @@ mod tests {
     #[test]
     fn programs_read_entries_without_their_signatures() {
         let signed = Entry {
-            quorum: 3,
             signature: Some(Signature {
                 key: [1; 32],
                 bytes: [2; 64],
@@ -593,17 +589,12 @@ mod tests {
         assert_eq!(
             read,
             Entry {
-                quorum: 0,
                 signature: None,
                 ..signed.clone()
             }
         );
-        // the signature covers the quorum
-        let other = Entry {
-            quorum: 4,
-            ..signed.clone()
-        };
-        assert_ne!(signed.signed_bytes(), other.signed_bytes());
+        // the signature covers the ledger
+        assert_ne!(signed.signed_bytes(&[1; 32]), signed.signed_bytes(&[2; 32]));
     }
 
     #[test]

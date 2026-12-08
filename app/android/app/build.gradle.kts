@@ -1,3 +1,5 @@
+import java.util.Properties
+
 // The Android app: NativeActivity around libribolita_app (the Freya UI and app_core, built by
 // build-native.sh with cargo-ndk), with the launcher icon from the repo's `icons`.
 
@@ -11,6 +13,12 @@ val example = (findProperty("example") as String?) ?: "counter"
 val profile = (findProperty("profile") as String?) ?: "release"
 val abis = ((findProperty("abis") as String?) ?: "arm64-v8a").split(",")
 val repo = rootDir.parentFile.parentFile
+
+// Every build is signed with the shared release key, which lives outside the repository, so
+// installs update each other whichever build type they come from.
+val signing = Properties().apply {
+    File(System.getProperty("user.home"), "android-release/signing.properties").inputStream().use { load(it) }
+}
 
 val buildNative = tasks.register<Exec>("buildNative") {
     workingDir = rootDir
@@ -31,6 +39,15 @@ kotlin {
 
 android {
     namespace = "com.ribolita.app"
+
+    signingConfigs {
+        create("shared") {
+            storeFile = file(signing.getProperty("storeFile"))
+            storePassword = signing.getProperty("storePassword")
+            keyAlias = signing.getProperty("keyAlias")
+            keyPassword = signing.getProperty("keyPassword")
+        }
+    }
     compileSdk = 35
     ndkVersion = "27.2.12479018"
 
@@ -45,8 +62,11 @@ android {
     }
 
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("shared")
+        }
         release {
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("shared")
             isMinifyEnabled = false
         }
     }

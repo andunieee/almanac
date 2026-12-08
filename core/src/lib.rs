@@ -1,4 +1,5 @@
 mod author;
+mod ledger;
 mod program;
 mod run;
 mod store;
@@ -11,8 +12,11 @@ mod store_mdbx;
 #[cfg(feature = "backend-redb")]
 mod store_redb;
 
-pub use author::{Author, InvalidVersion, UNSIGNED_UNTIL, verify};
-pub use program::{ModuleHash, ParseHexError, ProgramId};
+pub use author::{Author, InvalidVersion, verify};
+pub use ledger::{
+    Config, DEFAULT_RULE, InvalidConfig, Member, Rule, SignedConfig, extends, verify_chain,
+};
+pub use program::{LedgerId, ModuleHash, ParseHexError};
 pub use run::{
     ApplyReport, DEFAULT_FUEL_PER_ENTRY, DEFAULT_MAX_MEMORY, DEFAULT_MAX_SNAPSHOTS,
     DEFAULT_SNAPSHOT_INTERVAL, Query, RawEntry, RunEnvironment, RunError, now_secs,
@@ -28,6 +32,20 @@ pub use store_redb::RedbStore;
 
 #[doc(hidden)]
 pub mod testing {
+    use crate::{Author, Config, LedgerId, ModuleHash, SignedConfig};
+
+    /// The first config of a ledger `founder` leads, running `wasm`: the same one every time,
+    /// so tests can put several stores in it.
+    pub fn ledger(founder: &Author, wasm: &[u8]) -> Vec<SignedConfig> {
+        let seed = [0; 16];
+        let config = Config {
+            ledger: LedgerId::founded(&founder.public(), &seed),
+            seed,
+            ..Config::first(founder.public(), "Test", ModuleHash::of(wasm))
+        };
+        vec![founder.sign_config(config)]
+    }
+
     /// A tiny program for tests: on every entry it increments `c` and sets `last` to the size
     /// of the encoded entry, which makes the state depend on the order entries are applied in.
     /// Entries that encode to more than 100 bytes are rejected.

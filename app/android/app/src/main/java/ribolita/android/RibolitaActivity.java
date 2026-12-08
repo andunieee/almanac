@@ -22,7 +22,13 @@ import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 
+import com.google.android.gms.common.moduleinstall.InstallStatusListener;
+import com.google.android.gms.common.moduleinstall.ModuleInstall;
+import com.google.android.gms.common.moduleinstall.ModuleInstallClient;
+import com.google.android.gms.common.moduleinstall.ModuleInstallRequest;
+import com.google.android.gms.common.moduleinstall.ModuleInstallStatusUpdate;
 import com.google.mlkit.vision.barcode.common.Barcode;
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanner;
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions;
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning;
 
@@ -161,23 +167,9 @@ public class RibolitaActivity extends NativeActivity {
                 startActivityForResult(intent, REQ_PICK);
                 break;
             }
-            case "scan": {
-                GmsBarcodeScannerOptions options = new GmsBarcodeScannerOptions.Builder()
-                        .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
-                        .build();
-                GmsBarcodeScanning.getClient(this, options).startScan()
-                        .addOnSuccessListener(code -> {
-                            String text = code.getRawValue();
-                            if (text != null) {
-                                reply(id, text.getBytes(StandardCharsets.UTF_8));
-                            } else {
-                                fail(id, "The code holds no text.");
-                            }
-                        })
-                        .addOnCanceledListener(() -> fail(id, "cancelled"))
-                        .addOnFailureListener(e -> fail(id, e.toString()));
+            case "scan":
+                scan(id);
                 break;
-            }
             case "copy": {
                 ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
                 clipboard.setPrimaryClip(ClipData.newPlainText("Ribolita", new String(data, StandardCharsets.UTF_8)));
@@ -191,6 +183,56 @@ public class RibolitaActivity extends NativeActivity {
             default:
                 fail(id, "Unknown request " + op);
         }
+    }
+
+    /**
+     * Scans a QR code with Google Play services' scanner. Its UI is a module Play services
+     * downloads when an app needs it, which installing from the Play Store asks for (see the
+     * manifest), but installing otherwise doesn't: it's installed here first if it's missing.
+     */
+    private void scan(long id) {
+        GmsBarcodeScannerOptions options = new GmsBarcodeScannerOptions.Builder()
+                .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+                .build();
+        GmsBarcodeScanner scanner = GmsBarcodeScanning.getClient(this, options);
+        Runnable start = () -> scanner.startScan()
+                .addOnSuccessListener(code -> {
+                    String text = code.getRawValue();
+                    if (text != null) {
+                        reply(id, text.getBytes(StandardCharsets.UTF_8));
+                    } else {
+                        fail(id, "The code holds no text.");
+                    }
+                })
+                .addOnCanceledListener(() -> fail(id, "cancelled"))
+                .addOnFailureListener(e -> fail(id, e.toString()));
+        ModuleInstallClient installer = ModuleInstall.getClient(this);
+        InstallStatusListener listener = new InstallStatusListener() {
+            @Override
+            public void onInstallStatusUpdated(ModuleInstallStatusUpdate update) {
+                int state = update.getInstallState();
+                if (state == ModuleInstallStatusUpdate.InstallState.STATE_COMPLETED) {
+                    installer.unregisterListener(this);
+                    runOnUiThread(start);
+                } else if (state == ModuleInstallStatusUpdate.InstallState.STATE_FAILED
+                        || state == ModuleInstallStatusUpdate.InstallState.STATE_CANCELED) {
+                    installer.unregisterListener(this);
+                    fail(id, "Google Play services couldn't install its code scanner.");
+                }
+            }
+        };
+        ModuleInstallRequest request = ModuleInstallRequest.newBuilder()
+                .addApi(scanner)
+                .setListener(listener)
+                .build();
+        installer.installModules(request)
+                .addOnSuccessListener(response -> {
+                    if (response.areModulesAlreadyInstalled()) {
+                        installer.unregisterListener(listener);
+                        start.run();
+                    }
+                })
+                .addOnFailureListener(e -> fail(id, "Couldn't get the code scanner: " + e));
     }
 
     private static void reply(long id, byte[] data) {

@@ -89,15 +89,16 @@ pub fn can_scan() -> bool {
     cfg!(target_os = "android")
 }
 
-/// Scans a QR code with the camera: what it says.
-pub async fn scan_code() -> Option<String> {
+/// Scans a QR code with the camera: what it says, or why not ("cancelled" if the user
+/// backed out).
+pub async fn scan_code() -> Result<String, String> {
     #[cfg(target_os = "android")]
     {
-        let data = android::request("scan", &[]).await.ok()?;
-        Some(String::from_utf8_lossy(&data).into_owned())
+        let data = android::request("scan", &[]).await?;
+        Ok(String::from_utf8_lossy(&data).into_owned())
     }
     #[cfg(not(target_os = "android"))]
-    None
+    Err("there's no camera to scan with here".into())
 }
 
 pub fn copy(text: String) {

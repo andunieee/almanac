@@ -1,146 +1,63 @@
-use crate::{
-    api::AppState,
-    errors::ApiError,
-    programs::{self, ProgramSummary},
-};
-use axum::{
-    extract::{Multipart, State as AxumState},
-    response::Html,
-};
-use maud::{DOCTYPE, Markup, html};
+//! The server's page: a few lines of text saying what it is and where to go from here.
+
+use crate::{api::AppState, errors::ApiError};
+use axum::{extract::State as AxumState, response::Html};
+use maud::{DOCTYPE, html};
+use ribolita_common::entry::to_hex;
 use std::sync::Arc;
 
 pub(crate) async fn index(
     AxumState(state): AxumState<Arc<AppState>>,
 ) -> Result<Html<String>, ApiError> {
-    let programs = programs::list_programs(&state.data_dir)?;
-    let markup = render_index(&state.node_id, &programs, None, None);
-    Ok(Html(markup.into_string()))
-}
-
-pub(crate) async fn upload(
-    AxumState(state): AxumState<Arc<AppState>>,
-    mut multipart: Multipart,
-) -> Result<Html<String>, ApiError> {
-    let mut program_id: Option<String> = None;
-    let mut wasm_bytes: Option<Vec<u8>> = None;
-
-    while let Some(field) = multipart
-        .next_field()
-        .await
-        .map_err(ApiError::internal_anyhow)?
-    {
-        let name = field.name().unwrap_or("").to_string();
-        if name == "program_id" {
-            let value = field.text().await.map_err(ApiError::internal_anyhow)?;
-            program_id = Some(value.trim().to_string());
-        } else if name == "program" {
-            let bytes = field.bytes().await.map_err(ApiError::internal_anyhow)?;
-            wasm_bytes = Some(bytes.to_vec());
-        }
-    }
-
-    let program_id = program_id
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| ApiError::bad_request("program_id is required"))?;
-    if !programs::is_valid_program_id(&program_id) {
-        return Err(ApiError::bad_request(
-            "program_id must be alphanumeric with - or _ only",
-        ));
-    }
-
-    let wasm_bytes = wasm_bytes.ok_or_else(|| ApiError::bad_request("program file is required"))?;
-    if wasm_bytes.is_empty() {
-        return Err(ApiError::bad_request("program file is empty"));
-    }
-
-    let program_dir = state.data_dir.join(&program_id);
-    if program_dir.exists() {
-        return Err(ApiError::bad_request("program already exists"));
-    }
-
-    std::fs::create_dir_all(&program_dir)
-        .map_err(|e| ApiError::internal(format!("failed to create program dir: {e}")))?;
-    programs::write_wasm(&program_dir, &wasm_bytes)?;
-
-    let api_key = programs::generate_api_key();
-    programs::write_api_key(&program_dir, &api_key)?;
-    state
-        .api_keys
-        .write()
-        .await
-        .insert(program_id.clone(), api_key.clone());
-
-    let programs = programs::list_programs(&state.data_dir)?;
-    let markup = render_index(&state.node_id, &programs, Some(&api_key), Some(&program_id));
-    Ok(Html(markup.into_string()))
-}
-
-fn render_index(
-    node_id: &str,
-    programs: &[ProgramSummary],
-    api_key: Option<&str>,
-    program_id: Option<&str>,
-) -> Markup {
-    let is_empty = programs.is_empty();
-    html! {
+    let ledgers = state.library.list();
+    let data_dir = state.data_dir.display();
+    let markup = html! {
         (DOCTYPE)
         html {
             head {
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
                 title { "ribolita" }
-                script type="module" src="https://cdn.jsdelivr.net/npm/datastar@1.0.0/dist/datastar.min.js" {}
-                script src="https://cdn.tailwindcss.com" {}
+                style { "body { font-family: monospace; max-width: 72ch; margin: 2em auto; padding: 0 1em; overflow-wrap: anywhere; }" }
             }
-            body data-star="app" data-signals="{\"selectedProgram\": null}" class="bg-gradient-to-b from-stone-100 via-amber-50 to-stone-200 text-stone-900" {
-                main class="mx-auto max-w-5xl px-6 py-12" {
-                    header class="flex flex-col gap-4 md:flex-row md:items-end md:justify-between" {
-                        div {
-                            h1 class="text-3xl mb-2 font-semibold tracking-tight md:text-4xl" { "ribolita programs" }
-                            p class="mb-8 text-xs text-stone-500" { "sync node id: " code class="font-mono break-all" { (node_id) } }
+            body {
+                h1 { "ribolita server" }
+                p { "node id" br; (state.node.node_id) }
+                p { "ticket" br; (state.node.ticket()) }
+                p { "ledgers" }
+                ul {
+                    @for ledger in &ledgers {
+                        @let config = ledger.config();
+                        li {
+                            (ledger.name()) " · " (ledger.id) br;
+                            @if config.leader == *state.node.node_id.as_bytes() {
+                                "led by this server"
+                            } @else {
+                                "led by " (to_hex(&config.leader))
+                            }
+                            " · " (config.members.len()) " members · rule " code { (config.rule) }
                         }
                     }
-                    div class="grid gap-6 md:grid-cols-2" {
-                        section class="rounded-2xl border border-stone-200 bg-white/80 p-6 shadow-lg shadow-stone-300/40" {
-                            h2 class="text-base font-semibold text-stone-800" { "Programs" }
-                            ul class="mt-4 grid gap-3" {
-                                @for program in programs {
-                                    li class="flex items-center justify-between rounded-xl border border-stone-200 bg-white px-4 py-3 text-sm" {
-                                        button class="text-left text-stone-700 hover:text-stone-900" type="button" data-program={(format!(r#"{{\"id\":\"{}\"}}"#, program.id))} data-on-click="selectedProgram = JSON.parse($el.dataset.program)" { (program.id) }
-                                        code class="rounded-md bg-emerald-50 px-2 py-1 font-mono text-xs text-emerald-700" { (program.id) }
-                                    }
-                                }
-                                @if is_empty {
-                                    li class="rounded-xl border border-dashed border-stone-200 bg-white px-4 py-6 text-center text-sm text-stone-500" { "No programs found" }
-                                }
-                            }
-                            div class="mt-4 rounded-xl border border-dashed border-stone-300 bg-stone-50 px-4 py-4" {
-                                p class="text-xs font-semibold uppercase tracking-wide text-stone-500" { "Program state" }
-                                pre class="mt-2 text-xs text-stone-700 whitespace-pre-wrap" data-text="selectedProgram ? JSON.stringify(selectedProgram, null, 2) : 'Click a program to see its state.'" {}
-                            }
-                        }
-                        section class="rounded-2xl border border-stone-200 bg-white/80 p-6 shadow-lg shadow-stone-300/40" {
-                            h2 class="text-base font-semibold text-stone-800" { "Upload new program" }
-                            form class="mt-4 grid gap-4" method="post" action="/upload" enctype="multipart/form-data" data-star="submit" data-target="#upload-result" {
-                                label class="text-xs font-semibold uppercase tracking-wide text-stone-500" for="program_id" { "Program id" }
-                                input class="w-full rounded-xl border border-stone-200 bg-white px-3 py-2 text-sm" type="text" name="program_id" id="program_id" placeholder="e.g. telemetry" required="";
-                                label class="text-xs font-semibold uppercase tracking-wide text-stone-500" for="program" { "program.wasm file" }
-                                input class="w-full rounded-xl border border-stone-200 bg-white px-3 py-2 text-sm" type="file" name="program" id="program" accept=".wasm" required="";
-                                button class="rounded-xl bg-emerald-700 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-800" type="submit" { "Upload program" }
-                            }
-                            div class="mt-5" id="upload-result" {
-                                @if let Some(api_key) = api_key {
-                                    div class="grid gap-2 rounded-2xl border border-dashed border-emerald-600/40 bg-emerald-50 px-4 py-4 text-sm" {
-                                        p class="font-semibold text-emerald-800" { "API key for " (program_id.unwrap_or("(unknown)")) ":" }
-                                        code class="rounded-md bg-white px-2 py-1 font-mono text-xs text-emerald-800 truncate" { (api_key) }
-                                    }
-                                }
-                            }
-                        }
+                    @if ledgers.is_empty() {
+                        li { "none" }
                     }
+                }
+                p { "This server is a peer like the Ribolita apps: add it in the app by its ticket, and a ledger's leader makes it a member to have it sync the ledger." }
+                p { "HTTP API, with the header " code { "Authorization: Bearer <key in " (data_dir) "/api.key>" } ":" }
+                ul {
+                    li { code { "GET /api/node" } ": its id and ticket" }
+                    li { code { "GET /api/ledgers" } }
+                    li { code { "POST /api/ledgers?name=<name>" } ", with a program's WASM: founds a ledger this server leads" }
+                    li { code { "POST /api/peers" } ", with " code { "{\"peer\": <ticket or node id>}" } }
+                    li { code { "POST /api/<ledger>/join" } ", with " code { "{\"peer\": <node id of a member>}" } }
+                    li { code { "PUT /api/<ledger>/config" } ", with any of " code { "name" } ", " code { "rule" } ", " code { "members" } ", " code { "leader" } }
+                    li { code { "PUT /api/<ledger>/program" } ", with a program's WASM" }
+                    li { code { "GET /api/<ledger>/state" } }
+                    li { code { "GET /api/<ledger>/entries" } }
+                    li { code { "POST /api/<ledger>/entry" } }
                 }
             }
         }
-    }
+    };
+    Ok(Html(markup.into_string()))
 }

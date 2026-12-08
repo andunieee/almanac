@@ -1,6 +1,6 @@
-//! Who this device syncs with. Peers sync the programs both have (the same WASM), and can hand
-//! each other the programs only one has. They're added by ticket (typed, pasted or scanned) or
-//! picked from those found around, which advertise the programs they have.
+//! Who this device syncs with. Peers sync the ledgers both are members of, and offer the ones
+//! they share with this device that it doesn't have yet. They're added by ticket (typed, pasted
+//! or scanned) or picked from those found around, which advertise the ledgers they have.
 
 use app_core::{NearbyView, PeerView, PeersView};
 use freya::prelude::*;
@@ -127,21 +127,34 @@ impl Component for AddPeer {
         let model = use_model();
         let mut address = use_state(String::new);
         let mut name = use_state(String::new);
-        let mut token = use_state(String::new);
         let mut problem = use_state(|| None::<String>);
-        let add = move |()| {
-            let failed = model.add_peer(&address.peek(), &name.peek(), &token.peek());
-            if failed.is_none() {
-                address.set(String::new());
-                name.set(String::new());
-                token.set(String::new());
+        let add = {
+            let model = model.clone();
+            move |()| {
+                let failed = model.add_peer(&address.peek(), &name.peek());
+                if failed.is_none() {
+                    address.set(String::new());
+                    name.set(String::new());
+                }
+                problem.set(failed);
             }
-            problem.set(failed);
         };
+        // a scanned code is added right away
         let scan = move |()| {
+            let model = model.clone();
             spawn(async move {
-                if let Some(code) = platform::scan_code().await {
-                    address.set(code.trim().to_string());
+                match platform::scan_code().await {
+                    Ok(code) => {
+                        let failed = model.add_peer(code.trim(), &name.peek());
+                        if failed.is_some() {
+                            address.set(code.trim().to_string());
+                        } else {
+                            name.set(String::new());
+                        }
+                        problem.set(failed);
+                    }
+                    Err(err) if err == "cancelled" => {}
+                    Err(err) => problem.set(Some(format!("Couldn't scan: {err}"))),
                 }
             });
         };
@@ -150,7 +163,6 @@ impl Component for AddPeer {
             .child(heading("Add a peer"))
             .child(Field::new(address).label("Ticket or node id".to_string()))
             .child(Field::new(name).label("Name (optional)".to_string()))
-            .child(Field::new(token).label("API key (servers only, for this program)".to_string()))
             .maybe_child(failure(&p, problem.read().clone()))
             .child(
                 button_row()
@@ -182,9 +194,9 @@ impl Component for Nearby {
                 }
             )
         } else if nearby.others > 0 {
-            format!("Has {} programs this device doesn't", nearby.others)
+            format!("Has {} ledgers this device doesn't", nearby.others)
         } else {
-            "Has no programs".into()
+            "Has no ledgers".into()
         };
         let id = nearby.id.clone();
         card(&p)
@@ -199,7 +211,7 @@ impl Component for Nearby {
                 button_row().child(
                     Btn::new("Add")
                         .text()
-                        .on_press(move |()| problem.set(model.add_peer(&id, "", ""))),
+                        .on_press(move |()| problem.set(model.add_peer(&id, ""))),
                 ),
             )
     }
@@ -247,7 +259,7 @@ impl Component for Peer {
                 .child(rename)
                 .maybe(!peer.kept && !peer.blocked, |el| {
                     el.child(Btn::new("Keep connected").text().on_press(move |()| {
-                        problem.set(keep_model.add_peer(&keep_id, &keep_label, ""))
+                        problem.set(keep_model.add_peer(&keep_id, &keep_label))
                     }))
                 })
                 .child(
@@ -291,19 +303,14 @@ impl Component for Peer {
             })
             .children(peer.offers.iter().map(|offer| {
                 let (model, id, program) = (model.clone(), id.clone(), offer.id.clone());
-                let (what, get) = if offer.update {
-                    ("another build of it than this device", "Update to it")
-                } else {
-                    ("which this device doesn't", "Get it")
-                };
                 button_row()
                     .child(label().font_size(12.).color(p.text_muted).text(format!(
-                        "Has {} ({} KiB), {what}",
+                        "Shares {} ({} KiB) with this device",
                         offer.name,
                         offer.size / 1024
                     )))
                     .child(
-                        Btn::new(get)
+                        Btn::new("Get it")
                             .text()
                             .on_press(move |()| problem.set(model.fetch_program(&id, &program))),
                     )

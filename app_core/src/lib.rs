@@ -1,30 +1,32 @@
-//! Everything the Ribolita app does, behind the interface its UI calls. It holds any number of programs (one is built in, see `build.rs`; others are
-//! imported from files or downloaded from peers), runs the UI of the one selected, resolving
-//! the hypereffect elements it sends into widgets for the UI to draw, and keeps every program's
-//! log in sync with the peers that have the same program. The UI draws [`AppView`]s and the
-//! other views, and reports what the user does with [`RibolitaApp::input`] and the rest.
+//! Everything the Ribolita app does, behind the interface its UI calls. It holds any number of
+//! ledgers (programs' logs, which their members share): founded here, from the program built in
+//! (see `build.rs`) or one imported from a file, or joined from a member. It runs the UI of the
+//! one selected, resolving the hypereffect elements it sends into widgets for the UI to draw,
+//! keeps every ledger in sync with its other members, and changes the configs of those this
+//! device leads. The UI draws [`AppView`]s and the other views, and reports what the user does
+//! with [`RibolitaApp::input`] and the rest.
 
 mod engine;
-mod library;
 mod peers;
 pub mod view;
 
 pub use engine::Engine;
-pub use library::{Env, Library, Program};
 pub use view::{Input, UiView, Widget};
 
 use iroh::PublicKey;
-use library::lock;
 use peers::{PeerBook, SourceKind};
-use ribolita::{ModuleHash, ProgramId, Query, RedbStore, RunError, entry_values, now_secs};
+use ribolita::{LedgerId, Member, Query, RedbStore, Rule, RunError, entry_values, now_secs};
 use ribolita_common::entry::{EntryId, PeerPrefix, StoredEntry};
 use ribolita_common::{rmp_json, ui::EntryValues};
 use ribolita_node::{
-    SharedEnv,
-    net::{self, Host, ProgramInfo},
+    library::lock,
+    net::{self, Host},
 };
+
+pub type Library = ribolita_node::Library<RedbStore>;
+pub type Program = ribolita_node::Ledger<RedbStore>;
 use std::{
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{Arc, Mutex, mpsc},
     thread,
 };
@@ -47,7 +49,7 @@ impl From<anyhow::Error> for AppError {
 impl From<RunError> for AppError {
     fn from(err: RunError) -> Self {
         match err {
-            RunError::Rejected(reason) => AppError::Failed(format!("The program says: {reason}")),
+            RunError::Rejected(reason) => AppError::Failed(format!("Not allowed: {reason}")),
             err => AppError::Failed(err.to_string()),
         }
     }
@@ -96,6 +98,24 @@ pub struct ProgramView {
     pub has_ui: bool,
     /// live entries
     pub entries: u64,
+    /// the version of its config
+    pub version: u64,
+    /// this device leads it: it changes its config
+    pub leads: bool,
+    /// who does, as a member's name or a few characters of its id
+    pub leader: String,
+    /// the CEL expression that says who may write what
+    pub rule: String,
+    /// who syncs it, besides the leader
+    pub members: Vec<MemberView>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MemberView {
+    pub id: String,
+    pub short: String,
+    pub name: String,
+    pub is_me: bool,
 }
 
 /// An entry as the raw log shows it: its newest version.
@@ -180,7 +200,7 @@ pub struct PeerView {
     pub around: Vec<String>,
     /// the names of the programs it has too, which sync
     pub shared: Vec<String>,
-    /// the programs it has that this device doesn't, or runs another module of
+    /// the ledgers it shares with this device that this device doesn't have yet
     pub offers: Vec<OfferView>,
     /// kept connected (the user added it)
     pub kept: bool,
@@ -195,8 +215,6 @@ pub struct OfferView {
     pub id: String,
     pub name: String,
     pub size: u64,
-    /// this device has the program, with another module: getting it updates it
-    pub update: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -210,7 +228,7 @@ pub struct NearbyView {
     pub others: u32,
 }
 
-/// The programs and peers, as the node sees them.
+/// The ledgers and peers, as the node sees them.
 struct AppHost {
     library: Arc<Library>,
     book: Arc<Mutex<PeerBook>>,
@@ -219,42 +237,12 @@ struct AppHost {
 impl Host for AppHost {
     type Store = RedbStore;
 
-    fn catalog(&self, peer: &PublicKey) -> Vec<ProgramInfo> {
-        if lock(&self.book).is_blocked(peer) {
-            return Vec::new();
-        }
-        self.library.list().iter().map(|p| info(p)).collect()
-    }
-
-    fn advertised(&self) -> Vec<ProgramId> {
-        self.library.list().iter().map(|p| p.id).collect()
-    }
-
-    fn env(&self, program: &ProgramId) -> Result<SharedEnv<RedbStore>, String> {
-        self.library
-            .get(program)
-            .map(|p| p.env.clone())
-            .ok_or_else(|| format!("program {} isn't here", program.short()))
-    }
-
-    fn wasm(&self, program: &ProgramId) -> Result<Vec<u8>, String> {
-        self.library
-            .get(program)
-            .map(|p| p.wasm().to_vec())
-            .ok_or_else(|| format!("program {} isn't here", program.short()))
+    fn library(&self) -> &Library {
+        &self.library
     }
 
     fn accept(&self, peer: &PublicKey) -> bool {
         !lock(&self.book).is_blocked(peer)
-    }
-}
-
-fn info(program: &Program) -> ProgramInfo {
-    ProgramInfo {
-        id: program.id,
-        module: program.module(),
-        name: program.name(),
-        size: program.wasm().len() as u64,
     }
 }
 
@@ -309,7 +297,7 @@ impl Shared {
             let engine = Engine::start(
                 program.env.clone(),
                 move || {
-                    node.send(net::Cmd::Sync { program: Some(id) }).ok();
+                    node.send(net::Cmd::Sync { ledger: Some(id) }).ok();
                 },
                 move || listener.changed(),
             );
@@ -321,7 +309,7 @@ impl Shared {
     }
 
     /// The state of `program` changed besides through its UI: it redraws, and peers hear.
-    fn changed_entries(&self, program: &ProgramId, local: bool) {
+    fn changed_entries(&self, program: &LedgerId, local: bool) {
         if let Some((current, engine)) = self.current()
             && current.id == *program
         {
@@ -329,42 +317,44 @@ impl Shared {
         }
         if local {
             self.cmd(net::Cmd::Sync {
-                program: Some(*program),
+                ledger: Some(*program),
             })
             .ok();
         }
     }
 
-    /// Adds a program: a new one, or program `id` from a peer.
-    fn install(
-        self: &Arc<Self>,
-        id: Option<ProgramId>,
-        name: &str,
-        wasm: Vec<u8>,
-    ) -> Result<Arc<Program>, AppError> {
+    /// Founds a ledger running `wasm`, which this device leads.
+    fn found(self: &Arc<Self>, name: &str, wasm: Vec<u8>) -> Result<Arc<Program>, AppError> {
         let had_any = !self.library.list().is_empty();
-        let program = match id {
-            Some(id) => self.library.adopt(id, name, wasm)?,
-            None => self.library.install(name, wasm)?,
-        };
-        self.cmd(net::Cmd::ProgramsChanged).ok();
+        let program = self.library.found(name, wasm)?;
+        self.cmd(net::Cmd::LedgersChanged).ok();
         if !had_any {
             self.select(Some(program.clone()));
         }
         Ok(program)
     }
 
-    /// Runs a program's entries with another module. Returns how many of them it rejects.
-    fn update(self: &Arc<Self>, id: &ProgramId, wasm: Vec<u8>) -> Result<usize, AppError> {
-        let report = self.library.update(id, wasm)?;
-        self.cmd(net::Cmd::ProgramsChanged).ok();
-        // its UI runs the old module
+    /// Changes the config of a ledger this device leads (and its program, with `wasm`), and
+    /// tells the peers. Returns how many entries are rejected under it.
+    fn reconfigure(
+        self: &Arc<Self>,
+        id: &LedgerId,
+        change: impl FnOnce(&mut ribolita::Config),
+        wasm: Option<Vec<u8>>,
+    ) -> Result<usize, AppError> {
+        let report = self.library.reconfigure(id, change, wasm)?;
+        self.cmd(net::Cmd::LedgersChanged).ok();
+        self.reconfigured(id);
+        Ok(report.failed.len())
+    }
+
+    /// A ledger's config changed: its UI may run another module, or another rule.
+    fn reconfigured(self: &Arc<Self>, id: &LedgerId) {
         if let Some((current, _)) = self.current()
             && current.id == *id
         {
             self.select(Some(current));
         }
-        Ok(report.failed.len())
     }
 }
 
@@ -373,8 +363,9 @@ pub struct RibolitaApp {
 }
 
 impl RibolitaApp {
-    /// Opens the app's data (under `data_dir`, or the platform's place for it), with the
-    /// built-in program installed, and starts the selected program's UI and the sync node.
+    /// Opens the app's data (under `data_dir`, or the platform's place for it), and starts the
+    /// selected ledger's UI and the sync node. The first time, it founds a ledger running the
+    /// program built in.
     /// With `bluetooth`, peers nearby are reached over Bluetooth too, when the build has it
     /// (on Android, blew must have the JVM, with the permissions granted).
     pub fn open(
@@ -385,14 +376,17 @@ impl RibolitaApp {
         let data_dir = data_dir.map(PathBuf::from).unwrap_or_else(default_data_dir);
         let secret = net::load_or_create_secret(&data_dir)?;
         let me = net::prefix_of(&secret.public());
-        let (library, problems) =
-            Library::open(&data_dir.join("programs"), net::author_of(&secret))?;
+        let ledgers = data_dir.join("ledgers");
+        let first_time = !ledgers.exists();
+        let (library, problems) = Library::open(&ledgers, net::author_of(&secret))?;
         let library = Arc::new(library);
         let book = Arc::new(Mutex::new(PeerBook::open(data_dir.join("peers.json"))?));
         for problem in problems {
             lock(&book).note(problem);
         }
-        let builtin = install_builtin(&data_dir, &library)?;
+        if first_time {
+            library.found(PROGRAM_NAME, WASM.to_vec())?;
+        }
 
         let bluetooth = bluetooth && cfg!(feature = "ble");
         let options = net::Options {
@@ -418,18 +412,14 @@ impl RibolitaApp {
 
         let selected = std::fs::read_to_string(data_dir.join("selected"))
             .ok()
-            .and_then(|s| s.trim().parse::<ProgramId>().ok())
+            .and_then(|s| s.trim().parse::<LedgerId>().ok())
             .and_then(|id| library.get(&id))
-            .or_else(|| library.get(&builtin?))
             .or_else(|| library.list().into_iter().next());
         shared.select(selected);
 
         for peer in lock(&book).saved.iter().filter(|p| p.dial && !p.blocked) {
             let addr = peer.addr.clone().unwrap_or_else(|| peer.id.to_string());
-            shared.cmd(net::Cmd::Connect {
-                peer: addr,
-                tokens: Vec::new(),
-            })?;
+            shared.cmd(net::Cmd::Connect { peer: addr })?;
         }
         {
             let shared = shared.clone();
@@ -495,31 +485,108 @@ impl RibolitaApp {
         Ok(())
     }
 
-    /// Adds a new program from its WASM (e.g. a file the user picked). Returns its id.
+    /// Founds a ledger running a program from its WASM (e.g. a file the user picked), which
+    /// this device leads. Returns its id.
     pub fn import_program(&self, name: String, wasm: Vec<u8>) -> Result<String, AppError> {
         let program = self
             .shared
-            .install(None, &name, wasm)
+            .found(&name, wasm)
             .map_err(|e| failed(format!("That isn't a program that runs here: {e}")))?;
         Ok(program.id.to_hex())
     }
 
-    /// Runs a program's entries with another build of it (e.g. a file the user picked),
-    /// rebuilding its state. Returns how many of its entries the new one rejects.
+    /// Founds another ledger running the program built in, which this device leads. Returns
+    /// its id.
+    pub fn found_builtin(&self, name: String) -> Result<String, AppError> {
+        let name = if name.trim().is_empty() {
+            PROGRAM_NAME.to_string()
+        } else {
+            name
+        };
+        Ok(self.shared.found(&name, WASM.to_vec())?.id.to_hex())
+    }
+
+    /// Runs a ledger with another program (e.g. a file the user picked), as its leader: every
+    /// member runs it from then on. Returns how many of its entries the new one rejects.
     pub fn update_program(&self, id: String, wasm: Vec<u8>) -> Result<u32, AppError> {
         let rejected = self
             .shared
-            .update(&parse_program(&id)?, wasm)
-            .map_err(|e| failed(format!("That isn't a program that runs here: {e}")))?;
+            .reconfigure(&parse_program(&id)?, |_| {}, Some(wasm))
+            .map_err(|e| failed(format!("Couldn't run it: {e}")))?;
         Ok(rejected as u32)
     }
 
+    /// Renames a ledger, as its leader.
     pub fn rename_program(&self, id: String, name: String) -> Result<(), AppError> {
-        self.shared.library.rename(&parse_program(&id)?, &name)?;
-        self.shared.cmd(net::Cmd::ProgramsChanged)
+        if name.trim().is_empty() {
+            return Err(failed("The name can't be empty."));
+        }
+        self.shared
+            .reconfigure(&parse_program(&id)?, |c| c.name = name, None)?;
+        Ok(())
     }
 
-    /// Drops a program, with its entries and state: they stay on the peers that have them.
+    /// Changes the CEL expression that says who may write what in a ledger, as its leader.
+    /// Returns how many entries are rejected under it.
+    pub fn set_rule(&self, id: String, rule: String) -> Result<u32, AppError> {
+        Rule::check(&rule).map_err(|e| failed(format!("That rule doesn't compile: {e}")))?;
+        let rejected = self
+            .shared
+            .reconfigure(&parse_program(&id)?, |c| c.rule = rule, None)?;
+        Ok(rejected as u32)
+    }
+
+    /// Makes a peer a member of a ledger, as its leader: it syncs it from then on. `name` is
+    /// what rules know it by.
+    pub fn add_member(&self, id: String, peer: String, name: String) -> Result<(), AppError> {
+        let key = *parse_peer(&peer)?.as_bytes();
+        let ledger = parse_program(&id)?;
+        if self.program(&id)?.config().is_member(&key) {
+            return Err(failed("It's a member already."));
+        }
+        let name = name.trim().to_string();
+        self.shared
+            .reconfigure(&ledger, |c| c.members.push(Member { key, name }), None)?;
+        Ok(())
+    }
+
+    /// Takes a member out of a ledger, as its leader: it doesn't sync it anymore.
+    pub fn remove_member(&self, id: String, peer: String) -> Result<(), AppError> {
+        let key = *parse_peer(&peer)?.as_bytes();
+        self.shared.reconfigure(
+            &parse_program(&id)?,
+            |c| c.members.retain(|m| m.key != key),
+            None,
+        )?;
+        Ok(())
+    }
+
+    /// Hands a ledger to one of its members, who leads it from then on; this device becomes a
+    /// member.
+    pub fn hand_over(&self, id: String, peer: String) -> Result<(), AppError> {
+        let key = *parse_peer(&peer)?.as_bytes();
+        let program = self.program(&id)?;
+        let config = program.config();
+        if config.name_of(&key).is_none() {
+            return Err(failed("Only a member can lead it."));
+        }
+        let me = config.leader;
+        self.shared.reconfigure(
+            &program.id,
+            |c| {
+                c.members.retain(|m| m.key != key);
+                c.members.push(Member {
+                    key: me,
+                    name: String::new(),
+                });
+                c.leader = key;
+            },
+            None,
+        )?;
+        Ok(())
+    }
+
+    /// Drops a ledger, with its entries and state, here: they stay on the peers that have them.
     pub fn remove_program(&self, id: String) -> Result<(), AppError> {
         let id = parse_program(&id)?;
         let was_current = self.shared.current().is_some_and(|(p, _)| p.id == id);
@@ -531,15 +598,15 @@ impl RibolitaApp {
             self.shared
                 .select(self.shared.library.list().into_iter().next());
         }
-        self.shared.cmd(net::Cmd::ProgramsChanged)
+        self.shared.cmd(net::Cmd::LedgersChanged)
     }
 
-    /// Downloads a program a peer offers. It shows up in [`Self::programs`] once it's here;
-    /// if it's here already, it runs the peer's module from then on.
+    /// Joins a ledger a peer shares with this device. It shows up in [`Self::programs`] once
+    /// it's here.
     pub fn fetch_program(&self, peer: String, id: String) -> Result<(), AppError> {
-        self.shared.cmd(net::Cmd::FetchWasm {
+        self.shared.cmd(net::Cmd::Fetch {
             peer: parse_peer(&peer)?,
-            program: parse_program(&id)?,
+            ledger: parse_program(&id)?,
         })
     }
 
@@ -688,16 +755,10 @@ impl RibolitaApp {
                     around: around(&peer.id),
                     shared: shared_programs,
                     offers: book
-                        .offers(&peer.id, |offer| {
-                            shared
-                                .library
-                                .get(&offer.id)
-                                .is_some_and(|p| p.module() == offer.module)
-                        })
+                        .offers(&peer.id, |offer| shared.library.contains(&offer.id))
                         .into_iter()
                         .map(|p| OfferView {
                             id: p.id.to_hex(),
-                            update: shared.library.contains(&p.id),
                             name: p.name,
                             size: p.size,
                         })
@@ -744,13 +805,8 @@ impl RibolitaApp {
     }
 
     /// Adds a peer by its ticket or node id (or one found around), and keeps it connected,
-    /// syncing the programs both have. Servers want a program's API key as `token`.
-    pub fn add_peer(
-        &self,
-        address: String,
-        label: String,
-        token: Option<String>,
-    ) -> Result<(), AppError> {
+    /// syncing the ledgers both are members of.
+    pub fn add_peer(&self, address: String, label: String) -> Result<(), AppError> {
         let address = address.trim().to_string();
         if address.is_empty() {
             return Err(failed("Which peer? Enter its ticket or node id."));
@@ -761,20 +817,7 @@ impl RibolitaApp {
         }
         let ticket = (address != addr.id.to_string()).then_some(address.clone());
         lock(&self.shared.book).add(addr.id, ticket, &label)?;
-        let tokens = match token
-            .map(|t| t.trim().to_string())
-            .filter(|t| !t.is_empty())
-        {
-            Some(token) => {
-                let program = self.shared.current_program()?;
-                vec![(program.id, token)]
-            }
-            None => Vec::new(),
-        };
-        self.shared.cmd(net::Cmd::Connect {
-            peer: address,
-            tokens,
-        })
+        self.shared.cmd(net::Cmd::Connect { peer: address })
     }
 
     pub fn rename_peer(&self, id: String, label: String) -> Result<(), AppError> {
@@ -802,7 +845,7 @@ impl RibolitaApp {
 
     /// Syncs every program with every peer now, redialing those that are gone.
     pub fn sync_now(&self) -> Result<(), AppError> {
-        self.shared.cmd(net::Cmd::Sync { program: None })
+        self.shared.cmd(net::Cmd::Sync { ledger: None })
     }
 }
 
@@ -822,15 +865,37 @@ impl RibolitaApp {
                 env.entries(Query::ALL).map_or(0, |e| e.len() as u64),
             )
         };
+        let config = program.config();
+        let me = self.shared.node.node_id;
+        let leader = PublicKey::from_bytes(&config.leader)
+            .map(|k| k.fmt_short().to_string())
+            .unwrap_or_default();
         ProgramView {
             id: program.id.to_hex(),
             short: program.id.short(),
-            module: program.module().short(),
+            module: config.program.short(),
             name: program.name(),
             size: program.wasm().len() as u64,
             selected,
             has_ui,
             entries,
+            version: config.version,
+            leads: config.leader == *me.as_bytes(),
+            leader,
+            rule: config.rule.clone(),
+            members: config
+                .members
+                .iter()
+                .filter_map(|m| {
+                    let key = PublicKey::from_bytes(&m.key).ok()?;
+                    Some(MemberView {
+                        id: key.to_string(),
+                        short: key.fmt_short().to_string(),
+                        name: m.name.clone(),
+                        is_me: key == me,
+                    })
+                })
+                .collect(),
         }
     }
 
@@ -858,44 +923,6 @@ impl RibolitaApp {
     }
 }
 
-/// Installs the built-in program the first time the app runs, and updates it when a build has
-/// another module of it, unless it was removed: that sticks. Returns its id, which comes from
-/// its name, so that every device with the app syncs it.
-fn install_builtin(data_dir: &Path, library: &Library) -> anyhow::Result<Option<ProgramId>> {
-    let module = ModuleHash::of(WASM);
-    let marker = data_dir.join("builtin");
-    // its id and the module last built in; builds from before programs had ids listed the
-    // modules they built in, which the programs they installed were known by
-    let installed = std::fs::read_to_string(&marker).unwrap_or_default();
-    let last = installed
-        .lines()
-        .filter_map(|line| {
-            let mut parts = line.split_whitespace();
-            let id: ProgramId = parts.next()?.parse().ok()?;
-            let built_in = match parts.next() {
-                Some(module) => module.parse().ok()?,
-                None => ModuleHash(id.0),
-            };
-            Some((id, built_in))
-        })
-        .last();
-    let id = match last {
-        Some((id, _)) if !library.contains(&id) => return Ok(None),
-        Some((id, built_in)) if built_in == module => return Ok(Some(id)),
-        Some((id, _)) => {
-            library.update(&id, WASM.to_vec())?;
-            id
-        }
-        None => {
-            let id = ProgramId::derive(PROGRAM_NAME);
-            library.adopt(id, PROGRAM_NAME, WASM.to_vec())?;
-            id
-        }
-    };
-    std::fs::write(&marker, format!("{id} {module}\n"))?;
-    Ok(Some(id))
-}
-
 /// Keeps the peer book, redraws when entries arrive, and installs downloaded programs.
 fn handle_node_events(events: mpsc::Receiver<net::Event>, shared: &Arc<Shared>) {
     let book = || lock(&shared.book);
@@ -903,7 +930,7 @@ fn handle_node_events(events: mpsc::Receiver<net::Event>, shared: &Arc<Shared>) 
         match event {
             net::Event::Synced {
                 peer,
-                program,
+                ledger: program,
                 received,
                 sent,
                 report,
@@ -941,13 +968,13 @@ fn handle_node_events(events: mpsc::Receiver<net::Event>, shared: &Arc<Shared>) 
             net::Event::Unreachable { peer, error } => {
                 book().problems.insert(peer, error);
             }
-            net::Event::Catalog { peer, programs } => {
-                book().catalogs.insert(peer, programs);
+            net::Event::Catalog { peer, ledgers } => {
+                book().catalogs.insert(peer, ledgers);
             }
             net::Event::Discovered {
                 peer,
                 source,
-                programs,
+                ledgers: programs,
             } => {
                 let mut book = book();
                 let found = book.nearby.entry(peer).or_default();
@@ -965,29 +992,40 @@ fn handle_node_events(events: mpsc::Receiver<net::Event>, shared: &Arc<Shared>) 
                     }
                 }
             }
-            net::Event::Wasm {
+            net::Event::Followed {
                 peer,
-                program,
+                ledger,
+                report,
+            } => {
+                let name = name_of(shared, &ledger);
+                book().note(format!(
+                    "{name} has a new config from its leader, via {}{}",
+                    peer.fmt_short(),
+                    match report.failed.len() {
+                        0 => String::new(),
+                        n => format!(": {n} entries aren't in effect under it"),
+                    }
+                ));
+                shared.reconfigured(&ledger);
+            }
+            net::Event::Fetched {
+                peer,
+                ledger,
                 result,
             } => {
                 let name = book()
                     .catalogs
                     .get(&peer)
-                    .and_then(|c| c.iter().find(|p| p.id == program))
-                    .map(|p| p.name.clone())
-                    .unwrap_or_else(|| program.short());
-                let had_it = shared.library.contains(&program);
-                let outcome = result.map_err(|e| e.to_string()).and_then(|wasm| {
-                    if had_it {
-                        shared.update(&program, wasm).map(|_| ())
-                    } else {
-                        shared.install(Some(program), &name, wasm).map(|_| ())
+                    .and_then(|c| c.iter().find(|l| l.id == ledger))
+                    .map(|l| l.name.clone())
+                    .unwrap_or_else(|| ledger.short());
+                match result {
+                    Ok(()) => {
+                        if shared.current().is_none() {
+                            shared.select(shared.library.get(&ledger));
+                        }
+                        shared.set_status(format!("Got {name}."));
                     }
-                    .map_err(|e| e.to_string())
-                });
-                match outcome {
-                    Ok(()) if had_it => shared.set_status(format!("Updated {name}.")),
-                    Ok(()) => shared.set_status(format!("Got {name}.")),
                     Err(err) => shared.set_status(format!("Couldn't get {name}: {err}")),
                 }
             }
@@ -997,7 +1035,7 @@ fn handle_node_events(events: mpsc::Receiver<net::Event>, shared: &Arc<Shared>) 
     }
 }
 
-fn name_of(shared: &Shared, program: &ProgramId) -> String {
+fn name_of(shared: &Shared, program: &LedgerId) -> String {
     shared
         .library
         .get(program)
@@ -1005,7 +1043,7 @@ fn name_of(shared: &Shared, program: &ProgramId) -> String {
         .unwrap_or_else(|| program.short())
 }
 
-fn parse_program(id: &str) -> Result<ProgramId, AppError> {
+fn parse_program(id: &str) -> Result<LedgerId, AppError> {
     id.parse().map_err(|_| failed("That's not a program."))
 }
 

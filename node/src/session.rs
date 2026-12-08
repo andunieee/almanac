@@ -135,10 +135,13 @@ mod tests {
     }
 
     fn env(peer: u8) -> SharedEnv<MemStore> {
-        let mut env = RunEnvironment::new(
+        // all in the same ledger, which peer 1 leads
+        let ledger = ribolita::testing::ledger(&author(1), COUNTER_WAT.as_bytes());
+        let mut env = RunEnvironment::join(
             std::path::Path::new(""),
             COUNTER_WAT.as_bytes(),
             author(peer),
+            ledger,
         )
         .unwrap();
         env.snapshot_interval = 50;

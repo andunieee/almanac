@@ -1,11 +1,12 @@
 use anyhow::anyhow;
 use clap::{Parser, Subcommand};
 use mimalloc::MiMalloc;
-use ribolita::{ApplyReport, MdbxStore, ProgramId, Query, RunEnvironment};
+use ribolita::{ApplyReport, LedgerId, MdbxStore, Member, ModuleHash, Query, Rule};
 use ribolita_common::{
     entry::{EntryId, from_hex, to_hex, values_to_json},
     rmp_json,
 };
+use ribolita_node::{Library, net};
 use std::io::Write;
 
 mod editable_entry;
@@ -22,12 +23,19 @@ struct Cli {
     #[command(subcommand)]
     command: Commands,
 
+    /// where this peer keeps its key and its ledgers
     #[arg(long, default_value = "./data")]
     dir: std::path::PathBuf,
 
-    /// the program (.wasm); when it's another one than last time, the state is rebuilt with it
+    /// the ledger to act on; there's no need to say when there's only one
     #[arg(long)]
-    filename: String,
+    ledger: Option<LedgerId>,
+
+    /// a program (.wasm): founds a ledger running it if there's none yet, and if the ledger
+    /// runs another one and this peer leads it, it runs this one from then on (the state is
+    /// rebuilt with it)
+    #[arg(long)]
+    filename: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -82,31 +90,161 @@ enum Commands {
     Ui,
     /// rebuild the state from scratch by running every entry through the program again
     Replay,
-    /// print the id of the program, which peers sync it by, or make the entries another
-    /// program's (e.g. a device's) to sync with peers that have that one
-    Id { set: Option<ProgramId> },
-    /// sync the entries with a peer (another device, or a server) that has the same program
-    /// (see `id`), over iroh, once
+    /// print the ledger's id, which its members sync it by, and this peer's
+    Id,
+    /// print the ledger's config: its leader, members, rule and program
+    Config,
+    /// as the ledger's leader: change the CEL expression that says who may write what
+    Rule { rule: String },
+    /// as the ledger's leader: make a peer (by its node id) a member, which syncs it
+    Member {
+        key: String,
+        #[arg(default_value = "")]
+        name: String,
+    },
+    /// sync the ledger with a peer (another device, or a server) that's a member of it, over
+    /// iroh, once
     Sync {
         /// the peer's iroh node id, or a ticket
         #[arg(long)]
         peer: String,
-        /// for servers: the program's api key
+        /// give up after this many seconds
+        #[arg(long, default_value_t = 60)]
+        timeout: u64,
+    },
+    /// join a ledger a peer shares with this one (`--ledger`, or the first it shares), and sync
+    /// it, once
+    Join {
+        /// the peer's iroh node id, or a ticket
         #[arg(long)]
-        token: Option<String>,
+        peer: String,
         /// give up after this many seconds
         #[arg(long, default_value_t = 60)]
         timeout: u64,
     },
 }
 
-type Env = RunEnvironment<MdbxStore>;
+type Lib = Library<MdbxStore>;
 
-fn load_env(cli: &Cli) -> anyhow::Result<(Env, Vec<u8>)> {
-    let wasm = std::fs::read(&cli.filename)?;
-    let secret = ribolita_node::net::load_or_create_secret(&cli.dir)?;
-    let author = ribolita_node::net::author_of(&secret);
-    Ok((RunEnvironment::new(&cli.dir, &wasm, author)?, wasm))
+/// Opens the library, founding a ledger with `--filename` if there's none yet, and runs the
+/// program given on the ledger asked for, if this peer leads it.
+fn load(cli: &Cli) -> anyhow::Result<(std::sync::Arc<Lib>, iroh::SecretKey)> {
+    let secret = net::load_or_create_secret(&cli.dir)?;
+    let (library, problems) = Library::open(&cli.dir.join("ledgers"), net::author_of(&secret))?;
+    for problem in problems {
+        writeln!(std::io::stderr(), "{problem}")?;
+    }
+    let wasm = cli.filename.as_ref().map(std::fs::read).transpose()?;
+    if let Some(wasm) = &wasm
+        && library.list().is_empty()
+        && !matches!(cli.command, Commands::Join { .. })
+    {
+        let ledger = library.found("", wasm.clone())?;
+        writeln!(std::io::stderr(), "founded ledger {}", ledger.id)?;
+    } else if let Some(wasm) = wasm
+        && let Ok(ledger) = pick(cli, &library)
+        && ledger.env().module_hash() != ModuleHash::of(&wasm)
+    {
+        anyhow::ensure!(
+            ledger.env().leads(),
+            "the ledger runs another program, which only its leader changes"
+        );
+        print_report(&library.reconfigure(&ledger.id, |_| {}, Some(wasm))?)?;
+    }
+    Ok((std::sync::Arc::new(library), secret))
+}
+
+/// The ledger asked for, or the only one.
+fn pick(
+    cli: &Cli,
+    library: &Lib,
+) -> anyhow::Result<std::sync::Arc<ribolita_node::Ledger<MdbxStore>>> {
+    match cli.ledger {
+        Some(id) => library
+            .get(&id)
+            .ok_or_else(|| anyhow!("there's no ledger {id} here")),
+        None => match library.list().as_slice() {
+            [only] => Ok(only.clone()),
+            [] => Err(anyhow!(
+                "there's no ledger here: give a program with --filename"
+            )),
+            _ => Err(anyhow!(
+                "there are several ledgers here: pick one with --ledger"
+            )),
+        },
+    }
+}
+
+/// Runs a node until `ledger` (or the first one the peer shares) synced with the peer it's told
+/// to connect to, joining it if it isn't here, or `timeout` seconds passed.
+fn sync_once(
+    library: std::sync::Arc<Lib>,
+    secret: iroh::SecretKey,
+    first: net::Cmd,
+    mut ledger: Option<LedgerId>,
+    timeout: u64,
+) -> anyhow::Result<()> {
+    let options = net::Options {
+        mdns: false,
+        ble: false,
+    };
+    let (node, events) = net::spawn(library.clone(), secret, options);
+    // the version of the ledger's config the peer has, which this one follows first
+    let mut theirs = 0;
+    let ours = |id: &LedgerId| library.get(id).map_or(0, |l| l.config().version);
+    node.cmd_tx
+        .send(first)
+        .map_err(|_| anyhow!("sync node stopped"))?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout);
+    loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        match events.recv_timeout(left) {
+            Ok(net::Event::Synced {
+                ledger: synced,
+                received,
+                sent,
+                report,
+                ..
+            }) if ledger == Some(synced) && ours(&synced) >= theirs => {
+                writeln!(
+                    std::io::stderr(),
+                    "synced {}: {received} in, {sent} out",
+                    synced.short()
+                )?;
+                return print_report(&report);
+            }
+            Ok(net::Event::Catalog { ledgers, peer }) => {
+                let shared = match ledger {
+                    Some(id) => ledgers.iter().find(|l| l.id == id),
+                    None => ledgers.first(),
+                };
+                let Some(shared) = shared else {
+                    return Err(anyhow!("{peer} doesn't share that ledger with this peer"));
+                };
+                writeln!(
+                    std::io::stderr(),
+                    "{peer} shares {} ({})",
+                    shared.name,
+                    shared.id
+                )?;
+                ledger = Some(shared.id);
+                theirs = shared.version;
+                let ledger = shared.id;
+                node.cmd_tx.send(net::Cmd::Fetch { peer, ledger }).ok();
+            }
+            Ok(net::Event::Fetched {
+                result: Err(err), ..
+            }) => {
+                if !err.contains("here already") {
+                    return Err(anyhow!(err));
+                }
+            }
+            Ok(net::Event::Unreachable { error, .. }) => return Err(anyhow!(error)),
+            Ok(net::Event::Error(err)) => writeln!(std::io::stderr(), "{err}")?,
+            Ok(_) => {}
+            Err(_) => return Err(anyhow!("timed out")),
+        }
+    }
 }
 
 fn print_report(report: &ApplyReport) -> anyhow::Result<()> {
@@ -130,7 +268,54 @@ fn parse_key_val(s: &str) -> Result<(String, rmpv::Value), anyhow::Error> {
 
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
-    let (mut env, wasm) = load_env(&cli)?;
+    let (library, secret) = load(&cli)?;
+    match &cli.command {
+        Commands::Join { peer, timeout } => {
+            let peer = peer.clone();
+            return sync_once(
+                library,
+                secret,
+                net::Cmd::Connect { peer },
+                cli.ledger,
+                *timeout,
+            );
+        }
+        Commands::Sync { peer, timeout } => {
+            let ledger = pick(&cli, &library)?.id;
+            let peer = peer.clone();
+            return sync_once(
+                library,
+                secret,
+                net::Cmd::Connect { peer },
+                Some(ledger),
+                *timeout,
+            );
+        }
+        _ => {}
+    }
+    if let Commands::Id = cli.command {
+        writeln!(std::io::stdout(), "peer {}", secret.public())?;
+        if let Ok(ledger) = pick(&cli, &library) {
+            writeln!(std::io::stdout(), "ledger {}", ledger.id)?;
+        }
+        return Ok(());
+    }
+    let ledger = pick(&cli, &library)?;
+    match cli.command {
+        Commands::Rule { rule } => {
+            Rule::check(&rule).map_err(|e| anyhow!("the rule doesn't compile: {e}"))?;
+            print_report(&library.reconfigure(&ledger.id, |c| c.rule = rule, None)?)?;
+            return Ok(());
+        }
+        Commands::Member { key, name } => {
+            let key: iroh::PublicKey = key.parse()?;
+            let key = *key.as_bytes();
+            library.reconfigure(&ledger.id, |c| c.members.push(Member { key, name }), None)?;
+            return Ok(());
+        }
+        _ => {}
+    }
+    let mut env = ledger.env();
 
     match cli.command {
         Commands::Entry { when, kind, data } => {
@@ -142,65 +327,11 @@ fn main() -> anyhow::Result<()> {
         }
         Commands::CatchUp => print_report(&env.catch_up()?)?,
         Commands::Ui => ui::run(&mut env)?,
-        Commands::Sync {
-            peer,
-            token,
-            timeout,
-        } => {
-            use ribolita_node::net;
-            let secret = net::load_or_create_secret(&cli.dir)?;
-            let program = env.program_id();
-            let info = net::ProgramInfo {
-                id: program,
-                module: env.module_hash(),
-                name: cli.filename.clone(),
-                size: wasm.len() as u64,
-            };
-            let host = net::SingleProgram {
-                info,
-                wasm: std::sync::Arc::new(wasm),
-                env: std::sync::Arc::new(std::sync::Mutex::new(env)),
-            };
-            let (node, events) = net::spawn(host, secret, net::Options::default());
-            let tokens: Vec<(ProgramId, String)> =
-                token.map(|t| (program, t)).into_iter().collect();
-            node.cmd_tx
-                .send(net::Cmd::Connect {
-                    peer,
-                    tokens: tokens.clone(),
-                })
-                .map_err(|_| anyhow!("sync node stopped"))?;
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout);
-            loop {
-                let left = deadline.saturating_duration_since(std::time::Instant::now());
-                match events.recv_timeout(left) {
-                    Ok(net::Event::Synced {
-                        program: synced,
-                        received,
-                        sent,
-                        report,
-                        ..
-                    }) if synced == program => {
-                        writeln!(std::io::stderr(), "synced: {received} in, {sent} out")?;
-                        print_report(&report)?;
-                        break;
-                    }
-                    Ok(net::Event::Catalog { programs, .. })
-                        if tokens.is_empty() && !programs.iter().any(|p| p.id == program) =>
-                    {
-                        return Err(anyhow!(
-                            "the peer doesn't have this program ({})",
-                            program.short()
-                        ));
-                    }
-                    Ok(net::Event::Unreachable { error, .. }) => return Err(anyhow!(error)),
-                    Ok(net::Event::Error(err)) => return Err(anyhow!(err)),
-                    Ok(_) => {}
-                    Err(_) => return Err(anyhow!("timed out")),
-                }
-            }
-            return Ok(());
-        }
+        Commands::Id
+        | Commands::Sync { .. }
+        | Commands::Join { .. }
+        | Commands::Rule { .. }
+        | Commands::Member { .. } => unreachable!(),
         Commands::History { id } => {
             let versions: Vec<serde_json::Value> = env
                 .history(id)?
@@ -224,7 +355,7 @@ fn main() -> anyhow::Result<()> {
                 return Err(anyhow!("entry {id} not found"));
             }
             if let Some(failure) = env.failure(id)? {
-                writeln!(std::io::stderr(), "the program rejects it: {failure}")?;
+                writeln!(std::io::stderr(), "it isn't in effect: {failure}")?;
             }
             writeln!(std::io::stdout(), "{}", serde_yaml::to_string(&versions)?)?;
         }
@@ -239,8 +370,23 @@ fn main() -> anyhow::Result<()> {
             )?;
         }
         Commands::Replay => print_report(&env.replay()?)?,
-        Commands::Id { set: Some(id) } => env.set_program_id(id)?,
-        Commands::Id { set: None } => writeln!(std::io::stdout(), "{}", env.program_id())?,
+        Commands::Config => {
+            let config = env.config();
+            let key = |k: &[u8; 32]| to_hex(k);
+            let config = serde_json::json!({
+                "ledger": config.ledger.to_hex(),
+                "version": config.version,
+                "name": config.name,
+                "leader": key(&config.leader),
+                "program": config.program.to_hex(),
+                "members": config.members.iter().map(|m| serde_json::json!({
+                    "key": key(&m.key),
+                    "name": m.name,
+                })).collect::<Vec<_>>(),
+                "rule": config.rule,
+            });
+            writeln!(std::io::stdout(), "{}", serde_yaml::to_string(&config)?)?;
+        }
         Commands::State { path } => {
             let json_value = env.state_json(path.as_deref().unwrap_or(""))?;
             writeln!(

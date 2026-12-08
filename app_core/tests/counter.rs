@@ -3,8 +3,7 @@
 //! they changed.
 
 use app_core::{Engine, Input, PROGRAM_NAME, WASM, Widget};
-use ribolita::{MemStore, RunEnvironment};
-use ribolita_common::entry::PeerPrefix;
+use ribolita::{Author, MemStore, RunEnvironment};
 use std::{
     sync::{
         Arc, Mutex,
@@ -65,8 +64,12 @@ fn counter_round_trip() {
         eprintln!("skipped: this build has {PROGRAM_NAME} in it, not the counter");
         return;
     }
-    let env = RunEnvironment::<MemStore>::new(std::path::Path::new(""), WASM, PeerPrefix([1; 8]))
-        .unwrap();
+    let env = RunEnvironment::<MemStore>::new(
+        std::path::Path::new(""),
+        WASM,
+        Author::from_secret([1; 32]),
+    )
+    .unwrap();
     let env = Arc::new(Mutex::new(env));
     let local_changes = Arc::new(AtomicUsize::new(0));
     let redraws = Arc::new(AtomicUsize::new(0));

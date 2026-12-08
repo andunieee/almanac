@@ -1,6 +1,9 @@
-//! Hosts programs' logs and states on a device and keeps them in sync with other devices.
+//! Holds ledgers on a peer (an app or a server, the same way) and keeps them in sync with the
+//! other members of each, following its leader's config.
 
+pub mod library;
 pub mod net;
 pub mod session;
 
+pub use library::{Ledger, Library};
 pub use session::{SharedEnv, SyncStats, sync_session};

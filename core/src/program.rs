@@ -1,24 +1,18 @@
 use ribolita_common::entry::{from_hex, to_hex};
 use serde::{Deserialize, Serialize};
 
-/// Identifies a program: its log of entries, which peers sync by it. It's made up at random
-/// along with the program's store (see [`crate::RunEnvironment::program_id`]) and stays the same
-/// as its module is updated, so different builds of a program share entries. Programs are
-/// independent of each other, and peers only sync entries of the same program.
+/// Identifies a ledger: a program's log, which its members share, and the config its leader
+/// sets (see [`crate::Config`]). It's made from its founder's key and a random seed, so only the
+/// founder can have signed its first config.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct ProgramId(pub [u8; 32]);
+pub struct LedgerId(pub [u8; 32]);
 
-impl ProgramId {
-    pub fn random() -> ProgramId {
-        let mut id = [0; 32];
-        getrandom::fill(&mut id).expect("no randomness available");
-        ProgramId(id)
-    }
-
-    /// An id made from `seed`, the same everywhere: for programs known by name, like the one an
-    /// app has built in.
-    pub fn derive(seed: &str) -> ProgramId {
-        ProgramId(blake3::derive_key("ribolita program id", seed.as_bytes()))
+impl LedgerId {
+    pub fn founded(founder: &[u8; 32], seed: &[u8; 16]) -> LedgerId {
+        LedgerId(blake3::derive_key(
+            "ribolita ledger id",
+            &[&founder[..], &seed[..]].concat(),
+        ))
     }
 }
 
@@ -71,7 +65,7 @@ macro_rules! hex_bytes {
     };
 }
 
-hex_bytes!(ProgramId);
+hex_bytes!(LedgerId);
 hex_bytes!(ModuleHash);
 
 #[derive(thiserror::Error, Debug)]

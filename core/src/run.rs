@@ -1,5 +1,6 @@
 use crate::author::{self, Author};
-use crate::program::{ModuleHash, ProgramId};
+use crate::ledger::{self, Config, InvalidConfig, Rule, SignedConfig};
+use crate::program::{LedgerId, ModuleHash};
 use crate::store::{ReadTxn, Row, Store, Table, WriteTxn};
 use crate::sync::{Key, KeySource};
 use log::{trace, warn};
@@ -11,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::io::Cursor;
 use std::ops::ControlFlow;
 use std::sync::Arc;
-use wasmtime::{Caller, Config, Engine, Linker, Module, StoreLimits, StoreLimitsBuilder};
+use wasmtime::{Caller, Engine, Linker, Module, StoreLimits, StoreLimitsBuilder};
 
 /// Instructions (roughly) a single entry may execute before it's aborted.
 pub const DEFAULT_FUEL_PER_ENTRY: u64 = 1_000_000_000;
@@ -40,15 +41,10 @@ const META_SNAPSHOT: &[u8] = b"snapshot:";
 const META_FAILED: &[u8] = b"failed:";
 /// the newest id made or seen here, which the clock that makes ids starts from
 const META_CLOCK: &[u8] = b"clock";
-/// how the store is laid out: [`FORMAT`] (missing before versions were clock readings; 1
-/// while the log was in the `entries` table and its index in the `ids` one, and versions
-/// weren't signed)
-const META_FORMAT: &[u8] = b"format";
-const FORMAT: u8 = 2;
-/// the [`ProgramId`] of the program whose log this is
-const META_PROGRAM: &[u8] = b"program";
-/// the [`ModuleHash`] of the module that built the state, which is rebuilt when it's another
-const META_MODULE: &[u8] = b"module";
+/// the ledger's configs: big-endian version => messagepack [`SignedConfig`]
+const META_CONFIG: &[u8] = b"config:";
+/// the version of the config the state was built under, which is rebuilt under another
+const META_BUILT: &[u8] = b"built";
 
 /// Where an entry goes in the order entries are applied in: its id, big-endian.
 fn order_key(id: EntryId) -> Vec<u8> {
@@ -62,8 +58,10 @@ fn order_key(id: EntryId) -> Vec<u8> {
 pub struct RunEnvironment<S: Store + 'static> {
     pub(crate) engine: Engine,
     pub(crate) module: Module,
-    module_hash: ModuleHash,
-    program: ProgramId,
+    /// the ledger's configs, oldest first: the last one is in effect
+    chain: Vec<SignedConfig>,
+    /// its rule
+    rule: Rule,
     linker: Linker<WasmData<S>>,
     pub(crate) db: Arc<S>,
     /// writes of entries already applied in this batch, not yet committed
@@ -487,14 +485,13 @@ fn lower_dirty(dirty: &mut Option<Vec<u8>>, key: Vec<u8>) {
     }
 }
 
-/// Whether `table` has any row.
-fn has_rows(txn: &impl ReadTxn, table: Table) -> anyhow::Result<bool> {
-    let mut any = false;
-    txn.visit(table, &[], &mut |_, _| {
-        any = true;
-        ControlFlow::Break(())
-    })?;
-    Ok(any)
+/// The configs stored, oldest first.
+fn stored_chain(db: &impl Store) -> Result<Vec<SignedConfig>, RunError> {
+    db.read()?
+        .scan(Table::Meta, META_CONFIG)?
+        .into_iter()
+        .map(|(_, bytes)| Ok(rmp_serde::from_slice(&bytes)?))
+        .collect()
 }
 
 /// A version key with its version and id swapped: its key in `Entries` from its key in `Log`,
@@ -511,16 +508,15 @@ fn stored_at_id_key(txn: &impl ReadTxn, id_key: &[u8]) -> Result<StoredEntry, Ru
     decode_stored(&bytes)
 }
 
-/// The entries with ids in `lower..upper` (as bytes), at most `limit` of them, each with its
-/// newest version and its number of versions.
-fn slots(
+/// The entries with ids in `lower..upper` (as bytes), at most `limit` of them, each with every
+/// version of it, oldest first.
+fn groups(
     txn: &impl ReadTxn,
     lower: &[u8],
     upper: &[u8],
     limit: usize,
-) -> Result<Vec<(StoredEntry, usize)>, RunError> {
-    // each entry's newest key, and its number of versions
-    let mut rows: Vec<(Vec<u8>, usize)> = Vec::new();
+) -> Result<Vec<Vec<StoredEntry>>, RunError> {
+    let mut groups: Vec<Vec<Vec<u8>>> = Vec::new();
     let mut bad_key = false;
     txn.visit(Table::Entries, lower, &mut |key, _| {
         if key >= upper {
@@ -531,25 +527,35 @@ fn slots(
             return ControlFlow::Break(());
         }
         // an entry's versions follow each other, the newest last
-        if let Some((last, versions)) = rows.last_mut()
-            && last[..EntryId::LEN] == key[..EntryId::LEN]
+        if let Some(group) = groups.last_mut()
+            && group[0][..EntryId::LEN] == key[..EntryId::LEN]
         {
-            *last = key.to_vec();
-            *versions += 1;
+            group.push(key.to_vec());
             return ControlFlow::Continue(());
         }
-        if rows.len() >= limit {
+        if groups.len() >= limit {
             return ControlFlow::Break(());
         }
-        rows.push((key.to_vec(), 1));
+        groups.push(vec![key.to_vec()]);
         ControlFlow::Continue(())
     })?;
     if bad_key {
         return Err(anyhow::anyhow!("invalid key in the entries table").into());
     }
-    rows.into_iter()
-        .map(|(key, versions)| Ok((stored_at_id_key(txn, &key)?, versions)))
+    groups
+        .into_iter()
+        .map(|keys| keys.iter().map(|key| stored_at_id_key(txn, key)).collect())
         .collect()
+}
+
+/// Which version of an entry is in effect.
+#[derive(Default)]
+struct InEffect {
+    entry: Option<Entry>,
+    /// the key of whoever made the first version in effect
+    creator: Option<[u8; 32]>,
+    /// why the newest version isn't in effect, if it isn't
+    denied: Option<String>,
 }
 
 /// Every version of an entry, oldest first.
@@ -591,21 +597,66 @@ struct Progress {
 }
 
 impl<S: Store + 'static> RunEnvironment<S> {
-    /// Opens the store in `db_path`. Versions made here are `author`'s.
+    /// Opens the ledger whose store is in `db_path`, or, if there's none, founds one there that
+    /// `author` leads, running `wasm_module`. Versions made here are `author`'s.
     pub fn new(
         db_path: &std::path::Path,
         wasm_module: &[u8],
         author: Author,
     ) -> Result<Self, RunError> {
-        let mut config = Config::new();
-        config.consume_fuel(true);
-        let engine = Engine::new(&config).map_err(RunError::Wasm)?;
+        let db = S::open(db_path).map_err(RunError::Store)?;
+        let chain = match stored_chain(&db)? {
+            chain if !chain.is_empty() => chain,
+            _ => {
+                let first = Config::first(author.public(), "", ModuleHash::of(wasm_module));
+                vec![author.sign_config(first)]
+            }
+        };
+        Self::open(db, wasm_module, author, chain)
+    }
+
+    /// Joins a ledger in a new store in `db_path`: `chain` is its configs, as a member got
+    /// them, and `wasm_module` the program its config names.
+    pub fn join(
+        db_path: &std::path::Path,
+        wasm_module: &[u8],
+        author: Author,
+        chain: Vec<SignedConfig>,
+    ) -> Result<Self, RunError> {
+        let db = S::open(db_path).map_err(RunError::Store)?;
+        if !stored_chain(&db)?.is_empty() {
+            return Err(
+                anyhow::anyhow!("there's a ledger in {} already", db_path.display()).into(),
+            );
+        }
+        Self::open(db, wasm_module, author, chain)
+    }
+
+    /// The program the ledger whose store is in `db_path` runs (the one its config names), to
+    /// find its WASM before opening it; `None` if there's no ledger there.
+    pub fn program_in(db_path: &std::path::Path) -> Result<Option<ModuleHash>, RunError> {
+        let db = S::open(db_path).map_err(RunError::Store)?;
+        Ok(stored_chain(&db)?.last().map(|s| s.config.program))
+    }
+
+    fn open(
+        db: S,
+        wasm_module: &[u8],
+        author: Author,
+        chain: Vec<SignedConfig>,
+    ) -> Result<Self, RunError> {
+        let config = ledger::verify_chain(&chain)?;
+        if ModuleHash::of(wasm_module) != config.program {
+            return Err(RunError::BadWasm(
+                "it isn't the program the ledger's config names".into(),
+            ));
+        }
+        let mut wasm_config = wasmtime::Config::new();
+        wasm_config.consume_fuel(true);
+        let engine = Engine::new(&wasm_config).map_err(RunError::Wasm)?;
         let module = compile(&engine, wasm_module)?;
-        let module_hash = ModuleHash::of(wasm_module);
-        let db = Arc::new(S::open(db_path).map_err(RunError::Store)?);
-        let program = Self::identify(&db, module_hash)?;
-        let migrated = Self::migrate(&db, &author)?;
         let linker = build_linker(&engine)?;
+        let db = Arc::new(db);
 
         let mut clock = Hlc::new();
         if let Some(latest) = db.read()?.get(Table::Meta, META_CLOCK)?
@@ -614,12 +665,11 @@ impl<S: Store + 'static> RunEnvironment<S> {
             clock.observe(latest, now_secs());
         }
 
-        let built_by = db.read()?.get(Table::Meta, META_MODULE)?;
         let mut env = RunEnvironment {
             engine,
             module,
-            module_hash,
-            program,
+            rule: Rule::compile(&config.rule),
+            chain: Vec::new(),
             linker,
             db,
             base: Overlay::default(),
@@ -629,74 +679,24 @@ impl<S: Store + 'static> RunEnvironment<S> {
             snapshot_interval: DEFAULT_SNAPSHOT_INTERVAL,
             max_snapshots: DEFAULT_MAX_SNAPSHOTS,
         };
-        // the program sees versions, which changed when migrating
-        if migrated || built_by.as_deref() != Some(&module_hash.0[..]) {
+        env.save_chain(&chain)?;
+        env.chain = chain;
+        let built = env.db.read()?.get(Table::Meta, META_BUILT)?;
+        if built.as_deref() != Some(&env.config().version.to_le_bytes()[..]) {
             env.replay()?;
         }
         Ok(env)
     }
 
-    /// The id of the program whose log the store holds, made up the first time it's opened.
-    /// Stores from before programs had ids get the hash of their module, which is what peers
-    /// knew them by then.
-    fn identify(db: &S, module: ModuleHash) -> Result<ProgramId, RunError> {
-        let txn = db.write()?;
-        if let Some(id) = txn.get(Table::Meta, META_PROGRAM)?
-            && let Ok(id) = id.try_into()
-        {
-            return Ok(ProgramId(id));
+    /// Stores the configs not stored yet.
+    fn save_chain(&self, chain: &[SignedConfig]) -> Result<(), RunError> {
+        let txn = self.db.write()?;
+        for signed in &chain[self.chain.len()..] {
+            let key = [META_CONFIG, &signed.config.version.to_be_bytes()[..]].concat();
+            txn.put(Table::Meta, &key, &rmp_serde::to_vec(signed)?)?;
         }
-        // the log was in the entries table before format 2
-        let existed = txn.get(Table::Meta, META_FORMAT)?.is_some()
-            || has_rows(&txn, Table::Log)?
-            || has_rows(&txn, Table::Entries)?;
-        let id = if existed {
-            ProgramId(module.0)
-        } else {
-            ProgramId::random()
-        };
-        txn.put(Table::Meta, META_PROGRAM, &id.0)?;
         txn.commit()?;
-        Ok(id)
-    }
-
-    /// Brings a store laid out in an older [`FORMAT`] up to date. Returns whether there was
-    /// anything to migrate.
-    ///
-    /// Before format 1, versions counted edits (0 for the original) and keys started with the
-    /// id: each one is now dated at its entry's id plus that count, which keeps the versions of
-    /// an entry in order and comes out the same on every peer, so peers that migrated still
-    /// agree on keys. Before format 2, the log was in the `entries` table (and its index in
-    /// the `ids` one, which is left alone), and versions weren't signed: those `author` made
-    /// are signed now, which doesn't change their keys; others' are left to their authors.
-    fn migrate(db: &S, author: &Author) -> Result<bool, RunError> {
-        let txn = db.write()?;
-        let format = txn.get(Table::Meta, META_FORMAT)?;
-        if format.as_deref() == Some(&[FORMAT]) {
-            return Ok(false);
-        }
-        let clock_versions = format.is_none();
-        let old = if has_rows(&txn, Table::Log)? {
-            txn.scan(Table::Log, &[])?
-        } else {
-            txn.scan(Table::Entries, &[])?
-        };
-        txn.delete_prefix(Table::Log, &[])?;
-        txn.delete_prefix(Table::Entries, &[])?;
-        for (_, bytes) in &old {
-            let mut stored = decode_stored(bytes)?;
-            if clock_versions {
-                let edits = stored.entry.version.0;
-                stored.entry.version = EntryId(stored.entry.id.0.saturating_add(edits));
-            }
-            if stored.entry.signature.is_none() && stored.entry.author == author.prefix() {
-                author.sign(&mut stored.entry);
-            }
-            Self::insert(&txn, &stored)?;
-        }
-        txn.put(Table::Meta, META_FORMAT, &[FORMAT])?;
-        txn.commit()?;
-        Ok(!old.is_empty())
+        Ok(())
     }
 
     pub fn peer(&self) -> PeerPrefix {
@@ -711,32 +711,115 @@ impl<S: Store + 'static> RunEnvironment<S> {
         &self.db
     }
 
-    /// The program whose log this is, which peers sync it by.
-    pub fn program_id(&self) -> ProgramId {
-        self.program
+    /// The ledger whose log this is, which peers sync it by.
+    pub fn ledger_id(&self) -> LedgerId {
+        self.config().ledger
     }
 
-    /// Makes the log another program's, e.g. one downloaded from a peer, to sync with the
-    /// peers that have it.
-    pub fn set_program_id(&mut self, id: ProgramId) -> Result<(), RunError> {
-        let txn = self.db().write()?;
-        txn.put(Table::Meta, META_PROGRAM, &id.0)?;
-        txn.commit()?;
-        self.program = id;
-        Ok(())
+    /// The ledger's config in effect.
+    pub fn config(&self) -> &Config {
+        &self.chain.last().expect("a ledger has a config").config
+    }
+
+    /// Every config the ledger had, oldest first, which proves the last one is its leader's.
+    pub fn chain(&self) -> &[SignedConfig] {
+        &self.chain
     }
 
     /// The hash of the module that runs the entries.
     pub fn module_hash(&self) -> ModuleHash {
-        self.module_hash
+        self.config().program
     }
 
-    /// Swaps the module, keeping the entries. Existing state is left as is, call
-    /// [`Self::replay`] to rebuild it (which happens anyway the next time the store is opened).
-    pub fn set_module(&mut self, wasm_module: &[u8]) -> Result<(), RunError> {
-        self.module = compile(&self.engine, wasm_module)?;
-        self.module_hash = ModuleHash::of(wasm_module);
-        Ok(())
+    /// Whether this device leads the ledger.
+    pub fn leads(&self) -> bool {
+        self.config().leader == self.author.public()
+    }
+
+    /// Changes the ledger's config, as its leader, with `change`; `wasm_module` is the program
+    /// it names, if that's another one. Rebuilds the state under it.
+    pub fn reconfigure(
+        &mut self,
+        change: impl FnOnce(&mut Config),
+        wasm_module: Option<&[u8]>,
+    ) -> Result<ApplyReport, RunError> {
+        if !self.leads() {
+            return Err(RunError::Rejected(
+                "only the ledger's leader changes its config".into(),
+            ));
+        }
+        let mut config = self.config().clone();
+        change(&mut config);
+        config.version = self.config().version + 1;
+        config.name = config.name.trim().to_string();
+        if let Some(wasm) = wasm_module {
+            config.program = ModuleHash::of(wasm);
+        }
+        Rule::check(&config.rule)
+            .map_err(|e| RunError::Rejected(format!("the rule doesn't compile: {e}")))?;
+        let mut chain = self.chain.clone();
+        chain.push(self.author.sign_config(config));
+        Ok(self.follow(chain, wasm_module)?.unwrap_or_default())
+    }
+
+    /// Follows the ledger's newer configs, as a peer handed them: `chain` must go on from the
+    /// one here, and `wasm_module` be the program its last config names if that's another one.
+    /// Rebuilds the state under it. Returns `None` if `chain` isn't newer.
+    pub fn follow(
+        &mut self,
+        chain: Vec<SignedConfig>,
+        wasm_module: Option<&[u8]>,
+    ) -> Result<Option<ApplyReport>, RunError> {
+        if !ledger::extends(&self.chain, &chain)? {
+            return Ok(None);
+        }
+        let config = &chain.last().unwrap().config;
+        if config.program != self.module_hash() {
+            let wasm = wasm_module.ok_or_else(|| {
+                RunError::BadWasm("the ledger's config names a program that isn't here".into())
+            })?;
+            if ModuleHash::of(wasm) != config.program {
+                return Err(RunError::BadWasm(
+                    "it isn't the program the ledger's config names".into(),
+                ));
+            }
+            self.module = compile(&self.engine, wasm)?;
+        }
+        self.rule = Rule::compile(&config.rule);
+        self.save_chain(&chain)?;
+        self.chain = chain;
+        Ok(Some(self.replay()?))
+    }
+
+    /// Which of an entry's versions (oldest first) is in effect: the newest one the ledger's
+    /// rule allows, each checked against the one in effect before it.
+    fn in_effect<'a>(&self, versions: impl IntoIterator<Item = &'a Entry>) -> InEffect {
+        let config = self.config();
+        let mut found = InEffect::default();
+        for version in versions {
+            match self.rule.allows(
+                config,
+                version,
+                found.entry.as_ref(),
+                found.creator.as_ref(),
+            ) {
+                Ok(()) => {
+                    if found.creator.is_none() {
+                        found.creator = version.signature.map(|s| s.key);
+                    }
+                    found.entry = Some(version.clone());
+                    found.denied = None;
+                }
+                Err(err) => {
+                    found.denied = Some(format!(
+                        "version {} by {}: {err}",
+                        version.version,
+                        version.author.to_hex()
+                    ))
+                }
+            }
+        }
+        found
     }
 
     /// Reads the state under a dotted path (like `"items.3"`) as JSON. Missing paths are `null`.
@@ -756,12 +839,13 @@ impl<S: Store + 'static> RunEnvironment<S> {
         Ok(rmp_json::rmp_value_to_json_value(&state.0))
     }
 
-    /// The newest version of the entry with this id, which is void if it was deleted.
+    /// The version in effect of the entry with this id, which is void if it was deleted.
     pub fn get_entry(&self, id: EntryId) -> Result<Option<Entry>, RunError> {
-        Ok(self.history(id)?.pop().map(|stored| stored.entry))
+        let history = self.history(id)?;
+        Ok(self.in_effect(history.iter().map(|s| &s.entry)).entry)
     }
 
-    /// Every version of an entry, oldest first: the last one is the entry.
+    /// Every version of an entry, oldest first.
     pub fn history(&self, id: EntryId) -> Result<Vec<StoredEntry>, RunError> {
         versions(&self.db().read()?, id)
     }
@@ -772,22 +856,14 @@ impl<S: Store + 'static> RunEnvironment<S> {
         Ok(bytes.map(|b| String::from_utf8_lossy(&b).into_owned()))
     }
 
-    /// Entries matching `query`, in the order they're applied in, as the raw log shows them:
-    /// deleted ones included.
-    pub fn raw_entries(&self, query: Query) -> Result<Vec<RawEntry>, RunError> {
-        let txn = self.db().read()?;
-        let found = match query {
-            Query::ByIds(ids) => {
-                let mut found = Vec::new();
-                for id in ids {
-                    let versions = versions(&txn, id)?;
-                    let count = versions.len();
-                    if let Some(current) = versions.into_iter().last() {
-                        found.push((current, count));
-                    }
-                }
-                found
-            }
+    /// The versions of the entries matching `query`, in the order they're applied in.
+    fn query(&self, txn: &impl ReadTxn, query: Query) -> Result<Vec<Vec<StoredEntry>>, RunError> {
+        Ok(match query {
+            Query::ByIds(ids) => ids
+                .into_iter()
+                .map(|id| versions(txn, id))
+                .filter(|versions| !matches!(versions, Ok(v) if v.is_empty()))
+                .collect::<Result<_, _>>()?,
             Query::ByTime {
                 since,
                 until,
@@ -795,7 +871,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
             } => {
                 let lower = order_key(EntryId::first_of(since.unwrap_or(0)));
                 let upper = until.map_or(IDS_END.to_vec(), |u| order_key(EntryId::first_of(u)));
-                let mut found = slots(&txn, &lower, &upper, usize::MAX)?;
+                let mut found = groups(txn, &lower, &upper, usize::MAX)?;
                 if let Some(limit) = limit {
                     if since.is_some() {
                         found.truncate(limit);
@@ -805,26 +881,34 @@ impl<S: Store + 'static> RunEnvironment<S> {
                 }
                 found
             }
-        };
-        found
+        })
+    }
+
+    /// Entries matching `query`, in the order they're applied in, as the raw log shows them:
+    /// their newest versions, deleted ones included.
+    pub fn raw_entries(&self, query: Query) -> Result<Vec<RawEntry>, RunError> {
+        let txn = self.db().read()?;
+        self.query(&txn, query)?
             .into_iter()
-            .map(|(current, versions)| {
+            .map(|mut versions| {
+                let count = versions.len();
+                let current = versions.pop().expect("entries have versions");
                 let failure = txn
                     .get(Table::Meta, &failed_key(current.entry.id))?
                     .map(|b| String::from_utf8_lossy(&b).into_owned());
                 Ok(RawEntry {
                     current,
-                    versions,
+                    versions: count,
                     failure,
                 })
             })
             .collect()
     }
 
-    /// Live entries matching `query` (their newest versions), in the order they're applied
-    /// in. Deleted entries are left out.
+    /// Live entries matching `query` (their versions in effect), in the order they're applied
+    /// in. Deleted entries, and those no version of which is in effect, are left out.
     pub fn entries(&self, query: Query) -> Result<Vec<Entry>, RunError> {
-        // deleted entries don't count towards the limit
+        // they don't count towards the limit
         let (query, limit, oldest) = match query {
             Query::ByTime {
                 since,
@@ -841,10 +925,11 @@ impl<S: Store + 'static> RunEnvironment<S> {
             ),
             by_ids => (by_ids, None, true),
         };
+        let txn = self.db().read()?;
         let mut entries: Vec<Entry> = self
-            .raw_entries(query)?
-            .into_iter()
-            .map(|raw| raw.current.entry)
+            .query(&txn, query)?
+            .iter()
+            .filter_map(|versions| self.in_effect(versions.iter().map(|s| &s.entry)).entry)
             .filter(|entry| !entry.void)
             .collect();
         if let Some(limit) = limit {
@@ -904,10 +989,9 @@ impl<S: Store + 'static> RunEnvironment<S> {
             kind,
             values,
             void,
-            quorum: 0,
             signature: None,
         };
-        self.author.sign(&mut entry);
+        self.author.sign(&mut entry, &self.ledger_id());
         entry
     }
 
@@ -987,12 +1071,13 @@ impl<S: Store + 'static> RunEnvironment<S> {
         let mut dirty = txn.get(Table::Meta, META_DIRTY)?;
         let mut accepted = Vec::new();
         let now = now_secs();
+        let ledger = self.ledger_id();
         for entry in entries {
             let key = Key::of(&entry);
             if txn.get(Table::Log, &key.0)?.is_some() {
                 continue;
             }
-            if let Err(err) = author::verify(&entry) {
+            if let Err(err) = author::verify(&entry, &ledger) {
                 warn!("left out a version from {}: {err}", from.to_hex());
                 continue;
             }
@@ -1002,9 +1087,8 @@ impl<S: Store + 'static> RunEnvironment<S> {
                 from,
                 stored_at: now,
             };
-            if let Some(order) = Self::insert(&txn, &stored)?
-                && tip.as_ref().is_some_and(|tip| order <= *tip)
-            {
+            let order = Self::insert(&txn, &stored)?;
+            if tip.as_ref().is_some_and(|tip| order <= *tip) {
                 lower_dirty(&mut dirty, order);
             }
             accepted.push(key);
@@ -1022,23 +1106,13 @@ impl<S: Store + 'static> RunEnvironment<S> {
         Ok(())
     }
 
-    /// Writes a version. Returns its entry's order key if it's the newest version, in which
-    /// case the state has to be recomputed from there.
-    fn insert(txn: &impl WriteTxn, stored: &StoredEntry) -> Result<Option<Vec<u8>>, RunError> {
+    /// Writes a version. Returns its entry's order key: the state has to be recomputed from
+    /// there, as any version may change which one is in effect.
+    fn insert(txn: &impl WriteTxn, stored: &StoredEntry) -> Result<Vec<u8>, RunError> {
         let key = stored.entry.version_key();
         txn.put(Table::Log, &key, &rmp_serde::to_vec(stored)?)?;
-        let key = flip(&key);
-        txn.put(Table::Entries, &key, &[])?;
-        let id = stored.entry.id.to_bytes();
-        let mut newer = false;
-        txn.visit(Table::Entries, &key, &mut |k, _| {
-            if k == key {
-                return ControlFlow::Continue(());
-            }
-            newer = k.starts_with(&id);
-            ControlFlow::Break(())
-        })?;
-        Ok((!newer).then(|| order_key(stored.entry.id)))
+        txn.put(Table::Entries, &flip(&key), &[])?;
+        Ok(order_key(stored.entry.id))
     }
 
     /// Stored versions from the log, as sync peers exchange them.
@@ -1066,7 +1140,11 @@ impl<S: Store + 'static> RunEnvironment<S> {
             delete_snapshot(&txn, &key)?;
         }
         txn.put(Table::Meta, META_DIRTY, &[])?;
-        txn.put(Table::Meta, META_MODULE, &self.module_hash.0)?;
+        txn.put(
+            Table::Meta,
+            META_BUILT,
+            &self.config().version.to_le_bytes(),
+        )?;
         txn.commit()?;
         self.catch_up()
     }
@@ -1116,13 +1194,13 @@ impl<S: Store + 'static> RunEnvironment<S> {
         })
     }
 
-    /// The newest versions of the entries after the one with order key `after` (exclusive),
-    /// with their order keys.
+    /// Which versions are in effect of the entries after the one with order key `after`
+    /// (exclusive), with their order keys.
     fn entries_after(
         &self,
         after_key: Option<&[u8]>,
         limit: usize,
-    ) -> Result<Vec<(Vec<u8>, Entry)>, RunError> {
+    ) -> Result<Vec<(Vec<u8>, InEffect)>, RunError> {
         let lower = match after_key {
             None => Vec::new(),
             Some(key) => match EntryId::from_bytes(key).and_then(after) {
@@ -1131,9 +1209,12 @@ impl<S: Store + 'static> RunEnvironment<S> {
             },
         };
         let txn = self.db().read()?;
-        Ok(slots(&txn, &lower, &IDS_END, limit)?
+        Ok(groups(&txn, &lower, &IDS_END, limit)?
             .into_iter()
-            .map(|(stored, _)| (order_key(stored.entry.id), stored.entry))
+            .map(|versions| {
+                let key = order_key(versions[0].entry.id);
+                (key, self.in_effect(versions.iter().map(|s| &s.entry)))
+            })
             .collect())
     }
 
@@ -1142,6 +1223,18 @@ impl<S: Store + 'static> RunEnvironment<S> {
     /// them, nothing is committed; otherwise they're stored with the rest. Stored entries the
     /// program rejects are no-ops, as they are on every peer.
     fn process(&mut self, new: &[Entry]) -> Result<ApplyReport, RunError> {
+        for entry in new {
+            let history = self.history(entry.id)?;
+            let current = self.in_effect(history.iter().map(|s| &s.entry));
+            self.rule
+                .allows(
+                    self.config(),
+                    entry,
+                    current.entry.as_ref(),
+                    current.creator.as_ref(),
+                )
+                .map_err(RunError::Rejected)?;
+        }
         let start = self.start(new)?;
         self.base = start.base;
         let mut progress = Progress {
@@ -1164,8 +1257,17 @@ impl<S: Store + 'static> RunEnvironment<S> {
         report: &mut ApplyReport,
     ) -> Result<(), RunError> {
         let new_ids: HashSet<EntryId> = new.iter().map(|e| e.id).collect();
-        let mut pending: Vec<(Vec<u8>, Entry)> =
-            new.iter().map(|e| (order_key(e.id), e.clone())).collect();
+        // checked against the rule already
+        let mut pending: Vec<(Vec<u8>, InEffect)> = new
+            .iter()
+            .map(|e| {
+                let found = InEffect {
+                    entry: Some(e.clone()),
+                    ..InEffect::default()
+                };
+                (order_key(e.id), found)
+            })
+            .collect();
         pending.sort_by(|a, b| a.0.cmp(&b.0));
         let mut pending = VecDeque::from(pending);
 
@@ -1184,8 +1286,13 @@ impl<S: Store + 'static> RunEnvironment<S> {
                 }
             }
 
-            for (key, entry) in batch {
-                if !entry.void {
+            for (key, found) in batch {
+                let id = EntryId::from_bytes(&key).expect("order keys are ids");
+                if let Some(denied) = found.denied {
+                    report.failed.push((id, denied.clone()));
+                    progress.failures.push((id, denied));
+                }
+                if let Some(entry) = found.entry.filter(|e| !e.void) {
                     if let Err(err) = self.execute(&entry)? {
                         if new_ids.contains(&entry.id) {
                             return Err(RunError::Rejected(err));
@@ -1401,8 +1508,11 @@ pub enum RunError {
     #[error("bad wasm code: {0}")]
     BadWasm(String),
 
-    #[error("program rejected the entry: {0}")]
+    #[error("rejected: {0}")]
     Rejected(String),
+
+    #[error("{0}")]
+    Config(#[from] InvalidConfig),
 
     #[error("entry {0} not found")]
     NotFound(EntryId),
@@ -1423,11 +1533,17 @@ mod tests {
         key::to_bytes(parts)
     }
 
+    /// the ledger every test env is in, which peer 1 leads
+    fn ledger() -> Vec<SignedConfig> {
+        crate::testing::ledger(&Author::from_secret([1; 32]), COUNTER_WAT.as_bytes())
+    }
+
     fn env(peer: u8) -> RunEnvironment<MemStore> {
-        let mut env = RunEnvironment::new(
+        let mut env = RunEnvironment::join(
             std::path::Path::new(""),
             COUNTER_WAT.as_bytes(),
             Author::from_secret([peer; 32]),
+            ledger(),
         )
         .unwrap();
         env.snapshot_interval = 3;
@@ -1444,7 +1560,7 @@ mod tests {
     }
 
     fn signed(mut entry: Entry, by: &Author) -> Entry {
-        by.sign(&mut entry);
+        by.sign(&mut entry, &ledger()[0].config.ledger);
         entry
     }
 
@@ -1458,7 +1574,6 @@ mod tests {
             kind: kind.into(),
             values: vec![],
             void: false,
-            quorum: 0,
             signature: None,
         };
         signed(entry, &remote_author())
@@ -1491,32 +1606,105 @@ mod tests {
 
     #[test]
     fn another_module_keeps_the_log_and_rebuilds_the_state() {
-        let mut env = env(1);
-        let id = env.program_id();
-        assert_ne!(
-            id,
-            RunEnvironment::<MemStore>::new(
-                std::path::Path::new(""),
-                COUNTER_WAT.as_bytes(),
-                Author::from_secret([1; 32]),
-            )
-            .unwrap()
-            .program_id()
-        );
+        let mut leader = env(1);
+        let id = leader.ledger_id();
+        // a new store founds another ledger
+        let founded = RunEnvironment::<MemStore>::new(
+            std::path::Path::new(""),
+            COUNTER_WAT.as_bytes(),
+            Author::from_secret([1; 32]),
+        )
+        .unwrap();
+        assert_ne!(founded.ledger_id(), id);
+        assert!(founded.leads());
         for kind in ["a", "b", "c"] {
-            env.add(kind.into(), vec![], None).unwrap();
+            leader.add(kind.into(), vec![], None).unwrap();
         }
-        assert_eq!(env.state_json("c").unwrap(), 3);
+        assert_eq!(leader.state_json("c").unwrap(), 3);
 
         // rejects every entry
         let strict = COUNTER_WAT.replace("(i32.const 100)", "(i32.const 1)");
-        env.set_module(strict.as_bytes()).unwrap();
-        assert_eq!(env.module_hash(), ModuleHash::of(strict.as_bytes()));
-        let report = env.replay().unwrap();
+        let report = leader.reconfigure(|_| {}, Some(strict.as_bytes())).unwrap();
+        assert_eq!(leader.module_hash(), ModuleHash::of(strict.as_bytes()));
         assert_eq!(report.failed.len(), 3);
-        assert_eq!(env.state_json("c").unwrap(), serde_json::Value::Null);
-        assert_eq!(env.entries(Query::ALL).unwrap().len(), 3);
-        assert_eq!(env.program_id(), id);
+        assert_eq!(leader.state_json("c").unwrap(), serde_json::Value::Null);
+        assert_eq!(leader.entries(Query::ALL).unwrap().len(), 3);
+        assert_eq!((leader.ledger_id(), leader.config().version), (id, 2));
+
+        // a follower gets the new config with the new module, and can't change it itself
+        let mut follower = env(2);
+        assert!(!follower.leads());
+        assert!(matches!(
+            follower.reconfigure(|c| c.rule = "false".into(), None),
+            Err(RunError::Rejected(_))
+        ));
+        assert!(follower.follow(leader.chain().to_vec(), None).is_err());
+        let report = follower
+            .follow(leader.chain().to_vec(), Some(strict.as_bytes()))
+            .unwrap();
+        assert!(report.is_some());
+        assert_eq!(follower.module_hash(), leader.module_hash());
+        // and nothing happens the second time
+        assert!(
+            follower
+                .follow(leader.chain().to_vec(), None)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn the_rule_decides_which_version_is_in_effect() {
+        let mut leader = env(1);
+        let mut member = env(2);
+        let entry = leader.add("k".into(), vec![], None).unwrap();
+        member.store_log(vec![entry.clone()], REMOTE).unwrap();
+        member.catch_up().unwrap();
+
+        // only the creator edits or deletes; the leader changes anything
+        leader
+            .reconfigure(
+                |c| c.rule = "previous == null || creator == author.key || author.leader".into(),
+                None,
+            )
+            .unwrap();
+        member.follow(leader.chain().to_vec(), None).unwrap();
+        assert!(matches!(
+            member.delete(entry.id),
+            Err(RunError::Rejected(_))
+        ));
+
+        // a peer that ignores the rule deletes it anyway: everyone skips that version
+        let void = remote_void(&entry);
+        for env in [&mut leader, &mut member] {
+            env.store_log(vec![void.clone()], REMOTE).unwrap();
+            let report = env.catch_up().unwrap();
+            assert_eq!(report.failed.len(), 1);
+            assert_eq!(env.state_json("c").unwrap(), 1);
+            assert_eq!(env.get_entry(entry.id).unwrap(), Some(entry.clone()));
+            let raw = &env.raw_entries(Query::ALL).unwrap()[0];
+            assert!(raw.current.entry.void && raw.failure.is_some());
+        }
+        // the member's own entries are its to change
+        let own = member.add("k".into(), vec![], None).unwrap();
+        member.edit(own.id, "kk".into(), vec![]).unwrap();
+        assert_eq!(member.state_json("c").unwrap(), 2);
+
+        // rules apply to what's in the log already when they change
+        leader
+            .reconfigure(|c| c.rule = "author.leader".into(), None)
+            .unwrap();
+        member.follow(leader.chain().to_vec(), None).unwrap();
+        assert_eq!(member.state_json("c").unwrap(), 1);
+        assert!(matches!(
+            member.add("k".into(), vec![], None),
+            Err(RunError::Rejected(_))
+        ));
+        assert!(
+            leader
+                .reconfigure(|c| c.rule = "author.".into(), None)
+                .is_err()
+        );
     }
 
     #[test]
@@ -1569,6 +1757,12 @@ mod tests {
     /// the same out-of-order scenario on the on-disk backends, reopening the store halfway
     fn disk_backend_scenario<S: Store + 'static>() {
         let dir = tempfile::tempdir().unwrap();
+        let wasm = COUNTER_WAT.as_bytes();
+        drop(
+            RunEnvironment::<S>::join(dir.path(), wasm, Author::from_secret([1; 32]), ledger())
+                .unwrap(),
+        );
+        // opening it again keeps the ledger it joined
         let open = || {
             let mut env = RunEnvironment::<S>::new(
                 dir.path(),
@@ -1821,109 +2015,25 @@ mod tests {
     #[test]
     fn unsigned_and_forged_versions_are_left_out() {
         let mut env = env(1);
-        let good = remote(crate::UNSIGNED_UNTIL + 10, "a");
-        let mut unsigned = remote(crate::UNSIGNED_UNTIL + 20, "b");
+        let good = remote(10, "a");
+        let mut unsigned = remote(20, "b");
         unsigned.signature = None;
-        let mut tampered = remote(crate::UNSIGNED_UNTIL + 30, "c");
+        let mut tampered = remote(30, "c");
         tampered.kind = "cc".into();
         // signed by its sender, but naming someone else as its author
-        let mut forged = remote(crate::UNSIGNED_UNTIL + 40, "d");
-        Author::from_secret([9; 32]).sign(&mut forged);
+        let mut forged = remote(40, "d");
+        Author::from_secret([9; 32]).sign(&mut forged, &env.ledger_id());
         forged.author = remote_author().prefix();
-        let old = Entry {
-            signature: None,
-            ..remote(1000, "e")
-        };
+        // signed for another ledger
+        let mut elsewhere = remote(50, "e");
+        remote_author().sign(&mut elsewhere, &LedgerId([0; 32]));
         let accepted = env
             .store_log(
-                vec![good.clone(), unsigned, tampered, forged, old.clone()],
+                vec![good.clone(), unsigned, tampered, forged, elsewhere],
                 REMOTE,
             )
             .unwrap();
-        assert_eq!(accepted, vec![Key::of(&good), Key::of(&old)]);
-    }
-
-    #[test]
-    fn stores_with_counted_versions_are_migrated() {
-        let db = MemStore::default();
-        let old = |id: EntryId, version: u32, kind: &str| {
-            // the old Entry: a u32 version, and keys led by the id
-            let entry = (
-                id,
-                version,
-                PeerPrefix([2; 8]),
-                kind,
-                Vec::<(String, rmpv::Value)>::new(),
-                false,
-            );
-            let stored = (entry, REMOTE, 0u64);
-            let key = [&id.to_bytes()[..], &version.to_be_bytes(), &[2; 8], &[0; 8]].concat();
-            (key, rmp_serde::to_vec(&stored).unwrap())
-        };
-        let (a, b) = (EntryId::new(10, 0, 0), EntryId::new(20, 0, 0));
-        {
-            let txn = db.write().unwrap();
-            // the log was in the entries table then
-            for (key, value) in [old(a, 0, "a"), old(b, 0, "b"), old(b, 1, "bb")] {
-                txn.put(Table::Entries, &key, &value).unwrap();
-            }
-            txn.commit().unwrap();
-        }
-        let db = Arc::new(db);
-        let author = Author::from_secret([1; 32]);
-        assert!(RunEnvironment::<MemStore>::migrate(&db, &author).unwrap());
-        let txn = db.read().unwrap();
-        assert_eq!(txn.scan(Table::Log, &[]).unwrap().len(), 3);
-        let versions = versions(&txn, b).unwrap();
-        let kinds: Vec<&str> = versions.iter().map(|v| v.entry.kind.as_str()).collect();
-        assert_eq!(kinds, ["b", "bb"]);
-        assert_eq!(versions[0].entry.version, b);
-        assert_eq!(versions[1].entry.version, EntryId(b.0 + 1));
-        drop(txn);
-        // once
-        assert!(!RunEnvironment::<MemStore>::migrate(&db, &author).unwrap());
-    }
-
-    #[test]
-    fn stores_with_the_log_in_the_entries_table_are_migrated() {
-        let db = MemStore::default();
-        let me = Author::from_secret([1; 32]);
-        let mine = Entry {
-            author: me.prefix(),
-            signature: None,
-            ..remote(10, "mine")
-        };
-        let theirs = Entry {
-            signature: None,
-            ..remote(20, "theirs")
-        };
-        {
-            let txn = db.write().unwrap();
-            for entry in [&mine, &theirs] {
-                let stored = StoredEntry {
-                    entry: entry.clone(),
-                    from: REMOTE,
-                    stored_at: 0,
-                };
-                let bytes = rmp_serde::to_vec(&stored).unwrap();
-                txn.put(Table::Entries, &entry.version_key(), &bytes)
-                    .unwrap();
-            }
-            txn.put(Table::Meta, META_FORMAT, &[1]).unwrap();
-            txn.commit().unwrap();
-        }
-        let db = Arc::new(db);
-        assert!(RunEnvironment::<MemStore>::migrate(&db, &me).unwrap());
-        let txn = db.read().unwrap();
-        assert_eq!(txn.scan(Table::Log, &[]).unwrap().len(), 2);
-        // the versions made here are signed now, others' are left to their authors
-        let mine = &versions(&txn, mine.id).unwrap()[0].entry;
-        assert!(mine.signature.is_some());
-        assert_eq!(crate::verify(mine), Ok(()));
-        let theirs = &versions(&txn, theirs.id).unwrap()[0].entry;
-        assert!(theirs.signature.is_none());
-        drop(txn);
-        assert!(!RunEnvironment::<MemStore>::migrate(&db, &me).unwrap());
+        assert_eq!(accepted, vec![Key::of(&good)]);
     }
 
     #[test]
