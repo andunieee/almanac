@@ -1,3 +1,4 @@
+mod author;
 mod program;
 mod run;
 mod store;
@@ -10,6 +11,7 @@ mod store_mdbx;
 #[cfg(feature = "backend-redb")]
 mod store_redb;
 
+pub use author::{Author, InvalidVersion, UNSIGNED_UNTIL, verify};
 pub use program::{ModuleHash, ParseHexError, ProgramId};
 pub use run::{
     ApplyReport, DEFAULT_FUEL_PER_ENTRY, DEFAULT_MAX_MEMORY, DEFAULT_MAX_SNAPSHOTS,

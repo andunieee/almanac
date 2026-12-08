@@ -5,8 +5,7 @@
 //! On disk, `programs/<id>/` holds the module (`program.wasm`), the name it goes by (`name`)
 //! and its store (`store/`).
 
-use ribolita::{ApplyReport, ModuleHash, ProgramId, RedbStore, RunEnvironment};
-use ribolita_common::entry::PeerPrefix;
+use ribolita::{ApplyReport, Author, ModuleHash, ProgramId, RedbStore, RunEnvironment};
 use ribolita_node::SharedEnv;
 use std::{
     collections::BTreeMap,
@@ -50,18 +49,18 @@ pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 pub struct Library {
     dir: PathBuf,
-    /// who the versions made here are attributed to
-    peer: PeerPrefix,
+    /// who makes and signs the versions made here
+    author: Author,
     programs: Mutex<BTreeMap<ProgramId, Arc<Program>>>,
 }
 
 impl Library {
     /// Opens the programs under `dir`. Those that can't be opened are left out, and reported.
-    pub fn open(dir: &Path, peer: PeerPrefix) -> anyhow::Result<(Library, Vec<String>)> {
+    pub fn open(dir: &Path, author: Author) -> anyhow::Result<(Library, Vec<String>)> {
         std::fs::create_dir_all(dir)?;
         let library = Library {
             dir: dir.to_path_buf(),
-            peer,
+            author,
             programs: Mutex::default(),
         };
         let mut problems = Vec::new();
@@ -91,7 +90,7 @@ impl Library {
             .unwrap_or_else(|_| id.short());
         let store = dir.join("store");
         std::fs::create_dir_all(&store)?;
-        let mut env = Env::new(&store, &wasm, self.peer)?;
+        let mut env = Env::new(&store, &wasm, self.author.clone())?;
         // the directory says which program it is: a new store makes up an id of its own, and
         // those from before programs had ids are known by their module's hash, as the
         // directory was
@@ -226,8 +225,8 @@ mod tests {
     #[test]
     fn holds_independent_programs() {
         let dir = tempfile::tempdir().unwrap();
-        let peer = PeerPrefix([1; 8]);
-        let (library, problems) = Library::open(dir.path(), peer).unwrap();
+        let author = Author::from_secret([1; 32]);
+        let (library, problems) = Library::open(dir.path(), author.clone()).unwrap();
         assert!(problems.is_empty());
 
         let a = library
@@ -250,7 +249,7 @@ mod tests {
         drop((a, b));
         drop(library);
 
-        let (library, problems) = Library::open(dir.path(), peer).unwrap();
+        let (library, problems) = Library::open(dir.path(), author.clone()).unwrap();
         assert!(problems.is_empty(), "{problems:?}");
         let names: Vec<String> = library.list().iter().map(|p| p.name()).collect();
         assert_eq!(names, vec!["Alpha", "Beta"]);
@@ -266,8 +265,8 @@ mod tests {
     #[test]
     fn updates_keep_the_entries() {
         let dir = tempfile::tempdir().unwrap();
-        let peer = PeerPrefix([1; 8]);
-        let (library, _) = Library::open(dir.path(), peer).unwrap();
+        let author = Author::from_secret([1; 32]);
+        let (library, _) = Library::open(dir.path(), author.clone()).unwrap();
         let program = library
             .install("Counter", COUNTER_WAT.as_bytes().to_vec())
             .unwrap();
@@ -292,7 +291,7 @@ mod tests {
         drop(library);
 
         // back to the first module, as a peer would hand it over
-        let (library, _) = Library::open(dir.path(), peer).unwrap();
+        let (library, _) = Library::open(dir.path(), author.clone()).unwrap();
         assert_eq!(
             library.get(&id).unwrap().wasm().as_slice(),
             strict.as_bytes()

@@ -1,7 +1,8 @@
+use crate::author::{self, Author};
 use crate::program::{ModuleHash, ProgramId};
 use crate::store::{ReadTxn, Row, Store, Table, WriteTxn};
 use crate::sync::{Key, KeySource};
-use log::trace;
+use log::{trace, warn};
 use ribolita_common::entry::{Entry, EntryId, Hlc, PeerPrefix, StoredEntry, VERSION_KEY_LEN};
 use ribolita_common::key::{self, KeyPart};
 use ribolita_common::state::State;
@@ -39,9 +40,11 @@ const META_SNAPSHOT: &[u8] = b"snapshot:";
 const META_FAILED: &[u8] = b"failed:";
 /// the newest id made or seen here, which the clock that makes ids starts from
 const META_CLOCK: &[u8] = b"clock";
-/// how the store's keys are laid out: [`FORMAT`] (missing before versions were clock readings)
+/// how the store is laid out: [`FORMAT`] (missing before versions were clock readings; 1
+/// while the log was in the `entries` table and its index in the `ids` one, and versions
+/// weren't signed)
 const META_FORMAT: &[u8] = b"format";
-const FORMAT: u8 = 1;
+const FORMAT: u8 = 2;
 /// the [`ProgramId`] of the program whose log this is
 const META_PROGRAM: &[u8] = b"program";
 /// the [`ModuleHash`] of the module that built the state, which is rebuilt when it's another
@@ -65,8 +68,8 @@ pub struct RunEnvironment<S: Store + 'static> {
     pub(crate) db: Arc<S>,
     /// writes of entries already applied in this batch, not yet committed
     base: Overlay,
-    /// this peer, which makes the versions made here
-    peer: PeerPrefix,
+    /// this device, which makes and signs the versions made here
+    author: Author,
     clock: Hlc,
     pub fuel_per_entry: u64,
     pub snapshot_interval: u64,
@@ -75,7 +78,7 @@ pub struct RunEnvironment<S: Store + 'static> {
 
 impl<S: Store + 'static> std::fmt::Debug for RunEnvironment<S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "<RunEnvironment {:?}>", self.peer)
+        write!(f, "<RunEnvironment {:?}>", self.author)
     }
 }
 
@@ -484,6 +487,16 @@ fn lower_dirty(dirty: &mut Option<Vec<u8>>, key: Vec<u8>) {
     }
 }
 
+/// Whether `table` has any row.
+fn has_rows(txn: &impl ReadTxn, table: Table) -> anyhow::Result<bool> {
+    let mut any = false;
+    txn.visit(table, &[], &mut |_, _| {
+        any = true;
+        ControlFlow::Break(())
+    })?;
+    Ok(any)
+}
+
 /// A version key with its version and id swapped: its key in `Entries` from its key in `Log`,
 /// and back.
 fn flip(key: &[u8]) -> Vec<u8> {
@@ -578,11 +591,11 @@ struct Progress {
 }
 
 impl<S: Store + 'static> RunEnvironment<S> {
-    /// Opens the store in `db_path`. Versions made here are attributed to `peer`.
+    /// Opens the store in `db_path`. Versions made here are `author`'s.
     pub fn new(
         db_path: &std::path::Path,
         wasm_module: &[u8],
-        peer: PeerPrefix,
+        author: Author,
     ) -> Result<Self, RunError> {
         let mut config = Config::new();
         config.consume_fuel(true);
@@ -591,7 +604,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
         let module_hash = ModuleHash::of(wasm_module);
         let db = Arc::new(S::open(db_path).map_err(RunError::Store)?);
         let program = Self::identify(&db, module_hash)?;
-        let migrated = Self::migrate(&db)?;
+        let migrated = Self::migrate(&db, &author)?;
         let linker = build_linker(&engine)?;
 
         let mut clock = Hlc::new();
@@ -610,7 +623,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
             linker,
             db,
             base: Overlay::default(),
-            peer,
+            author,
             clock,
             fuel_per_entry: DEFAULT_FUEL_PER_ENTRY,
             snapshot_interval: DEFAULT_SNAPSHOT_INTERVAL,
@@ -633,8 +646,10 @@ impl<S: Store + 'static> RunEnvironment<S> {
         {
             return Ok(ProgramId(id));
         }
-        let existed =
-            txn.get(Table::Meta, META_FORMAT)?.is_some() || !txn.scan(Table::Log, &[])?.is_empty();
+        // the log was in the entries table before format 2
+        let existed = txn.get(Table::Meta, META_FORMAT)?.is_some()
+            || has_rows(&txn, Table::Log)?
+            || has_rows(&txn, Table::Entries)?;
         let id = if existed {
             ProgramId(module.0)
         } else {
@@ -645,22 +660,38 @@ impl<S: Store + 'static> RunEnvironment<S> {
         Ok(id)
     }
 
-    /// Brings a store from before versions were clock readings up to date. Versions counted
-    /// edits then (0 for the original) and keys started with the id; each one is now dated at
-    /// its entry's id plus that count, which keeps the versions of an entry in order and comes
-    /// out the same on every peer, so peers that migrated still agree on keys. Returns whether
-    /// there was anything to migrate.
-    fn migrate(db: &S) -> Result<bool, RunError> {
+    /// Brings a store laid out in an older [`FORMAT`] up to date. Returns whether there was
+    /// anything to migrate.
+    ///
+    /// Before format 1, versions counted edits (0 for the original) and keys started with the
+    /// id: each one is now dated at its entry's id plus that count, which keeps the versions of
+    /// an entry in order and comes out the same on every peer, so peers that migrated still
+    /// agree on keys. Before format 2, the log was in the `entries` table (and its index in
+    /// the `ids` one, which is left alone), and versions weren't signed: those `author` made
+    /// are signed now, which doesn't change their keys; others' are left to their authors.
+    fn migrate(db: &S, author: &Author) -> Result<bool, RunError> {
         let txn = db.write()?;
-        if txn.get(Table::Meta, META_FORMAT)?.is_some() {
+        let format = txn.get(Table::Meta, META_FORMAT)?;
+        if format.as_deref() == Some(&[FORMAT]) {
             return Ok(false);
         }
-        let old = txn.scan(Table::Log, &[])?;
-        for (key, bytes) in &old {
-            txn.delete(Table::Log, key)?;
+        let clock_versions = format.is_none();
+        let old = if has_rows(&txn, Table::Log)? {
+            txn.scan(Table::Log, &[])?
+        } else {
+            txn.scan(Table::Entries, &[])?
+        };
+        txn.delete_prefix(Table::Log, &[])?;
+        txn.delete_prefix(Table::Entries, &[])?;
+        for (_, bytes) in &old {
             let mut stored = decode_stored(bytes)?;
-            let edits = stored.entry.version.0;
-            stored.entry.version = EntryId(stored.entry.id.0.saturating_add(edits));
+            if clock_versions {
+                let edits = stored.entry.version.0;
+                stored.entry.version = EntryId(stored.entry.id.0.saturating_add(edits));
+            }
+            if stored.entry.signature.is_none() && stored.entry.author == author.prefix() {
+                author.sign(&mut stored.entry);
+            }
             Self::insert(&txn, &stored)?;
         }
         txn.put(Table::Meta, META_FORMAT, &[FORMAT])?;
@@ -669,7 +700,11 @@ impl<S: Store + 'static> RunEnvironment<S> {
     }
 
     pub fn peer(&self) -> PeerPrefix {
-        self.peer
+        self.author.prefix()
+    }
+
+    pub fn author(&self) -> &Author {
+        &self.author
     }
 
     pub fn db(&self) -> &S {
@@ -848,16 +883,32 @@ impl<S: Store + 'static> RunEnvironment<S> {
             None => id,
             Some(_) => self.clock.next(now_secs()),
         };
-        let entry = Entry {
-            id,
-            version,
-            author: self.peer,
-            kind,
-            values,
-            void: false,
-        };
+        let entry = self.version(id, version, kind, values, false);
         let report = self.process(std::slice::from_ref(&entry))?;
         Ok((entry, report))
+    }
+
+    /// A version made here, signed.
+    fn version(
+        &self,
+        id: EntryId,
+        version: EntryId,
+        kind: String,
+        values: Vec<(String, rmpv::Value)>,
+        void: bool,
+    ) -> Entry {
+        let mut entry = Entry {
+            id,
+            version,
+            author: self.author.prefix(),
+            kind,
+            values,
+            void,
+            quorum: 0,
+            signature: None,
+        };
+        self.author.sign(&mut entry);
+        entry
     }
 
     /// An id no entry here has yet.
@@ -885,14 +936,8 @@ impl<S: Store + 'static> RunEnvironment<S> {
         values: Vec<(String, rmpv::Value)>,
     ) -> Result<(Entry, ApplyReport), RunError> {
         let current = self.get_entry(id)?.ok_or(RunError::NotFound(id))?;
-        let edit = Entry {
-            id,
-            version: self.clock.next_after(current.version, now_secs()),
-            author: self.peer,
-            kind,
-            values,
-            void: false,
-        };
+        let version = self.clock.next_after(current.version, now_secs());
+        let edit = self.version(id, version, kind, values, false);
         let report = self.process(std::slice::from_ref(&edit))?;
         Ok((edit, report))
     }
@@ -903,14 +948,8 @@ impl<S: Store + 'static> RunEnvironment<S> {
             Some(entry) if !entry.void => entry,
             _ => return Err(RunError::NotFound(id)),
         };
-        let void = Entry {
-            id,
-            version: self.clock.next_after(current.version, now_secs()),
-            author: self.peer,
-            kind: String::new(),
-            values: Vec::new(),
-            void: true,
-        };
+        let version = self.clock.next_after(current.version, now_secs());
+        let void = self.version(id, version, String::new(), Vec::new(), true);
         self.process(&[void])
     }
 
@@ -927,17 +966,16 @@ impl<S: Store + 'static> RunEnvironment<S> {
             .iter()
             .find(|v| v.entry.version_key() == version_key)
             .ok_or(RunError::NotFound(id))?;
-        let revert = Entry {
-            version: self.clock.next_after(newest, now_secs()),
-            author: self.peer,
-            ..old.entry.clone()
-        };
+        let old = old.entry.clone();
+        let version = self.clock.next_after(newest, now_secs());
+        let revert = self.version(id, version, old.kind, old.values, old.void);
         let report = self.process(std::slice::from_ref(&revert))?;
         Ok((revert, report))
     }
 
     /// Stores versions received from `from` without running them; call [`Self::catch_up`]
-    /// to apply them. Returns the keys of those that were new.
+    /// to apply them. Returns the keys of those that were new. Versions their authors didn't
+    /// sign as they are (see [`author::verify`]) are left out.
     pub fn store_log(
         &mut self,
         entries: Vec<Entry>,
@@ -949,14 +987,13 @@ impl<S: Store + 'static> RunEnvironment<S> {
         let mut dirty = txn.get(Table::Meta, META_DIRTY)?;
         let mut accepted = Vec::new();
         let now = now_secs();
-        for mut entry in entries {
-            if entry.void {
-                // void versions have nothing else to them
-                entry.kind.clear();
-                entry.values.clear();
-            }
+        for entry in entries {
             let key = Key::of(&entry);
             if txn.get(Table::Log, &key.0)?.is_some() {
+                continue;
+            }
+            if let Err(err) = author::verify(&entry) {
+                warn!("left out a version from {}: {err}", from.to_hex());
                 continue;
             }
             self.clock.observe(entry.version, now);
@@ -1232,7 +1269,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
         for entry in new {
             let stored = StoredEntry {
                 entry: entry.clone(),
-                from: self.peer,
+                from: self.author.prefix(),
                 stored_at: now,
             };
             Self::insert(&txn, &stored)?;
@@ -1295,7 +1332,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
         let mem = instance
             .get_memory(&mut *wasm, "memory")
             .ok_or_else(|| anyhow::anyhow!("wasm doesn't export 'memory'"))?;
-        let entry_bytes = rmp_serde::to_vec(entry)?;
+        let entry_bytes = entry.program_bytes();
         let write_ptr = alloc_fn.call(&mut *wasm, entry_bytes.len() as i32)? as u32 as usize;
         mem.write(&mut *wasm, write_ptr, &entry_bytes)?;
 
@@ -1390,7 +1427,7 @@ mod tests {
         let mut env = RunEnvironment::new(
             std::path::Path::new(""),
             COUNTER_WAT.as_bytes(),
-            PeerPrefix([peer; 8]),
+            Author::from_secret([peer; 32]),
         )
         .unwrap();
         env.snapshot_interval = 3;
@@ -1398,19 +1435,33 @@ mod tests {
         env
     }
 
+    /// the peer entries made elsewhere arrive from
     const REMOTE: PeerPrefix = PeerPrefix([2; 8]);
+
+    /// who makes the entries made elsewhere
+    fn remote_author() -> Author {
+        Author::from_secret([2; 32])
+    }
+
+    fn signed(mut entry: Entry, by: &Author) -> Entry {
+        by.sign(&mut entry);
+        entry
+    }
 
     /// an entry created elsewhere, as it would arrive from a peer
     fn remote(when: u64, kind: &str) -> Entry {
         let id = EntryId::new(when, fastrand::u16(..), fastrand::u16(..));
-        Entry {
+        let entry = Entry {
             id,
             version: id,
-            author: REMOTE,
+            author: PeerPrefix::default(),
             kind: kind.into(),
             values: vec![],
             void: false,
-        }
+            quorum: 0,
+            signature: None,
+        };
+        signed(entry, &remote_author())
     }
 
     /// a later version of `target`, published `secs` after it
@@ -1419,17 +1470,19 @@ mod tests {
     }
 
     fn remote_void(target: &Entry) -> Entry {
-        Entry {
+        let void = Entry {
             version: later(target, 1),
             kind: String::new(),
+            values: vec![],
             void: true,
             ..target.clone()
-        }
+        };
+        signed(void, &remote_author())
     }
 
     /// the counter program counts entries and records the encoded size of the last one
     fn size_of(entry: &Entry) -> u64 {
-        rmp_serde::to_vec(entry).unwrap().len() as u64
+        entry.program_bytes().len() as u64
     }
 
     fn state<S: Store>(env: &RunEnvironment<S>) -> serde_json::Value {
@@ -1445,7 +1498,7 @@ mod tests {
             RunEnvironment::<MemStore>::new(
                 std::path::Path::new(""),
                 COUNTER_WAT.as_bytes(),
-                PeerPrefix([1; 8]),
+                Author::from_secret([1; 32]),
             )
             .unwrap()
             .program_id()
@@ -1517,9 +1570,12 @@ mod tests {
     fn disk_backend_scenario<S: Store + 'static>() {
         let dir = tempfile::tempdir().unwrap();
         let open = || {
-            let mut env =
-                RunEnvironment::<S>::new(dir.path(), COUNTER_WAT.as_bytes(), PeerPrefix([1; 8]))
-                    .unwrap();
+            let mut env = RunEnvironment::<S>::new(
+                dir.path(),
+                COUNTER_WAT.as_bytes(),
+                Author::from_secret([1; 32]),
+            )
+            .unwrap();
             env.snapshot_interval = 2;
             env
         };
@@ -1581,7 +1637,7 @@ mod tests {
         let a = env.add("a".into(), vec![], None).unwrap();
         let b = env.add("b".into(), vec![], None).unwrap();
         assert!(b.id > a.id);
-        assert_eq!(a.author, PeerPrefix([1; 8]));
+        assert_eq!(a.author, Author::from_secret([1; 32]).prefix());
         // an entry from a peer whose clock is ahead pushes ours
         let ahead = remote(now_secs() + 30, "c");
         env.store_log(vec![ahead.clone()], REMOTE).unwrap();
@@ -1600,6 +1656,7 @@ mod tests {
             kind: "f".into(),
             ..d.clone()
         };
+        let future = signed(future, env.author());
         env.store_log(vec![future.clone()], REMOTE).unwrap();
         env.catch_up().unwrap();
         let (edit, _) = env.edit(d.id, "g".into(), vec![]).unwrap();
@@ -1686,7 +1743,7 @@ mod tests {
         // every version is kept, and any can be brought back
         let history = env.history(b.id).unwrap();
         assert_eq!(history.len(), 3);
-        assert!(history.iter().all(|v| v.from == PeerPrefix([1; 8])));
+        assert!(history.iter().all(|v| v.from == env.peer()));
         assert!(history[2].entry.void);
         let (b3, _) = env.revert(b.id, &b.version_key()).unwrap();
         assert_eq!(b3.kind, "bb");
@@ -1721,11 +1778,13 @@ mod tests {
         assert_eq!(froms, vec![PeerPrefix([3; 8]), REMOTE]);
 
         // concurrent edits: the one published last wins everywhere, whatever the arrival order
-        let edit = |author: u8, kind: &str, secs: u64| Entry {
-            version: later(&a, secs),
-            author: PeerPrefix([author; 8]),
-            kind: kind.into(),
-            ..a.clone()
+        let edit = |author: u8, kind: &str, secs: u64| {
+            let edit = Entry {
+                version: later(&a, secs),
+                kind: kind.into(),
+                ..a.clone()
+            };
+            signed(edit, &Author::from_secret([author; 32]))
         };
         env.store_log(vec![edit(7, "from-7", 5)], REMOTE).unwrap();
         env.catch_up().unwrap();
@@ -1760,6 +1819,31 @@ mod tests {
     }
 
     #[test]
+    fn unsigned_and_forged_versions_are_left_out() {
+        let mut env = env(1);
+        let good = remote(crate::UNSIGNED_UNTIL + 10, "a");
+        let mut unsigned = remote(crate::UNSIGNED_UNTIL + 20, "b");
+        unsigned.signature = None;
+        let mut tampered = remote(crate::UNSIGNED_UNTIL + 30, "c");
+        tampered.kind = "cc".into();
+        // signed by its sender, but naming someone else as its author
+        let mut forged = remote(crate::UNSIGNED_UNTIL + 40, "d");
+        Author::from_secret([9; 32]).sign(&mut forged);
+        forged.author = remote_author().prefix();
+        let old = Entry {
+            signature: None,
+            ..remote(1000, "e")
+        };
+        let accepted = env
+            .store_log(
+                vec![good.clone(), unsigned, tampered, forged, old.clone()],
+                REMOTE,
+            )
+            .unwrap();
+        assert_eq!(accepted, vec![Key::of(&good), Key::of(&old)]);
+    }
+
+    #[test]
     fn stores_with_counted_versions_are_migrated() {
         let db = MemStore::default();
         let old = |id: EntryId, version: u32, kind: &str| {
@@ -1779,13 +1863,15 @@ mod tests {
         let (a, b) = (EntryId::new(10, 0, 0), EntryId::new(20, 0, 0));
         {
             let txn = db.write().unwrap();
+            // the log was in the entries table then
             for (key, value) in [old(a, 0, "a"), old(b, 0, "b"), old(b, 1, "bb")] {
-                txn.put(Table::Log, &key, &value).unwrap();
+                txn.put(Table::Entries, &key, &value).unwrap();
             }
             txn.commit().unwrap();
         }
         let db = Arc::new(db);
-        assert!(RunEnvironment::<MemStore>::migrate(&db).unwrap());
+        let author = Author::from_secret([1; 32]);
+        assert!(RunEnvironment::<MemStore>::migrate(&db, &author).unwrap());
         let txn = db.read().unwrap();
         assert_eq!(txn.scan(Table::Log, &[]).unwrap().len(), 3);
         let versions = versions(&txn, b).unwrap();
@@ -1795,7 +1881,49 @@ mod tests {
         assert_eq!(versions[1].entry.version, EntryId(b.0 + 1));
         drop(txn);
         // once
-        assert!(!RunEnvironment::<MemStore>::migrate(&db).unwrap());
+        assert!(!RunEnvironment::<MemStore>::migrate(&db, &author).unwrap());
+    }
+
+    #[test]
+    fn stores_with_the_log_in_the_entries_table_are_migrated() {
+        let db = MemStore::default();
+        let me = Author::from_secret([1; 32]);
+        let mine = Entry {
+            author: me.prefix(),
+            signature: None,
+            ..remote(10, "mine")
+        };
+        let theirs = Entry {
+            signature: None,
+            ..remote(20, "theirs")
+        };
+        {
+            let txn = db.write().unwrap();
+            for entry in [&mine, &theirs] {
+                let stored = StoredEntry {
+                    entry: entry.clone(),
+                    from: REMOTE,
+                    stored_at: 0,
+                };
+                let bytes = rmp_serde::to_vec(&stored).unwrap();
+                txn.put(Table::Entries, &entry.version_key(), &bytes)
+                    .unwrap();
+            }
+            txn.put(Table::Meta, META_FORMAT, &[1]).unwrap();
+            txn.commit().unwrap();
+        }
+        let db = Arc::new(db);
+        assert!(RunEnvironment::<MemStore>::migrate(&db, &me).unwrap());
+        let txn = db.read().unwrap();
+        assert_eq!(txn.scan(Table::Log, &[]).unwrap().len(), 2);
+        // the versions made here are signed now, others' are left to their authors
+        let mine = &versions(&txn, mine.id).unwrap()[0].entry;
+        assert!(mine.signature.is_some());
+        assert_eq!(crate::verify(mine), Ok(()));
+        let theirs = &versions(&txn, theirs.id).unwrap()[0].entry;
+        assert!(theirs.signature.is_none());
+        drop(txn);
+        assert!(!RunEnvironment::<MemStore>::migrate(&db, &me).unwrap());
     }
 
     #[test]

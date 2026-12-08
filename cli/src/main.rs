@@ -105,8 +105,8 @@ type Env = RunEnvironment<MdbxStore>;
 fn load_env(cli: &Cli) -> anyhow::Result<(Env, Vec<u8>)> {
     let wasm = std::fs::read(&cli.filename)?;
     let secret = ribolita_node::net::load_or_create_secret(&cli.dir)?;
-    let peer = ribolita_node::net::prefix_of(&secret.public());
-    Ok((RunEnvironment::new(&cli.dir, &wasm, peer)?, wasm))
+    let author = ribolita_node::net::author_of(&secret);
+    Ok((RunEnvironment::new(&cli.dir, &wasm, author)?, wasm))
 }
 
 fn print_report(report: &ApplyReport) -> anyhow::Result<()> {

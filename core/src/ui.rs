@@ -376,7 +376,6 @@ fn ui_linker<S: Store + 'static>(engine: &wasmtime::Engine) -> Result<Linker<UiD
 mod tests {
     use super::*;
     use crate::{MemStore, RunError};
-    use ribolita_common::entry::PeerPrefix;
 
     /// A program whose UI handlers send a fixed message; whose hello asks for an entry; whose
     /// action handler echoes the action back (which isn't a valid message), reports an error,
@@ -420,7 +419,7 @@ mod tests {
         RunEnvironment::new(
             std::path::Path::new(""),
             UI_WAT.as_bytes(),
-            PeerPrefix([1; 8]),
+            crate::Author::from_secret([1; 32]),
         )
         .unwrap()
     }
@@ -496,7 +495,7 @@ mod tests {
         let env = RunEnvironment::<MemStore>::new(
             std::path::Path::new(""),
             crate::testing::COUNTER_WAT.as_bytes(),
-            PeerPrefix([1; 8]),
+            crate::Author::from_secret([1; 32]),
         )
         .unwrap();
         assert!(!env.has_ui());

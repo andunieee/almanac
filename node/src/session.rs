@@ -123,18 +123,22 @@ pub async fn sync_session<S: Store + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ribolita::{MemStore, Query, testing::COUNTER_WAT};
+    use ribolita::{Author, MemStore, Query, testing::COUNTER_WAT};
     use ribolita_common::entry::Entry;
 
+    fn author(peer: u8) -> Author {
+        Author::from_secret([peer; 32])
+    }
+
     fn prefix(peer: u8) -> PeerPrefix {
-        PeerPrefix([peer; 8])
+        author(peer).prefix()
     }
 
     fn env(peer: u8) -> SharedEnv<MemStore> {
         let mut env = RunEnvironment::new(
             std::path::Path::new(""),
             COUNTER_WAT.as_bytes(),
-            prefix(peer),
+            author(peer),
         )
         .unwrap();
         env.snapshot_interval = 50;

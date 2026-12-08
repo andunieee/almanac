@@ -385,7 +385,8 @@ impl RibolitaApp {
         let data_dir = data_dir.map(PathBuf::from).unwrap_or_else(default_data_dir);
         let secret = net::load_or_create_secret(&data_dir)?;
         let me = net::prefix_of(&secret.public());
-        let (library, problems) = Library::open(&data_dir.join("programs"), me)?;
+        let (library, problems) =
+            Library::open(&data_dir.join("programs"), net::author_of(&secret))?;
         let library = Arc::new(library);
         let book = Arc::new(Mutex::new(PeerBook::open(data_dir.join("peers.json"))?));
         for problem in problems {

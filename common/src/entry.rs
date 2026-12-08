@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json;
 
 /// Identifies a peer: the first 8 bytes of its iroh public key. On entries it says who made
-/// them, and on stored entries who they came from; both are only informative.
+/// them (which their signatures prove), and on stored entries who they came from.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct PeerPrefix(pub [u8; 8]);
@@ -224,6 +224,22 @@ pub struct Entry {
     pub values: Vec<(String, rmpv::Value)>,
     /// this version deletes the entry: it has no kind nor values, and isn't applied
     pub void: bool,
+    /// the version of the quorum its author made it under; 0 until there are quorums
+    #[serde(default)]
+    pub quorum: u64,
+    /// its author's signature of the rest; none on versions made before there were signatures
+    #[serde(default)]
+    pub signature: Option<Signature>,
+}
+
+/// An ed25519 signature of a version by its author, with the author's public key (its iroh
+/// key), which versions only name by its prefix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Signature {
+    #[serde(with = "serde_bytes")]
+    pub key: [u8; 32],
+    #[serde(with = "serde_bytes")]
+    pub bytes: [u8; 64],
 }
 
 /// Bytes of a version key: version, id, author, content hash.
@@ -245,6 +261,36 @@ impl Entry {
         key[16..24].copy_from_slice(&self.author.0);
         key[24..].copy_from_slice(&self.content_hash());
         key
+    }
+
+    /// What its author signs: everything but the signature, after a tag that keeps it from
+    /// passing for anything else signed with the same key.
+    pub fn signed_bytes(&self) -> Vec<u8> {
+        rmp_serde::to_vec(&(
+            "ribolita version",
+            self.id,
+            self.version,
+            self.author,
+            self.quorum,
+            &self.kind,
+            &self.values,
+            self.void,
+        ))
+        .expect("entries always encode")
+    }
+
+    /// How programs get it: without the quorum and the signature, which are no business of
+    /// theirs, so programs built before there were any still read it.
+    pub fn program_bytes(&self) -> Vec<u8> {
+        rmp_serde::to_vec(&(
+            self.id,
+            self.version,
+            self.author,
+            &self.kind,
+            &self.values,
+            self.void,
+        ))
+        .expect("entries always encode")
     }
 
     fn content_hash(&self) -> [u8; 8] {
@@ -528,7 +574,36 @@ mod tests {
             kind: "test".to_string(),
             values,
             void: false,
+            quorum: 0,
+            signature: None,
         }
+    }
+
+    #[test]
+    fn programs_read_entries_without_their_signatures() {
+        let signed = Entry {
+            quorum: 3,
+            signature: Some(Signature {
+                key: [1; 32],
+                bytes: [2; 64],
+            }),
+            ..entry(vec![("n".into(), Value::Integer(1.into()))])
+        };
+        let read: Entry = rmp_serde::from_slice(&signed.program_bytes()).unwrap();
+        assert_eq!(
+            read,
+            Entry {
+                quorum: 0,
+                signature: None,
+                ..signed.clone()
+            }
+        );
+        // the signature covers the quorum
+        let other = Entry {
+            quorum: 4,
+            ..signed.clone()
+        };
+        assert_ne!(signed.signed_bytes(), other.signed_bytes());
     }
 
     #[test]

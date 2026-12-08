@@ -5,9 +5,9 @@ use axum::{
     extract::{Path, Query, State as AxumState},
     http::{HeaderMap, header::AUTHORIZATION},
 };
-use ribolita::{MdbxStore, ProgramId, Query as EntriesQuery, RunEnvironment, RunError};
+use ribolita::{Author, MdbxStore, ProgramId, Query as EntriesQuery, RunEnvironment, RunError};
 use ribolita_common::{
-    entry::{EntryId, EntryOutput, PeerPrefix, entry_to_json},
+    entry::{EntryId, EntryOutput, entry_to_json},
     rmp_json,
 };
 use serde::{Deserialize, Serialize};
@@ -23,8 +23,8 @@ type Env = RunEnvironment<MdbxStore>;
 pub(crate) struct AppState {
     pub(crate) data_dir: PathBuf,
     pub(crate) api_keys: RwLock<HashMap<String, String>>,
-    /// entries created through the API are attributed to the server
-    pub(crate) author: PeerPrefix,
+    /// entries created through the API are the server's, signed with its key
+    pub(crate) author: Author,
     /// one open environment per program: databases can't be opened twice in a process, and
     /// entries of a program must be processed one at a time
     pub(crate) envs: Mutex<HashMap<String, Arc<Mutex<Env>>>>,
@@ -84,7 +84,8 @@ impl AppState {
         let program = programs::load_program(&self.data_dir, program_id)?;
         let wasm = std::fs::read(&program.wasm_path)
             .map_err(|e| ApiError::internal(format!("failed to read wasm: {e}")))?;
-        let env = Env::new(&program.dir, &wasm, self.author).map_err(ApiError::internal_anyhow)?;
+        let env = Env::new(&program.dir, &wasm, self.author.clone())
+            .map_err(ApiError::internal_anyhow)?;
         let env = Arc::new(Mutex::new(env));
         envs.insert(program_id.to_string(), env.clone());
         Ok(env)

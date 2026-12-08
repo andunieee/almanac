@@ -50,7 +50,7 @@ async fn main() -> anyhow::Result<()> {
     let app_state = Arc::new(api::AppState {
         data_dir: settings.data_dir,
         api_keys: tokio::sync::RwLock::new(api_keys),
-        author: ribolita_node::net::prefix_of(&secret.public()),
+        author: ribolita_node::net::author_of(&secret),
         envs: Default::default(),
         aliases: Default::default(),
         node_id: secret.public().to_string(),

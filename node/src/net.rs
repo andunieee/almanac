@@ -27,14 +27,14 @@ use iroh::{
     endpoint::{Connection, RecvStream, SendStream, presets},
 };
 use iroh_tickets::endpoint::EndpointTicket;
-use ribolita::{ApplyReport, ModuleHash, ProgramId, Store};
+use ribolita::{ApplyReport, Author, ModuleHash, ProgramId, Store};
 use ribolita_common::entry::PeerPrefix;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::session::{SharedEnv, SyncStats, read_frame, sync_session, write_frame};
 
-pub const ALPN: &[u8] = b"ribolita/sync/4";
+pub const ALPN: &[u8] = b"ribolita/sync/5";
 const RESYNC_INTERVAL: Duration = Duration::from_secs(60);
 /// How often the node's own address is refreshed, and BLE neighbours are looked at.
 const WATCH_INTERVAL: Duration = Duration::from_secs(5);
@@ -292,6 +292,11 @@ pub fn load_or_create_secret(dir: &Path) -> anyhow::Result<SecretKey> {
     let key = SecretKey::generate();
     std::fs::write(&path, key.to_bytes())?;
     Ok(key)
+}
+
+/// Who the versions made with `secret` are by: they're signed with it.
+pub fn author_of(secret: &SecretKey) -> Author {
+    Author::from_secret(secret.to_bytes())
 }
 
 /// What entries made or received here record about a peer: its key's first 8 bytes.
@@ -953,9 +958,12 @@ mod tests {
     use std::net::{Ipv4Addr, SocketAddr};
 
     fn env(peer: u8, entries: u64) -> SharedEnv<MemStore> {
-        let mut env =
-            RunEnvironment::new(std::path::Path::new(""), &program(0), PeerPrefix([peer; 8]))
-                .unwrap();
+        let mut env = RunEnvironment::new(
+            std::path::Path::new(""),
+            &program(0),
+            Author::from_secret([peer; 32]),
+        )
+        .unwrap();
         for i in 0..entries {
             env.add("k".into(), vec![], Some(100 + i * 2 + peer as u64))
                 .unwrap();
