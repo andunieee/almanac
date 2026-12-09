@@ -3,7 +3,7 @@
 use anyhow::{Context, anyhow, bail};
 use hypereffect::client::{Client, ResolvedTree};
 use hypereffect::{Component, Map, RendererMessage};
-use ribolita::{ProgramId, RunEnvironment, Store, UiOutput, UiSession};
+use rigatonn::{ProgramId, RunEnvironment, Store, UiOutput, UiSession};
 use serde_json::Value;
 use std::io::{BufRead, Write};
 

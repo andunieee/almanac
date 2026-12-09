@@ -1,4 +1,4 @@
-//! The bridge to the Java side (`ribolita.android.RibolitaActivity`).
+//! The bridge to the Java side (`rigatonn.android.RigatonnActivity`).
 //!
 //! Rust asks with `activity.request(op, id, data)` and Java answers, on its own time, through the
 //! static native `Native.result(id, data, error)`. The activity also reports the window insets
@@ -185,7 +185,7 @@ fn release_text_focus() {
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_ribolita_android_Native_result(
+pub extern "system" fn Java_rigatonn_android_Native_result(
     mut unowned_env: EnvUnowned<'_>,
     _class: JClass<'_>,
     id: i64,
@@ -212,7 +212,7 @@ pub extern "system" fn Java_ribolita_android_Native_result(
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_ribolita_android_Native_insets(
+pub extern "system" fn Java_rigatonn_android_Native_insets(
     _env: EnvUnowned<'_>,
     _class: JClass<'_>,
     left: f32,

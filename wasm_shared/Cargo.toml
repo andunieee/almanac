@@ -1,10 +1,10 @@
 [package]
-name = "ribolita_wasm_shared"
+name = "rigatonn_wasm_shared"
 version.workspace = true
 edition.workspace = true
 
 [dependencies]
-ribolita_common = { path = "../common" }
+rigatonn_common = { path = "../common" }
 serde = { workspace = true }
 rmp-serde = { workspace = true }
 rmpv = { workspace = true, features = ["with-serde"] }

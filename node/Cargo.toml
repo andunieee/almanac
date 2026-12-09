@@ -1,5 +1,5 @@
 [package]
-name = "ribolita_node"
+name = "rigatonn_node"
 version.workspace = true
 edition.workspace = true
 
@@ -16,15 +16,15 @@ iroh-tickets = "1"
 iroh-mdns-address-lookup = "0.6"
 iroh-ble-transport = { version = "0.5.1-beta.7", optional = true }
 n0-future = "0.3"
-ribolita = { path = "../core", default-features = false }
-ribolita_common = { path = "../common" }
+rigatonn = { path = "../core", default-features = false }
+rigatonn_common = { path = "../common" }
 rmp-serde = { workspace = true }
 serde_bytes = "0.11"
 tokio = { workspace = true }
 serde = { workspace = true }
 
 [dev-dependencies]
-ribolita = { path = "../core", default-features = false, features = ["backend-redb"] }
+rigatonn = { path = "../core", default-features = false, features = ["backend-redb"] }
 rmpv = { workspace = true }
 serde_json = { workspace = true }
 tempfile = "3"

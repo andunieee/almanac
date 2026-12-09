@@ -250,7 +250,7 @@ impl Client {
     pub fn new() -> Self {
         let http = reqwest::Client::builder()
             .timeout(TIMEOUT)
-            .user_agent(concat!("ribolita-server/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("rigatonn-server/", env!("CARGO_PKG_VERSION")))
             .build()
             .expect("the http client builds");
         Client { http }

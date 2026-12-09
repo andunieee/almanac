@@ -1,8 +1,8 @@
 use anyhow::anyhow;
-use ribolita_common::{entry::Entry, key::KeyPart, key_path, value};
+use rigatonn_common::{entry::Entry, key::KeyPart, key_path, value};
 use rmpv::Value;
 
-use ribolita_wasm_shared::{
+use rigatonn_wasm_shared::{
     StateError,
     logger::Logger,
     return_err, state_get, state_incr, state_push, state_set,

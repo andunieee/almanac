@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use app_core::testing;
 use freya::prelude::*;
 use freya_testing::{TestingNode, TestingRunner};
-use ribolita_app::Options;
+use rigatonn_app::Options;
 
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -81,7 +81,7 @@ fn counts_through_rust() {
         name: Some("Desk".into()),
     };
     let (mut test, _) = TestingRunner::new(
-        ribolita_app::app,
+        rigatonn_app::app,
         (720., 1400.).into(),
         move |runner| runner.provide_root_context(move || options.clone()),
         1.,

@@ -1,4 +1,4 @@
-package ribolita.android;
+package rigatonn.android;
 
 import android.Manifest;
 import android.app.NativeActivity;
@@ -50,13 +50,13 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * The app's activity. The UI and everything it does are native code (libribolita_app, started by
+ * The app's activity. The UI and everything it does are native code (librigatonn_app, started by
  * NativeActivity in `android_main`); this does what it can't do from there: the window insets,
  * the multicast lock for mDNS, the device's name, whether a VPN is on, Bluetooth's permissions,
  * picking files, the camera and the clipboard. Rust asks through {@link #request} and gets its
  * answer through {@link Native#result}; camera frames go to {@link Native#cameraFrame}.
  */
-public class RibolitaActivity extends NativeActivity {
+public class RigatonnActivity extends NativeActivity {
     static final int REQ_BLUETOOTH = 1;
     static final int REQ_PICK = 2;
     static final int REQ_CAMERA = 3;
@@ -70,7 +70,7 @@ public class RibolitaActivity extends NativeActivity {
     static {
         // NativeActivity opens the same library (android.app.lib_name) for android_main; loading
         // it here first lets the JVM find Native's methods.
-        System.loadLibrary("ribolita_app");
+        System.loadLibrary("rigatonn_app");
     }
 
     /** The requests waiting on the user, by kind. */
@@ -105,7 +105,7 @@ public class RibolitaActivity extends NativeActivity {
         cameraThread = Executors.newSingleThreadExecutor();
         // mDNS needs multicast, which Android filters out unless asked
         WifiManager wifi = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
-        WifiManager.MulticastLock lock = wifi.createMulticastLock("ribolita-mdns");
+        WifiManager.MulticastLock lock = wifi.createMulticastLock("rigatonn-mdns");
         lock.setReferenceCounted(false);
         lock.acquire();
         edgeToEdge();
@@ -235,7 +235,7 @@ public class RibolitaActivity extends NativeActivity {
                 break;
             case "copy": {
                 ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-                clipboard.setPrimaryClip(ClipData.newPlainText("Ribolita", new String(data, StandardCharsets.UTF_8)));
+                clipboard.setPrimaryClip(ClipData.newPlainText("Rigatonn", new String(data, StandardCharsets.UTF_8)));
                 reply(id, new byte[0]);
                 break;
             }

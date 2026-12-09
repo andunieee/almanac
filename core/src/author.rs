@@ -1,7 +1,7 @@
 use crate::ledger::{Config, SignedConfig};
 use crate::program::LedgerId;
 use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
-use ribolita_common::entry::{Entry, EntryId, PeerPrefix, Signature};
+use rigatonn_common::entry::{Entry, EntryId, PeerPrefix, Signature};
 
 /// Who makes the versions made here: a device, by its ed25519 key (its iroh key), which signs
 /// them, and the configs of the ledgers it leads.

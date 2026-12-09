@@ -3,8 +3,8 @@
 
 use crate::view::{Input, Renderer, UiView};
 use hypereffect::{Action, Map, ServerMessage};
-use ribolita::{ProgramId, RunEnvironment, Store, UiError, UiOutput, UiSession};
-use ribolita_node::SharedEnv;
+use rigatonn::{ProgramId, RunEnvironment, Store, UiError, UiOutput, UiSession};
+use rigatonn_node::SharedEnv;
 use std::{
     sync::{Arc, Mutex, MutexGuard, Weak, mpsc},
     thread,

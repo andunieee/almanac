@@ -1,4 +1,4 @@
-//! Runs a sync session (see [`ribolita::sync`]) over any byte stream.
+//! Runs a sync session (see [`rigatonn::sync`]) over any byte stream.
 //!
 //! Frames are a little-endian `u32` length followed by messagepack. Peers alternate [`Turn`]s,
 //! the initiator first. A peer that receives an empty turn and has nothing left to send ends
@@ -7,9 +7,9 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-use ribolita::sync::{self, Key, Turn};
-use ribolita::{RunEnvironment, Store};
-use ribolita_common::entry::PeerPrefix;
+use rigatonn::sync::{self, Key, Turn};
+use rigatonn::{RunEnvironment, Store};
+use rigatonn_common::entry::PeerPrefix;
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
@@ -123,11 +123,11 @@ pub async fn sync_session<S: Store + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ribolita::{
+    use rigatonn::{
         Author, MemStore, Query,
         testing::{COUNTER_WAT, PROGRAM, modules},
     };
-    use ribolita_common::entry::Entry;
+    use rigatonn_common::entry::Entry;
 
     fn author(peer: u8) -> Author {
         Author::from_secret([peer; 32])
@@ -139,7 +139,7 @@ mod tests {
 
     fn env(peer: u8) -> SharedEnv<MemStore> {
         // all in the same ledger, which peer 1 leads
-        let ledger = ribolita::testing::ledger(&author(1), COUNTER_WAT.as_bytes());
+        let ledger = rigatonn::testing::ledger(&author(1), COUNTER_WAT.as_bytes());
         let mut env = RunEnvironment::join(
             std::path::Path::new(""),
             &modules(COUNTER_WAT.as_bytes()),

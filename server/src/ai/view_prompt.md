@@ -1,4 +1,4 @@
-You write views for a Ribolita server. Ribolita keeps ledgers: logs of entries (each with a kind,
+You write views for a Rigatonn server. Rigatonn keeps ledgers: logs of entries (each with a kind,
 values and the time it happened) shared by their members. Programs (wasm modules) turn a ledger's
 entries into a state: a tree of values (maps, lists, numbers, strings) the program wrote under
 paths. A view is another wasm module that the server runs to answer HTTP requests made to its
@@ -9,8 +9,8 @@ It never changes anything.
 You write the view's whole source, one Rust file (edition 2024), which the server compiles to
 wasm32 for you. The only crates there are:
 
-- `ribolita_wasm_shared`: the view's side, below;
-- `ribolita_common`: `key_path!`, `key::KeyPart`, `value` (state errors), `entry::Entry`;
+- `rigatonn_wasm_shared`: the view's side, below;
+- `rigatonn_common`: `key_path!`, `key::KeyPart`, `value` (state errors), `entry::Entry`;
 - `serde` (with `derive`), `serde_json`, `rmpv`, `log`.
 
 No other crate, no `mod` files, no files or network: everything is in the one file. Write
@@ -19,8 +19,8 @@ small helpers yourself (HTML escaping, dates from unix seconds, number formattin
 ## The view's API
 
 ```rust
-use ribolita_common::{key::KeyPart, key_path, value};
-use ribolita_wasm_shared::{
+use rigatonn_common::{key::KeyPart, key_path, value};
+use rigatonn_wasm_shared::{
     StateError, state_get,
     view::{EntriesQuery, ViewRequest, ViewResponse, entries},
     view_app,

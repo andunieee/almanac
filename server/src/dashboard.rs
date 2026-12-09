@@ -22,7 +22,7 @@ use hypereffect::{
     vtree::{self, Node},
 };
 use hyperserve::{Identity, PublicKey, Session};
-use ribolita_common::entry::to_hex;
+use rigatonn_common::entry::to_hex;
 use std::{
     collections::BTreeMap,
     path::Path,
@@ -81,7 +81,7 @@ struct Request {
 impl Pairing {
     /// A code for `key` to show, which an admin sees beside it.
     fn request(&self, key: &str) -> String {
-        let now = ribolita::now_secs();
+        let now = rigatonn::now_secs();
         let mut requests = self.requests.lock().unwrap();
         requests.retain(|r| now.saturating_sub(r.at) < PAIRING_TTL);
         if let Some(request) = requests.iter().find(|r| r.key == key) {
@@ -104,7 +104,7 @@ impl Pairing {
     }
 
     fn list(&self) -> Vec<Request> {
-        let now = ribolita::now_secs();
+        let now = rigatonn::now_secs();
         let mut requests = self.requests.lock().unwrap();
         requests.retain(|r| now.saturating_sub(r.at) < PAIRING_TTL);
         requests.clone()
@@ -130,7 +130,7 @@ pub fn identity(data_dir: &Path) -> anyhow::Result<Identity> {
 }
 
 pub async fn serve_http(listener: std::net::TcpListener, shared: Arc<Shared>) {
-    let result = hyperserve::http::serve_on("ribolita dashboard", listener, &Default::default(), {
+    let result = hyperserve::http::serve_on("rigatonn dashboard", listener, &Default::default(), {
         move |session: Session| {
             let shared = shared.clone();
             async move { run(session, shared).await }
@@ -143,7 +143,7 @@ pub async fn serve_http(listener: std::net::TcpListener, shared: Arc<Shared>) {
 }
 
 pub async fn serve_iroh(identity: Identity, shared: Arc<Shared>) {
-    let result = hyperserve::iroh::serve("ribolita dashboard", identity, move |session| {
+    let result = hyperserve::iroh::serve("rigatonn dashboard", identity, move |session| {
         let shared = shared.clone();
         async move { run(session, shared).await }
     })
@@ -332,7 +332,7 @@ impl Dashboard {
         let code = self.shared.pairing.request(&key);
         let setup = self.shared.pairing.setup.lock().unwrap().is_some();
         vtree::column("main").children([
-            vtree::text("title").variant("h1").text("ribolita server"),
+            vtree::text("title").variant("h1").text("rigatonn server"),
             vtree::text("pair-about").text(
                 "This device isn't an admin of this server yet. An admin lets it in from the \
                  dashboard's Admins tab, where this code shows:",
@@ -395,7 +395,7 @@ impl Dashboard {
     fn dashboard(&self) -> Node {
         let settings = self.shared.state.settings.get();
         vtree::column("main").children([
-            vtree::text("title").variant("h1").text("ribolita server"),
+            vtree::text("title").variant("h1").text("rigatonn server"),
             vtree::text("subtitle").variant("caption").text(format!(
                 "{} · node {}",
                 self.shared.state.name, self.shared.state.node.node_id
@@ -1116,7 +1116,7 @@ impl Dashboard {
             key: settings::random_hex(32),
             ledgers: (!ledger.is_empty()).then(|| vec![ledger]),
             write: flag(action, "key_new.write"),
-            created: ribolita::now_secs(),
+            created: rigatonn::now_secs(),
         };
         let result = self.shared.state.settings.change(|s| {
             s.api_keys.push(key);
@@ -1282,7 +1282,7 @@ fn view_fields(view: &View, users: &[User]) -> Value {
 impl App for Dashboard {
     fn hello(&mut self, out: &mut Outbox, _hello: &Map<String, Value>) {
         out.metadata(hypereffect::Metadata {
-            name: Some("ribolita server".into()),
+            name: Some("rigatonn server".into()),
             ..Default::default()
         });
         out.signal(json!({ "tab": "tab-server", "view_new": {}, "user_new": {}, "key_new": { "ledger": "", "write": false }, "admin_new": {}, "pair": {}, "ai_new": { "preset": "anthropic", "wire": "openai" }, "writer": { "target": "", "ledger": "", "program": "" } }));
@@ -1660,7 +1660,7 @@ impl Dashboard {
         let model = match settings.ai.current() {
             _ if !self.shared.sdk.join("externs").exists() => format!(
                 "Views can't be compiled here yet: build the view SDK with `just view-sdk`, \
-                 and give the server its path in RIBOLITA_VIEW_SDK (it looks in {}).",
+                 and give the server its path in RIGATONN_VIEW_SDK (it looks in {}).",
                 self.shared.sdk.display()
             ),
             Some(p) => format!("{} on {} writes it", p.model, p.name()),

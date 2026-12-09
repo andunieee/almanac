@@ -1,5 +1,5 @@
 [package]
-name = "ribolita_server"
+name = "rigatonn_server"
 version.workspace = true
 edition.workspace = true
 
@@ -10,9 +10,9 @@ axum = "0.8"
 envy = "0.4"
 maud = "0.26"
 rand = "0.8"
-ribolita = { path = "../core" }
-ribolita_common = { path = "../common" }
-ribolita_node = { path = "../node" }
+rigatonn = { path = "../core" }
+rigatonn_common = { path = "../common" }
+rigatonn_node = { path = "../node" }
 iroh = "1.3"
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }

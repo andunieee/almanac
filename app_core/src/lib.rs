@@ -1,11 +1,11 @@
-//! Everything the Ribolita app does, behind the interface its UI calls. It holds any number of
+//! Everything the Rigatonn app does, behind the interface its UI calls. It holds any number of
 //! ledgers (logs their members share, which the programs each one runs build their states
 //! from): founded here with a program from a file, or joined from a member, which brings the
 //! programs' WASM along. It runs the UI of the selected ledger's program (any of them), resolving
 //! the hypereffect elements it sends into widgets for the UI to draw,
 //! keeps every ledger in sync with its other members, and changes the configs of those this
 //! device leads. The UI draws [`AppView`]s and the other views, and reports what the user does
-//! with [`RibolitaApp::input`] and the rest.
+//! with [`RigatonnApp::input`] and the rest.
 
 mod engine;
 mod peers;
@@ -18,18 +18,18 @@ pub use view::{Input, UiView, Widget};
 
 use iroh::PublicKey;
 use peers::{PeerBook, SourceKind};
-use ribolita::{
+use rigatonn::{
     LedgerId, Member, Modules, ProgramId, Query, RedbStore, Rule, RunError, entry_values, now_secs,
 };
-use ribolita_common::entry::{EntryId, PeerPrefix, StoredEntry};
-use ribolita_common::{rmp_json, ui::EntryValues};
-use ribolita_node::{
+use rigatonn_common::entry::{EntryId, PeerPrefix, StoredEntry};
+use rigatonn_common::{rmp_json, ui::EntryValues};
+use rigatonn_node::{
     library::lock,
     net::{self, Host},
 };
 
-pub type Library = ribolita_node::Library<RedbStore>;
-pub type Ledger = ribolita_node::Ledger<RedbStore>;
+pub type Library = rigatonn_node::Library<RedbStore>;
+pub type Ledger = rigatonn_node::Ledger<RedbStore>;
 use std::{
     collections::HashSet,
     path::PathBuf,
@@ -424,7 +424,7 @@ impl Shared {
     fn reconfigure(
         self: &Arc<Self>,
         id: &LedgerId,
-        change: impl FnOnce(&mut ribolita::Config),
+        change: impl FnOnce(&mut rigatonn::Config),
         modules: Modules,
     ) -> Result<usize, AppError> {
         let report = self.library.reconfigure(id, change, modules)?;
@@ -481,11 +481,11 @@ impl Shared {
     }
 }
 
-pub struct RibolitaApp {
+pub struct RigatonnApp {
     shared: Arc<Shared>,
 }
 
-impl RibolitaApp {
+impl RigatonnApp {
     /// Opens the app's data (under `data_dir`, or the platform's place for it), and starts the
     /// UI of the selected ledger's program and the sync node. The device goes by `device_name`
     /// until it's renamed.
@@ -561,7 +561,7 @@ impl RibolitaApp {
                 .spawn(move || handle_node_events(events, &shared))
                 .map_err(anyhow::Error::from)?;
         }
-        Ok(Arc::new(RibolitaApp { shared }))
+        Ok(Arc::new(RigatonnApp { shared }))
     }
 
     pub fn view(&self) -> AppView {
@@ -996,7 +996,7 @@ impl RibolitaApp {
     /// through the selected program.
     pub fn revert_entry(&self, id: String, version: String) -> Result<(), AppError> {
         let (program, run) = self.shared.current_run()?;
-        let key = ribolita_common::entry::from_hex(&version)
+        let key = rigatonn_common::entry::from_hex(&version)
             .ok_or_else(|| failed("That's not a version."))?;
         program.env().revert(&run, parse_id(&id)?, &key)?;
         self.shared.changed_entries(&program.id, true);
@@ -1040,7 +1040,7 @@ impl RibolitaApp {
         // those added or met, and the members of the ledgers here, connected or not
         let me = shared.node.node_id;
         let programs = shared.library.list();
-        let configs: Vec<ribolita::Config> = programs.iter().map(|p| p.config()).collect();
+        let configs: Vec<rigatonn::Config> = programs.iter().map(|p| p.config()).collect();
         let mut ids: Vec<PublicKey> = book.saved.iter().map(|p| p.id).collect();
         for config in &configs {
             for member in &config.members {
@@ -1060,7 +1060,7 @@ impl RibolitaApp {
                 let saved = book.get(&id);
                 let key = id.as_bytes();
                 let via = connected.get(&id);
-                let member_of: Vec<&ribolita::Config> =
+                let member_of: Vec<&rigatonn::Config> =
                     configs.iter().filter(|c| c.is_member(key)).collect();
                 // the open ledger's leader names it first
                 let given = member_of
@@ -1185,7 +1185,7 @@ impl RibolitaApp {
     }
 }
 
-impl RibolitaApp {
+impl RigatonnApp {
     fn program(&self, id: &str) -> Result<Arc<Ledger>, AppError> {
         self.shared
             .library
@@ -1278,7 +1278,7 @@ impl RibolitaApp {
             stored_at,
         } = stored;
         VersionView {
-            key: ribolita_common::entry::to_hex(&entry.version_key()),
+            key: rigatonn_common::entry::to_hex(&entry.version_key()),
             number,
             published_text: local_time(entry.version.secs()),
             values: values_json(&entry.values),
@@ -1438,7 +1438,7 @@ fn name_of(shared: &Shared, program: &LedgerId) -> String {
 }
 
 /// What a ledger is called, or a few characters of its id if it has no name.
-fn ledger_name(config: &ribolita::Config) -> String {
+fn ledger_name(config: &rigatonn::Config) -> String {
     if config.name.trim().is_empty() {
         config.ledger.short()
     } else {
@@ -1505,5 +1505,5 @@ fn default_data_dir() -> PathBuf {
     dirs::data_local_dir()
         .or_else(dirs::home_dir)
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("ribolita")
+        .join("rigatonn")
 }

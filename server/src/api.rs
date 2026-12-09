@@ -14,15 +14,15 @@ use axum::{
     extract::{Path, Query, State as AxumState},
     http::{HeaderMap, header::AUTHORIZATION},
 };
-use ribolita::{
+use rigatonn::{
     ApplyReport, Config, LedgerId, MdbxStore, Member, Modules, ProgramId, Query as EntriesQuery,
     Rule, RunEnvironment, RunError,
 };
-use ribolita_common::{
+use rigatonn_common::{
     entry::{EntryId, EntryOutput, entry_to_json, from_hex, to_hex},
     rmp_json,
 };
-use ribolita_node::{Ledger, Library, net};
+use rigatonn_node::{Ledger, Library, net};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 

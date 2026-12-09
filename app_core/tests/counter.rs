@@ -3,7 +3,7 @@
 //! they changed.
 
 use app_core::{Engine, Input, Widget, testing::example};
-use ribolita::{
+use rigatonn::{
     Author, MemStore, RunEnvironment,
     testing::{PROGRAM, ledger, modules},
 };

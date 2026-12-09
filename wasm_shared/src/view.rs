@@ -1,4 +1,4 @@
-//! A view's side (see [`ribolita_common::view`] for the whole picture): a function from a
+//! A view's side (see [`rigatonn_common::view`] for the whole picture): a function from a
 //! [`ViewRequest`] to a [`ViewResponse`], exported with [`view_app!`](crate::view_app):
 //!
 //! ```ignore
@@ -7,14 +7,14 @@
 //!     ViewResponse::html(format!("<h1>{total}</h1>"))
 //! }
 //!
-//! ribolita_wasm_shared::view_app!(report);
+//! rigatonn_wasm_shared::view_app!(report);
 //! ```
 //!
 //! It reads the state of the program it's set up with through [`state_get`](crate::state_get),
 //! as programs do, and entries through [`entries`].
 
-pub use ribolita_common::view::{EntriesQuery, ViewRequest, ViewResponse};
-use ribolita_common::{ROW_COUNT_BYTES, entry::Entry};
+pub use rigatonn_common::view::{EntriesQuery, ViewRequest, ViewResponse};
+use rigatonn_common::{ROW_COUNT_BYTES, entry::Entry};
 use std::alloc::{Layout, dealloc};
 
 #[link(wasm_import_module = "env")]
@@ -69,7 +69,7 @@ pub unsafe fn take(ptr: *mut u8, len: usize) -> Option<ViewRequest> {
 #[macro_export]
 macro_rules! view_app {
     ($handler:path) => {
-        mod __ribolita_view {
+        mod __rigatonn_view {
             use super::*;
 
             static LOGGER: $crate::logger::Logger = $crate::logger::Logger;

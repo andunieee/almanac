@@ -24,9 +24,9 @@ use axum::{
     },
 };
 use hypereffect::{RendererMessage, client::Client as Canvas};
-use ribolita::{MdbxStore, ProgramId};
-use ribolita_common::view::EntriesQuery;
-use ribolita_node::Ledger;
+use rigatonn::{MdbxStore, ProgramId};
+use rigatonn_common::view::EntriesQuery;
+use rigatonn_node::Ledger;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeSet, HashMap},
@@ -420,7 +420,7 @@ impl Conversation {
                     let entries = views::entries(&ledger, &query).map_err(|e| e.to_string())?;
                     let json: Vec<_> = entries
                         .into_iter()
-                        .map(ribolita_common::entry::entry_to_json)
+                        .map(rigatonn_common::entry::entry_to_json)
                         .collect();
                     Ok(serde_json::to_string_pretty(&json).unwrap_or_default())
                 })

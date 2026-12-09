@@ -1,4 +1,4 @@
-//! A Ribolita peer that runs as a server: the same as the apps' (it holds ledgers, founds them or
+//! A Rigatonn peer that runs as a server: the same as the apps' (it holds ledgers, founds them or
 //! joins them, and syncs them with their other members over iroh), without their UI. On top:
 //!
 //! - an HTTP API (see `api`), for programs, with the API keys its admins make;
@@ -12,8 +12,8 @@ use axum::{
     extract::DefaultBodyLimit,
     routing::{any, get, post, put},
 };
-use ribolita::MdbxStore;
-use ribolita_node::{Library, net};
+use rigatonn::MdbxStore;
+use rigatonn_node::{Library, net};
 use serde::Deserialize;
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
@@ -97,10 +97,10 @@ fn default_name() -> String {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    // reads RIBOLITA_DATA_DIR, RIBOLITA_HOST, RIBOLITA_PORT, RIBOLITA_MDNS, RIBOLITA_NAME,
-    // RIBOLITA_ADMIN_PORT, RIBOLITA_ADMIN_IROH, RIBOLITA_ADMINS, RIBOLITA_PUBLIC_URL and
-    // RIBOLITA_VIEW_SDK
-    let settings: Settings = envy::prefixed("RIBOLITA_").from_env()?;
+    // reads RIGATONN_DATA_DIR, RIGATONN_HOST, RIGATONN_PORT, RIGATONN_MDNS, RIGATONN_NAME,
+    // RIGATONN_ADMIN_PORT, RIGATONN_ADMIN_IROH, RIGATONN_ADMINS, RIGATONN_PUBLIC_URL and
+    // RIGATONN_VIEW_SDK
+    let settings: Settings = envy::prefixed("RIGATONN_").from_env()?;
     let data_dir = settings.data_dir;
     std::fs::create_dir_all(&data_dir)?;
     let addr: SocketAddr = format!("{}:{}", settings.host, settings.port).parse()?;
@@ -143,7 +143,7 @@ async fn main() -> anyhow::Result<()> {
         .filter(|k| !k.is_empty())
     {
         key.parse::<hyperserve::PublicKey>()
-            .map_err(|e| anyhow::anyhow!("RIBOLITA_ADMINS: {key}: {e}"))?;
+            .map_err(|e| anyhow::anyhow!("RIGATONN_ADMINS: {key}: {e}"))?;
         settings_store
             .change(|s| {
                 if !s.admins.iter().any(|a| a.key == key) {

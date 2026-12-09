@@ -8,7 +8,7 @@ use argon2::{
     password_hash::{SaltString, rand_core::OsRng as PasswordRng},
 };
 use rand::{RngCore, rngs::OsRng};
-use ribolita_common::entry::to_hex;
+use rigatonn_common::entry::to_hex;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -241,7 +241,7 @@ impl Store {
                 key,
                 ledgers: None,
                 write: true,
-                created: ribolita::now_secs(),
+                created: rigatonn::now_secs(),
             });
         }
         let store = Store {

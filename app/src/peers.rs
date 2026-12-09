@@ -39,7 +39,7 @@ impl Component for PeersScreen {
             .maybe(vpn(), |el| {
                 el.child(small(
                     "A VPN carries this device's traffic, so peers on the local network can't \
-                     find it, nor it them. Let Ribolita bypass the VPN (e.g. exclude it in the \
+                     find it, nor it them. Let Rigatonn bypass the VPN (e.g. exclude it in the \
                      VPN app) to find them; peers are still reached over the internet.",
                     p.text_muted,
                 ))

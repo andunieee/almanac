@@ -1,4 +1,4 @@
-use ribolita_common::{entry::Entry, rmp_json};
+use rigatonn_common::{entry::Entry, rmp_json};
 
 use std::collections::{HashMap, HashSet};
 

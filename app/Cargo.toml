@@ -1,16 +1,16 @@
 [package]
-name = "ribolita_app"
+name = "rigatonn_app"
 version.workspace = true
 edition.workspace = true
-description = "The Ribolita app (Freya, over app_core): the desktop binary and the Android library"
+description = "The Rigatonn app (Freya, over app_core): the desktop binary and the Android library"
 
 # Android loads this library (`android.app.lib_name`); the desktop binary links it.
 [lib]
-name = "ribolita_app"
+name = "rigatonn_app"
 crate-type = ["cdylib", "rlib"]
 
 [[bin]]
-name = "ribolita"
+name = "rigatonn"
 path = "src/main.rs"
 
 [features]

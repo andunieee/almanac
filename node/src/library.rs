@@ -8,7 +8,7 @@
 
 use crate::net::LedgerInfo;
 use crate::session::SharedEnv;
-use ribolita::{
+use rigatonn::{
     ApplyReport, Author, Config, LedgerId, Member, ModuleHash, Modules, Program, ProgramId,
     RunEnvironment, SignedConfig, Store,
 };
@@ -161,7 +161,7 @@ impl<S: Store + Send + 'static> Library<S> {
         chain: Vec<SignedConfig>,
         modules: Modules,
     ) -> anyhow::Result<Arc<Ledger<S>>> {
-        let config = ribolita::verify_chain(&chain)?;
+        let config = rigatonn::verify_chain(&chain)?;
         let id = config.ledger;
         anyhow::ensure!(!self.contains(&id), "the ledger is here already");
         let modules = keep_named(modules, config);
@@ -361,7 +361,7 @@ fn write_wasm(dir: &Path, wasm: &[u8]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ribolita::{RedbStore, testing::COUNTER_WAT};
+    use rigatonn::{RedbStore, testing::COUNTER_WAT};
 
     fn author(n: u8) -> Author {
         Author::from_secret([n; 32])

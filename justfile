@@ -4,7 +4,7 @@ wasm_profile := "release"
 # where cargo builds to (it may be configured outside the repo)
 target_dir := `cargo metadata --format-version 1 --no-deps | sed -E 's/.*"target_directory":"([^"]*)".*/\1/'`
 wasm_path := target_dir / wasm_target / wasm_profile / "example_" + example + ".wasm"
-data_dir := "./tmp/ribolita-test"
+data_dir := "./tmp/rigatonn-test"
 
 build:
   cargo build --release -p example_{{example}} --target {{wasm_target}}
@@ -23,8 +23,8 @@ ui: build
 
 # Test the UI host, and the app headlessly with the counter example, which the tests build
 test-ui:
-  cargo test -p ribolita -p ribolita_common -p ribolita_node
-  cargo test -p app_core -p ribolita_app
+  cargo test -p rigatonn -p rigatonn_common -p rigatonn_node
+  cargo test -p app_core -p rigatonn_app
 
 # Build every example program, to found ledgers with or add to them
 examples:
@@ -38,7 +38,7 @@ views:
 
 # Run the desktop app (its data under DATA_DIR, if set)
 run-app:
-  cargo run -p ribolita_app
+  cargo run -p rigatonn_app
 
 # ABIs to build the Android library for, comma-separated (x86_64 for emulators)
 android_abis := "arm64-v8a"
@@ -66,12 +66,12 @@ run-android: build-android
   set -euo pipefail
   for d in $(adb devices | awk 'NR > 1 && $2 == "device" {print $1}'); do
     adb -s "$d" install -r {{apk}}
-    adb -s "$d" shell am start -n com.ribolita.app/ribolita.android.RibolitaActivity
+    adb -s "$d" shell am start -n com.rigatonn.app/rigatonn.android.RigatonnActivity
   done
 
 # Follow the Android app's log
 android-logs:
-  adb logcat -v color --pid=`adb shell pidof -s com.ribolita.app`
+  adb logcat -v color --pid=`adb shell pidof -s com.rigatonn.app`
 
 # where hyperb's sources are, for its web renderer
 hyperb := "../hyperb"
@@ -100,7 +100,7 @@ server-web:
 
   # the query view
   cargo build --release --manifest-path server/query/Cargo.toml --target {{wasm_target}}
-  $(bindgen server/query/Cargo.lock) --target web --no-typescript --out-dir "$out/query/pkg" "$(target_of server/query/Cargo.toml)/{{wasm_target}}/release/ribolita_query.wasm"
+  $(bindgen server/query/Cargo.lock) --target web --no-typescript --out-dir "$out/query/pkg" "$(target_of server/query/Cargo.toml)/{{wasm_target}}/release/rigatonn_query.wasm"
   cp server/query/static/index.html "$out/query/"
 
   # hyperb's web renderer, as its GitHub Pages build does: the wasm bundle, then the page its
@@ -123,17 +123,17 @@ server-web:
 
 # Build the SDK the server compiles views with (the ones its admins have a model write): the
 # wasm32 rlibs of wasm_shared and its dependencies, the proc-macros they use, the crates views
-# may name, and the rustc that built them. The server looks for it in RIBOLITA_VIEW_SDK.
+# may name, and the rustc that built them. The server looks for it in RIGATONN_VIEW_SDK.
 view-sdk out="target/view-sdk":
   #!/usr/bin/env bash
   set -euo pipefail
   rm -rf "{{out}}" && mkdir -p "{{out}}"
-  cargo build --release --target {{wasm_target}} -p ribolita_wasm_shared --message-format=json-render-diagnostics |
+  cargo build --release --target {{wasm_target}} -p rigatonn_wasm_shared --message-format=json-render-diagnostics |
   python3 -I -c '
   import json, os, shutil, sys
   out = sys.argv[1]
   # the crates a view may use, by their names in its source
-  wanted = {"ribolita_wasm_shared", "ribolita_common", "serde", "serde_json", "rmpv", "log", "anyhow"}
+  wanted = {"rigatonn_wasm_shared", "rigatonn_common", "serde", "serde_json", "rmpv", "log", "anyhow"}
   externs = {}
   for line in sys.stdin:
       msg = json.loads(line)

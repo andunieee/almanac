@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use app_core::{
-    AppError, AppView, EntryView, Input, LedgerView, PeersView, RibolitaApp, VersionView,
+    AppError, AppView, EntryView, Input, LedgerView, PeersView, RigatonnApp, VersionView,
 };
 use freya::prelude::*;
 use futures_channel::mpsc;
@@ -26,7 +26,7 @@ pub struct Snapshot {
 /// The app, and what it showed last. Provided to the whole UI as context.
 #[derive(Clone)]
 pub struct Model {
-    pub app: Arc<RibolitaApp>,
+    pub app: Arc<RigatonnApp>,
     snapshot: State<Option<Snapshot>>,
 }
 
@@ -45,18 +45,18 @@ pub fn open(
     data_dir: Option<String>,
     device_name: String,
     bluetooth: bool,
-) -> Result<(Arc<RibolitaApp>, Changes), String> {
+) -> Result<(Arc<RigatonnApp>, Changes), String> {
     let (tx, rx) = mpsc::unbounded();
     let listener = move || {
         let _ = tx.unbounded_send(());
     };
-    let app = RibolitaApp::open(data_dir, device_name, bluetooth, Arc::new(listener))
+    let app = RigatonnApp::open(data_dir, device_name, bluetooth, Arc::new(listener))
         .map_err(|e| e.to_string())?;
     Ok((app, rx))
 }
 
 impl Model {
-    pub fn new(app: Arc<RibolitaApp>, snapshot: State<Option<Snapshot>>) -> Self {
+    pub fn new(app: Arc<RigatonnApp>, snapshot: State<Option<Snapshot>>) -> Self {
         let model = Model { app, snapshot };
         model.refresh();
         model
@@ -105,7 +105,7 @@ impl Model {
     }
 
     /// None when it went, what went wrong otherwise.
-    fn attempt(&self, f: impl FnOnce(&RibolitaApp) -> Result<(), AppError>) -> Option<String> {
+    fn attempt(&self, f: impl FnOnce(&RigatonnApp) -> Result<(), AppError>) -> Option<String> {
         let result = f(&self.app);
         self.refresh();
         result.err().map(|e| e.to_string())

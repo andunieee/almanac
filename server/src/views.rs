@@ -1,6 +1,6 @@
 //! The public side: views, at `/v/<id>`, which the admins choose and set up in the dashboard.
 //! Some are built in (they can be turned off, not deleted); the others are wasm modules that
-//! answer HTTP requests from what a ledger holds (see `ribolita::ViewHost`).
+//! answer HTTP requests from what a ledger holds (see `rigatonn::ViewHost`).
 //!
 //! A view is open to anyone, or to some users only: they sign in with HTTP's basic
 //! authentication, and get a cookie that keeps them signed in for as many days as the view says.
@@ -18,14 +18,14 @@ use axum::{
 };
 use base64::Engine as _;
 use hmac::{Hmac, Mac};
-use ribolita::{
+use rigatonn::{
     LedgerId, MdbxStore, ProgramId, Query as EntriesQuery, Row, ViewHost, ViewModule, ViewSource,
 };
-use ribolita_common::{
+use rigatonn_common::{
     entry::{Entry, entry_to_json},
     view::{EntriesQuery as ViewEntries, ViewRequest},
 };
-use ribolita_node::Ledger;
+use rigatonn_node::Ledger;
 use sha2::Sha256;
 use std::{
     collections::{BTreeMap, HashMap},
@@ -33,7 +33,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-const COOKIE: &str = "ribolita_session";
+const COOKIE: &str = "rigatonn_session";
 /// The most a view's request body may be.
 pub const MAX_BODY: usize = 16 * 1024 * 1024;
 
@@ -58,7 +58,7 @@ impl Views {
     /// Checks `wasm` is a view, and keeps it. Returns its hash, which views name it by.
     pub fn add(&self, wasm: &[u8]) -> Result<String, String> {
         let module = self.host.compile(wasm).map_err(|e| e.to_string())?;
-        let hash = ribolita::ModuleHash::of(wasm).to_hex();
+        let hash = rigatonn::ModuleHash::of(wasm).to_hex();
         std::fs::write(self.dir.join(format!("{hash}.wasm")), wasm).map_err(|e| e.to_string())?;
         self.compiled.lock().unwrap().insert(hash.clone(), module);
         Ok(hash)
@@ -81,7 +81,7 @@ impl Views {
         ledger: Arc<Ledger<MdbxStore>>,
         program: Option<ProgramId>,
         request: &ViewRequest,
-    ) -> Result<ribolita_common::view::ViewResponse, String> {
+    ) -> Result<rigatonn_common::view::ViewResponse, String> {
         let module = self.host.compile(wasm).map_err(|e| e.to_string())?;
         self.host
             .run(&module, LedgerSource { ledger, program }, request)
@@ -314,7 +314,7 @@ fn signed_in(
             && hash.is_some_and(|hash| settings::verify_password(&hash, &password))
         {
             let days = view.session_days.max(1);
-            let until = ribolita::now_secs() + u64::from(days) * 86_400;
+            let until = rigatonn::now_secs() + u64::from(days) * 86_400;
             let cookie = format!(
                 "{COOKIE}={}; Path=/; Max-Age={}; HttpOnly; SameSite=Lax",
                 sign_cookie(&name, until, &secret),
@@ -340,7 +340,7 @@ type HmacSha256 = Hmac<Sha256>;
 fn mac(payload: &str, secret: &str) -> String {
     let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).expect("any key length works");
     mac.update(payload.as_bytes());
-    ribolita_common::entry::to_hex(&mac.finalize().into_bytes())
+    rigatonn_common::entry::to_hex(&mac.finalize().into_bytes())
 }
 
 /// `<user in base64>.<until>.<signature>`
@@ -369,7 +369,7 @@ fn cookie_user(headers: &HeaderMap, secret: &str) -> Option<String> {
         return None;
     }
     let (user, until) = payload.split_once('.')?;
-    if until.parse::<u64>().ok()? < ribolita::now_secs() {
+    if until.parse::<u64>().ok()? < rigatonn::now_secs() {
         return None;
     }
     let user = base64::engine::general_purpose::URL_SAFE_NO_PAD
@@ -558,7 +558,7 @@ mod tests {
 
     #[test]
     fn cookies_are_signed_and_expire() {
-        let cookie = sign_cookie("ana", ribolita::now_secs() + 60, "secret");
+        let cookie = sign_cookie("ana", rigatonn::now_secs() + 60, "secret");
         let mut headers = HeaderMap::new();
         headers.insert(
             header::COOKIE,
@@ -566,7 +566,7 @@ mod tests {
         );
         assert_eq!(cookie_user(&headers, "secret").as_deref(), Some("ana"));
         assert_eq!(cookie_user(&headers, "another secret"), None);
-        let stale = sign_cookie("ana", ribolita::now_secs() - 1, "secret");
+        let stale = sign_cookie("ana", rigatonn::now_secs() - 1, "secret");
         headers.insert(header::COOKIE, format!("{COOKIE}={stale}").parse().unwrap());
         assert_eq!(cookie_user(&headers, "secret"), None);
     }

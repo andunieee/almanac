@@ -34,18 +34,18 @@ use iroh::{
     endpoint::{Connection, RecvStream, SendStream, presets},
 };
 use iroh_tickets::endpoint::EndpointTicket;
-use ribolita::{ApplyReport, Author, LedgerId, ModuleHash, Modules, SignedConfig, Store};
-use ribolita_common::entry::PeerPrefix;
+use rigatonn::{ApplyReport, Author, LedgerId, ModuleHash, Modules, SignedConfig, Store};
+use rigatonn_common::entry::PeerPrefix;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::library::{Ledger, Library};
 use crate::session::{SharedEnv, SyncStats, read_frame, sync_session, write_frame};
 
-pub const ALPN: &[u8] = b"ribolita/sync/8";
+pub const ALPN: &[u8] = b"rigatonn/sync/8";
 /// Tells a peer found on the local network that this node is around too: a [`Hello`] on a
 /// unidirectional stream, and the connection closes.
-pub const HELLO_ALPN: &[u8] = b"ribolita/hello/2";
+pub const HELLO_ALPN: &[u8] = b"rigatonn/hello/2";
 /// How often peers around are said hello to again, and how long one is around after its last.
 const HELLO_INTERVAL: Duration = Duration::from_secs(30);
 const HELLO_EXPIRY: Duration = Duration::from_secs(95);
@@ -526,7 +526,7 @@ impl<H: Host> Node<H> {
             .ask::<Result<Vec<SignedConfig>, String>>(conn, &Request::Config { ledger })
             .await
             .map_err(|e| format!("{e:#}"))??;
-        let config = ribolita::verify_chain(&chain).map_err(|e| e.to_string())?;
+        let config = rigatonn::verify_chain(&chain).map_err(|e| e.to_string())?;
         if config.ledger != ledger {
             return Err("the peer sent another ledger's configs".into());
         }
@@ -1364,7 +1364,7 @@ fn serve_incoming<H: Host>(node: &Node<H>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ribolita::{Member, Query, RedbStore, testing::COUNTER_WAT};
+    use rigatonn::{Member, Query, RedbStore, testing::COUNTER_WAT};
     use std::net::{Ipv4Addr, SocketAddr};
 
     type Lib = Arc<Library<RedbStore>>;
@@ -1540,7 +1540,7 @@ mod tests {
 
         // the leader's new program and rule reach the member, which runs and enforces them
         let strict = COUNTER_WAT.replace("(i32.const 100)", "(i32.const 1)");
-        let second = ribolita::Program::new("Strict", strict.as_bytes());
+        let second = rigatonn::Program::new("Strict", strict.as_bytes());
         leader
             .host
             .library()
@@ -1550,7 +1550,7 @@ mod tests {
                     c.rule = "author.leader".into();
                     c.programs.push(second);
                 },
-                ribolita::testing::modules(strict.as_bytes()),
+                rigatonn::testing::modules(strict.as_bytes()),
             )
             .unwrap();
         leader.ledgers_changed().await;

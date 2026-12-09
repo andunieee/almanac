@@ -84,7 +84,7 @@ pub async fn vpn() -> bool {
 }
 
 /// Whether to reach peers nearby over Bluetooth: on Android, once the user granted it (and the
-/// system is new enough for blew); elsewhere unless `RIBOLITA_BLUETOOTH=0`, e.g. where there's
+/// system is new enough for blew); elsewhere unless `RIGATONN_BLUETOOTH=0`, e.g. where there's
 /// no adapter.
 pub async fn bluetooth() -> bool {
     #[cfg(target_os = "android")]
@@ -98,7 +98,7 @@ pub async fn bluetooth() -> bool {
     }
     #[cfg(not(target_os = "android"))]
     {
-        std::env::var("RIBOLITA_BLUETOOTH").as_deref() != Ok("0")
+        std::env::var("RIGATONN_BLUETOOTH").as_deref() != Ok("0")
     }
 }
 

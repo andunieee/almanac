@@ -9,9 +9,9 @@ use crate::{
     settings::{View, ViewKind},
     views,
 };
-use ribolita::{MdbxStore, ProgramId};
-use ribolita_common::view::{EntriesQuery, ViewRequest};
-use ribolita_node::Ledger;
+use rigatonn::{MdbxStore, ProgramId};
+use rigatonn_common::view::{EntriesQuery, ViewRequest};
+use rigatonn_node::Ledger;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
@@ -303,7 +303,7 @@ async fn use_tool(
                 let entries = views::entries(&ledger, &query).map_err(|e| e.to_string())?;
                 let json: Vec<_> = entries
                     .into_iter()
-                    .map(ribolita_common::entry::entry_to_json)
+                    .map(rigatonn_common::entry::entry_to_json)
                     .collect();
                 Ok(Tooled::Said(
                     serde_json::to_string_pretty(&json).unwrap_or_default(),

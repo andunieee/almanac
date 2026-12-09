@@ -1,4 +1,4 @@
-use ribolita_common::entry::{from_hex, to_hex};
+use rigatonn_common::entry::{from_hex, to_hex};
 use serde::{Deserialize, Serialize};
 
 /// Identifies a ledger: a program's log, which its members share, and the config its leader
@@ -10,7 +10,7 @@ pub struct LedgerId(pub [u8; 32]);
 impl LedgerId {
     pub fn founded(founder: &[u8; 32], seed: &[u8; 16]) -> LedgerId {
         LedgerId(blake3::derive_key(
-            "ribolita ledger id",
+            "rigatonn ledger id",
             &[&founder[..], &seed[..]].concat(),
         ))
     }

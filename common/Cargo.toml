@@ -1,5 +1,5 @@
 [package]
-name = "ribolita_common"
+name = "rigatonn_common"
 version.workspace = true
 edition.workspace = true
 

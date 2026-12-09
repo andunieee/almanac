@@ -380,9 +380,9 @@ dependencies = [
  "iroh",
  "iroh-tickets",
  "qrcode",
- "ribolita",
- "ribolita_common",
- "ribolita_node",
+ "rigatonn",
+ "rigatonn_common",
+ "rigatonn_node",
  "rmpv",
  "serde",
  "serde_json",
@@ -1414,9 +1414,9 @@ dependencies = [
  "hypereffect 0.7.0",
  "iroh",
  "mimalloc",
- "ribolita",
- "ribolita_common",
- "ribolita_node",
+ "rigatonn",
+ "rigatonn_common",
+ "rigatonn_node",
  "rmp-serde",
  "rmpv",
  "serde",
@@ -2536,8 +2536,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "log",
- "ribolita_common",
- "ribolita_wasm_shared",
+ "rigatonn_common",
+ "rigatonn_wasm_shared",
  "rmp-serde",
  "rmpv",
  "serde",
@@ -2549,8 +2549,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "log",
- "ribolita_common",
- "ribolita_wasm_shared",
+ "rigatonn_common",
+ "rigatonn_wasm_shared",
  "rmp-serde",
  "rmpv",
  "serde",
@@ -2563,8 +2563,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "log",
- "ribolita_common",
- "ribolita_wasm_shared",
+ "rigatonn_common",
+ "rigatonn_wasm_shared",
  "rmp-serde",
  "rmpv",
  "serde",
@@ -2577,8 +2577,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "log",
- "ribolita_common",
- "ribolita_wasm_shared",
+ "rigatonn_common",
+ "rigatonn_wasm_shared",
  "rmp-serde",
  "rmpv",
  "serde",
@@ -6832,7 +6832,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47b34b781b31e5d73e9fbc8689c70551fd1ade9a19e3e28cfec8580a79290cc4"
 
 [[package]]
-name = "ribolita"
+name = "rigatonn"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -6845,7 +6845,7 @@ dependencies = [
  "libmdbx",
  "log",
  "redb",
- "ribolita_common",
+ "rigatonn_common",
  "rmp-serde",
  "rmpv",
  "serde",
@@ -6857,7 +6857,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "ribolita_app"
+name = "rigatonn_app"
 version = "0.1.0"
 dependencies = [
  "android_logger",
@@ -6880,7 +6880,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "ribolita_common"
+name = "rigatonn_common"
 version = "0.1.0"
 dependencies = [
  "fastrand",
@@ -6896,7 +6896,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "ribolita_node"
+name = "rigatonn_node"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -6906,8 +6906,8 @@ dependencies = [
  "iroh-tickets",
  "log",
  "n0-future",
- "ribolita",
- "ribolita_common",
+ "rigatonn",
+ "rigatonn_common",
  "rmp-serde",
  "rmpv",
  "serde",
@@ -6918,7 +6918,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "ribolita_server"
+name = "rigatonn_server"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -6936,9 +6936,9 @@ dependencies = [
  "maud",
  "rand 0.8.7",
  "reqwest 0.12.28",
- "ribolita",
- "ribolita_common",
- "ribolita_node",
+ "rigatonn",
+ "rigatonn_common",
+ "rigatonn_node",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -6948,12 +6948,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "ribolita_wasm_shared"
+name = "rigatonn_wasm_shared"
 version = "0.1.0"
 dependencies = [
  "hypereffect 0.7.0",
  "log",
- "ribolita_common",
+ "rigatonn_common",
  "rmp-serde",
  "rmpv",
  "serde",
@@ -8548,8 +8548,8 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 name = "view_expense_report"
 version = "0.1.0"
 dependencies = [
- "ribolita_common",
- "ribolita_wasm_shared",
+ "rigatonn_common",
+ "rigatonn_wasm_shared",
  "serde",
 ]
 

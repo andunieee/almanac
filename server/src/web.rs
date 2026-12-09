@@ -7,7 +7,7 @@ use axum::{
     response::{Html, IntoResponse, Redirect, Response},
 };
 use maud::{DOCTYPE, html};
-use ribolita_common::entry::to_hex;
+use rigatonn_common::entry::to_hex;
 use std::sync::Arc;
 
 pub(crate) async fn index(
@@ -21,11 +21,11 @@ pub(crate) async fn index(
             head {
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
-                title { "ribolita" }
+                title { "rigatonn" }
                 style { "body { font-family: monospace; max-width: 72ch; margin: 2em auto; padding: 0 1em; overflow-wrap: anywhere; }" }
             }
             body {
-                h1 { "ribolita server" }
+                h1 { "rigatonn server" }
                 p { "node id" br; (state.node.node_id) }
                 p { "ticket" br; (state.node.ticket()) }
                 p { "ledgers" }
@@ -46,7 +46,7 @@ pub(crate) async fn index(
                         li { "none" }
                     }
                 }
-                p { "This server is a peer like the Ribolita apps: add it in the app by its ticket, and a ledger's leader makes it a member to have it sync the ledger." }
+                p { "This server is a peer like the Rigatonn apps: add it in the app by its ticket, and a ledger's leader makes it a member to have it sync the ledger." }
                 p { "Its admins set it up in its dashboard: at " a href="/admin" { "/admin" } " in a web browser, or in any hyperb renderer at " code { "hyperb://<this host>:" (state.admin_port) } ". The views they publish are at " code { "/v/<view>" } "." }
                 p { "HTTP API, with the header " code { "Authorization: Bearer <an API key>" } " (the dashboard makes them, and " (data_dir) "/server.json keeps them):" }
                 ul {

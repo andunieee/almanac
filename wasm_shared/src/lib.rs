@@ -8,7 +8,7 @@ pub mod view;
 pub use hypereffect;
 pub use log;
 
-use ribolita_common::{
+use rigatonn_common::{
     Opcode, ROW_COUNT_BYTES,
     key::{self, KeyPart},
     value::{self, SerializedRow, SerializedRowKey, SerializedRowValue, to_rows},

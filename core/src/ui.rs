@@ -23,8 +23,8 @@ use crate::program::ProgramId;
 use crate::run::{RunEnvironment, RunError, give_rows, guest_bytes, stored_state};
 use crate::store::Store;
 use hypereffect::{Action, LineBuffer, Map, ServerMessage, Value};
-use ribolita_common::rmp_json;
-use ribolita_common::ui::{EntryOutcome, EntryRequest, EntryResult, EntryValues};
+use rigatonn_common::rmp_json;
+use rigatonn_common::ui::{EntryOutcome, EntryRequest, EntryResult, EntryValues};
 use std::sync::Arc;
 use wasmtime::{Caller, Instance, Linker, StoreLimits, StoreLimitsBuilder};
 

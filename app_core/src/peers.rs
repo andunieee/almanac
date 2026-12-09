@@ -4,7 +4,7 @@
 //! synced) isn't.
 
 use iroh::PublicKey;
-use ribolita_node::net::{LedgerInfo, Source};
+use rigatonn_node::net::{LedgerInfo, Source};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet, VecDeque},

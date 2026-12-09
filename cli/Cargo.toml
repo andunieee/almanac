@@ -5,8 +5,8 @@ edition.workspace = true
 
 [dependencies]
 gethostname = "1"
-ribolita = { path = "../core" }
-ribolita_common = { path = "../common" }
+rigatonn = { path = "../core" }
+rigatonn_common = { path = "../common" }
 hypereffect = { workspace = true }
 anyhow = { workspace = true }
 clap = { version = "4.0", features = ["derive"] }
@@ -19,5 +19,5 @@ toml = "0.8"
 edit = "0.1"
 tempfile = "3.0"
 mimalloc = "0.1.47"
-ribolita_node = { path = "../node" }
+rigatonn_node = { path = "../node" }
 iroh = "1.3"

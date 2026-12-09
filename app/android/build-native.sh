@@ -25,10 +25,10 @@ flags=(); [ "$profile" = release ] && flags+=(--release)
 rm -rf "$out"
 # Freya's skia compiles against API 26 (freya-skia-bindings hardcodes -D__ANDROID_API__=26). Keep
 # this in step with minSdk in app/build.gradle.kts.
-(cd "$repo" && cargo ndk "${targets[@]}" -P 26 -o "app/android/$out" build -p ribolita_app --lib "${flags[@]}")
+(cd "$repo" && cargo ndk "${targets[@]}" -P 26 -o "app/android/$out" build -p rigatonn_app --lib "${flags[@]}")
 # cargo-ndk copies every cdylib of the build; the app only loads its own
-find "$out" -name '*.so' ! -name libribolita_app.so -delete
-"$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/bin/llvm-strip --strip-unneeded "$out"/*/libribolita_app.so
+find "$out" -name '*.so' ! -name librigatonn_app.so -delete
+"$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/bin/llvm-strip --strip-unneeded "$out"/*/librigatonn_app.so
 
 # blew's Android Bluetooth layer is Kotlin shipped inside the crate; compile it into the app
 # (minus the Tauri plugin class, which nothing else references)

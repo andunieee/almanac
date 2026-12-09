@@ -10,8 +10,8 @@
 
 mod pdf;
 
-use ribolita_common::{key::KeyPart, key_path, value};
-use ribolita_wasm_shared::{
+use rigatonn_common::{key::KeyPart, key_path, value};
+use rigatonn_wasm_shared::{
     StateError, state_get,
     view::{ViewRequest, ViewResponse},
     view_app,

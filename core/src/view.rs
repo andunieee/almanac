@@ -1,5 +1,5 @@
 //! Views: wasm modules that answer HTTP requests from what a ledger holds (see
-//! [`ribolita_common::view`] for what they export and exchange with the host). They read, and
+//! [`rigatonn_common::view`] for what they export and exchange with the host). They read, and
 //! never change: the state of the program they're set up with, and entries.
 //!
 //! A [`ViewHost`] compiles views and runs them; what they read comes from a [`ViewSource`],
@@ -8,8 +8,8 @@
 
 use crate::run::{RunError, give_guest, give_rows, guest_bytes};
 use crate::store::Row;
-use ribolita_common::entry::Entry;
-use ribolita_common::view::{EntriesQuery, ViewRequest, ViewResponse};
+use rigatonn_common::entry::Entry;
+use rigatonn_common::view::{EntriesQuery, ViewRequest, ViewResponse};
 use wasmtime::{Caller, Engine, Linker, Module, StoreLimits, StoreLimitsBuilder};
 
 /// How much a view may compute for one request: ten times what a program gets for an entry.

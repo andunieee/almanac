@@ -16,7 +16,7 @@
 //!     }
 //! }
 //!
-//! ribolita_wasm_shared::ui_app!(CounterUi);
+//! rigatonn_wasm_shared::ui_app!(CounterUi);
 //! ```
 //!
 //! The handlers can read the state but not change it; to change it, they ask for entries with
@@ -25,7 +25,7 @@
 pub use hypereffect::{
     Action, Element, Handler, Map, Outbox, ServerMessage, Value, cel, json, ui::*,
 };
-pub use ribolita_common::ui::{EntryOutcome, EntryRequest, EntryResult, EntryValues};
+pub use rigatonn_common::ui::{EntryOutcome, EntryRequest, EntryResult, EntryValues};
 
 /// A program's UI, for one session with a renderer. A new one is made (with [`Default`]) for
 /// every hello.
@@ -94,7 +94,7 @@ pub unsafe fn take<T: serde::de::DeserializeOwned>(ptr: *mut u8, len: usize) -> 
 #[macro_export]
 macro_rules! ui_app {
     ($ui:ty) => {
-        mod __ribolita_ui {
+        mod __rigatonn_ui {
             use super::*;
             use $crate::ui::{Outbox, Ui, flush, take};
 

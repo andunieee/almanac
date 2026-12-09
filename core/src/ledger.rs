@@ -10,8 +10,8 @@
 
 use crate::author::signed_by;
 use crate::program::{LedgerId, ModuleHash, ProgramId};
-use ribolita_common::entry::{Entry, to_hex};
-use ribolita_common::rmp_json;
+use rigatonn_common::entry::{Entry, to_hex};
+use rigatonn_common::rmp_json;
 use serde::{Deserialize, Serialize};
 
 /// The rule of a new ledger: anyone who has it may write.
@@ -84,7 +84,7 @@ impl Config {
 
     /// What the leader signs, after a tag that keeps it from passing for anything else.
     pub(crate) fn signed_bytes(&self) -> Vec<u8> {
-        rmp_serde::to_vec(&("ribolita config", self)).expect("configs always encode")
+        rmp_serde::to_vec(&("rigatonn config", self)).expect("configs always encode")
     }
 
     /// Whether `key` syncs the ledger: it's the leader or a member.
@@ -278,7 +278,7 @@ fn version_json(version: &Entry) -> serde_json::Value {
 mod tests {
     use super::*;
     use crate::Author;
-    use ribolita_common::entry::EntryId;
+    use rigatonn_common::entry::EntryId;
 
     fn chain(leader: &Author) -> Vec<SignedConfig> {
         let founder = Member {

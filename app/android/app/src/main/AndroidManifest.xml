@@ -19,23 +19,23 @@
     <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <application
-        android:label="Ribolita"
+        android:label="Rigatonn"
         android:icon="@mipmap/ic_launcher"
         android:allowBackup="false"
         android:hasCode="true"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
         <!-- Every configuration change is handled in place: the native UI can't be restarted
-             (see RibolitaActivity.onDestroy). -->
+             (see RigatonnActivity.onDestroy). -->
         <activity
-            android:name="ribolita.android.RibolitaActivity"
+            android:name="rigatonn.android.RigatonnActivity"
             android:exported="true"
             android:launchMode="singleTask"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|uiMode|density|fontScale|fontWeightAdjustment|locale|layoutDirection|colorMode|navigation|touchscreen|mcc|mnc"
             android:windowSoftInputMode="adjustResize">
-            <!-- the UI and app_core: libribolita_app (crate app/), started by NativeActivity -->
+            <!-- the UI and app_core: librigatonn_app (crate app/), started by NativeActivity -->
             <meta-data
                 android:name="android.app.lib_name"
-                android:value="ribolita_app" />
+                android:value="rigatonn_app" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

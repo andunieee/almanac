@@ -1,5 +1,5 @@
 [package]
-name = "ribolita_query"
+name = "rigatonn_query"
 version = "0.1.0"
 edition = "2024"
 description = "The server's built-in query view: a page to browse the ledgers' states and entries, built to wasm by `just server-web`"

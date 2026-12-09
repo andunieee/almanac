@@ -1,14 +1,14 @@
 use anyhow::anyhow;
 use clap::{Parser, Subcommand};
 use mimalloc::MiMalloc;
-use ribolita::{
+use rigatonn::{
     ApplyReport, Config, LedgerId, MdbxStore, Member, ModuleHash, Modules, ProgramId, Query, Rule,
 };
-use ribolita_common::{
+use rigatonn_common::{
     entry::{EntryId, from_hex, to_hex, values_to_json},
     rmp_json,
 };
-use ribolita_node::{Library, net};
+use rigatonn_node::{Library, net};
 use std::io::Write;
 
 mod editable_entry;
@@ -19,8 +19,8 @@ use crate::editable_entry::EditableEntry;
 static GLOBAL: MiMalloc = MiMalloc;
 
 #[derive(Parser)]
-#[command(name = "ribolita")]
-#[command(about = "cli for ribolita")]
+#[command(name = "rigatonn")]
+#[command(about = "cli for rigatonn")]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -219,7 +219,7 @@ fn program_of(config: &Config, program: Option<&str>) -> anyhow::Result<ProgramI
 fn pick(
     cli: &Cli,
     library: &Lib,
-) -> anyhow::Result<std::sync::Arc<ribolita_node::Ledger<MdbxStore>>> {
+) -> anyhow::Result<std::sync::Arc<rigatonn_node::Ledger<MdbxStore>>> {
     match cli.ledger {
         Some(id) => library
             .get(&id)

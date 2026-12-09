@@ -1,7 +1,7 @@
 //! Turns a view written as a single Rust file into a wasm module, with rustc and a prebuilt
 //! SDK, in a sandbox (from nostr-relay's relayd).
 //!
-//! The SDK (`just view-sdk` makes one) holds the wasm32 rlibs of `ribolita_wasm_shared` and its
+//! The SDK (`just view-sdk` makes one) holds the wasm32 rlibs of `rigatonn_wasm_shared` and its
 //! dependencies, the proc-macros they use built for this machine, `externs` (the crates a view
 //! may name, `<crate>=<file>` a line) and the `rustc -vV` of the compiler that built them: rlibs
 //! only link with the exact rustc that made them, so it must compile views too.
@@ -196,7 +196,7 @@ fn compile_in(
 /// A fresh directory under `$TMPDIR`.
 fn scratch_dir() -> std::io::Result<PathBuf> {
     let dir = std::env::temp_dir().join(format!(
-        "ribolita-view-{}-{}",
+        "rigatonn-view-{}-{}",
         std::process::id(),
         crate::settings::random_hex(6)
     ));
@@ -226,7 +226,7 @@ mod tests {
             return;
         };
         let code = r#"
-            use ribolita_wasm_shared::{view::{ViewRequest, ViewResponse}, view_app};
+            use rigatonn_wasm_shared::{view::{ViewRequest, ViewResponse}, view_app};
             #[derive(serde::Deserialize, Default)]
             struct Tally { total: i64 }
             fn hello(request: &ViewRequest) -> ViewResponse {
@@ -236,7 +236,7 @@ mod tests {
             view_app!(hello);
         "#;
         let wasm = view(code, &toolchain).unwrap();
-        let host = ribolita::ViewHost::new().unwrap();
+        let host = rigatonn::ViewHost::new().unwrap();
         host.compile(&wasm).unwrap();
 
         let failed = view("fn main() { let x: u8 = \"no\"; }", &toolchain).unwrap_err();

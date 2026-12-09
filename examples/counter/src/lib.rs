@@ -1,9 +1,9 @@
-use ribolita_common::{
+use rigatonn_common::{
     entry::{Entry, FromValue},
     key::KeyPart,
     key_path,
 };
-use ribolita_wasm_shared::{
+use rigatonn_wasm_shared::{
     logger::Logger,
     return_err, state_decr, state_get, state_incr,
     ui::{

@@ -4,7 +4,7 @@
 //! a leader adds, by the names it gives them, reach every member; and they find each other on
 //! the local network (`just test-ui`).
 
-use app_core::{AppListener, Input, LedgerView, RibolitaApp, Widget, testing::example};
+use app_core::{AppListener, Input, LedgerView, RigatonnApp, Widget, testing::example};
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -16,25 +16,25 @@ impl AppListener for Quiet {
     fn changed(&self) {}
 }
 
-fn open(dir: &std::path::Path, name: &str) -> Arc<RibolitaApp> {
+fn open(dir: &std::path::Path, name: &str) -> Arc<RigatonnApp> {
     let dir = Some(dir.to_string_lossy().into());
-    RibolitaApp::open(dir, name.into(), false, Arc::new(Quiet)).unwrap()
+    RigatonnApp::open(dir, name.into(), false, Arc::new(Quiet)).unwrap()
 }
 
 /// Founds a ledger, Score, running the counter example, which `app` leads.
-fn found_counter(app: &RibolitaApp) -> LedgerView {
+fn found_counter(app: &RigatonnApp) -> LedgerView {
     let id = app
         .found_ledger("Score".into(), "Counter".into(), example("counter"))
         .unwrap();
     ledger(app, &id).unwrap()
 }
 
-fn ledger(app: &RibolitaApp, id: &str) -> Option<LedgerView> {
+fn ledger(app: &RigatonnApp, id: &str) -> Option<LedgerView> {
     app.ledgers().into_iter().find(|l| l.id == id)
 }
 
 /// Waits until `app` can be added by its ticket: it knows its own addresses.
-fn ticket(app: &RibolitaApp) -> String {
+fn ticket(app: &RigatonnApp) -> String {
     wait_for("its addresses", || {
         let ticket: iroh_tickets::endpoint::EndpointTicket = app.peers().ticket.parse().unwrap();
         !ticket.endpoint_addr().is_empty()
@@ -53,7 +53,7 @@ fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
-fn press(app: &RibolitaApp, label: &str) {
+fn press(app: &RigatonnApp, label: &str) {
     let view = app.view();
     let id = view
         .ui
@@ -184,7 +184,7 @@ fn two_devices_sync() {
     assert_eq!(b.entries(10).unwrap()[0].values, original.values);
 
     // a adds a second program, which rejects every entry: b gets it, and sees what it rejects
-    let strict = ribolita::testing::COUNTER_WAT.replace("(i32.const 100)", "(i32.const 1)");
+    let strict = rigatonn::testing::COUNTER_WAT.replace("(i32.const 100)", "(i32.const 1)");
     let added = a
         .add_program(counter.id.clone(), "Strict".into(), strict.into_bytes())
         .unwrap();
@@ -207,7 +207,7 @@ fn two_devices_sync() {
 
     // a runs another build of the first one: b follows, keeping the entries
     let program = counter.programs[0].id.clone();
-    let newer = format!("{};; newer", ribolita::testing::COUNTER_WAT).into_bytes();
+    let newer = format!("{};; newer", rigatonn::testing::COUNTER_WAT).into_bytes();
     assert_eq!(
         a.update_program(counter.id.clone(), program.clone(), newer)
             .unwrap(),
@@ -265,7 +265,7 @@ fn members_reach_every_member() {
         open(dirs[2].path(), "c"),
     );
     let counter = found_counter(&a).id;
-    let id = |app: &RibolitaApp| app.peers().node_id;
+    let id = |app: &RigatonnApp| app.peers().node_id;
     a.add_member(counter.clone(), id(&b), "".into()).unwrap();
     b.add_peer(ticket(&a)).unwrap();
     wait_for("b to join", || ledger(&b, &counter).is_some());
