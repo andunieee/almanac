@@ -1,0 +1,644 @@
+//! The models the dashboard's assistant uses (from nostr-relay's relayd): which provider, how
+//! to reach it, and one request with tools. Most providers speak OpenAI's chat completions,
+//! Anthropic speaks its messages API. The providers are kept in `server.json`.
+
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+/// a model thinking through a long reply with many tools takes a while
+const TIMEOUT: Duration = Duration::from_secs(300);
+/// what Anthropic's API needs to be told; others decide themselves
+const MAX_TOKENS: u32 = 16000;
+const ANTHROPIC_VERSION: &str = "2023-06-01";
+/// most of an error body worth showing
+const MAX_ERROR: usize = 600;
+/// OpenCode asks for one per conversation, the same on every request of it
+const OPENCODE_SESSION: &str = "x-opencode-session";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Wire {
+    /// `POST <base>/chat/completions`, `GET <base>/models`, a bearer key
+    OpenAi,
+    /// `POST <base>/messages`, `GET <base>/models`, an `x-api-key`
+    Anthropic,
+}
+
+impl Wire {
+    pub fn parse(s: &str) -> Option<Wire> {
+        match s {
+            "openai" => Some(Wire::OpenAi),
+            "anthropic" => Some(Wire::Anthropic),
+            _ => None,
+        }
+    }
+}
+
+pub struct Preset {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub base_url: &'static str,
+    pub wire: Wire,
+    /// where to get a key, for the setup screen
+    pub hint: &'static str,
+}
+
+/// the providers offered when setting up. `custom` takes any URL
+pub const PRESETS: &[Preset] = &[
+    Preset {
+        id: "openai",
+        name: "OpenAI",
+        base_url: "https://api.openai.com/v1",
+        wire: Wire::OpenAi,
+        hint: "A key from platform.openai.com.",
+    },
+    Preset {
+        id: "anthropic",
+        name: "Claude (Anthropic)",
+        base_url: "https://api.anthropic.com/v1",
+        wire: Wire::Anthropic,
+        hint: "A key from console.anthropic.com.",
+    },
+    Preset {
+        id: "xai",
+        name: "Grok (xAI)",
+        base_url: "https://api.x.ai/v1",
+        wire: Wire::OpenAi,
+        hint: "A key from console.x.ai.",
+    },
+    Preset {
+        id: "gemini",
+        name: "Gemini (Google)",
+        base_url: "https://generativelanguage.googleapis.com/v1beta/openai",
+        wire: Wire::OpenAi,
+        hint: "A key from aistudio.google.com.",
+    },
+    Preset {
+        id: "opencode-go",
+        name: "OpenCode Go",
+        // every Go text model also answers chat completions, translated by OpenCode
+        base_url: "https://opencode.ai/inference/go/v1",
+        wire: Wire::OpenAi,
+        hint: "A key from opencode.ai/console with a Go subscription.",
+    },
+    Preset {
+        id: "opencode-zen",
+        name: "OpenCode Zen",
+        base_url: "https://opencode.ai/zen/v1",
+        wire: Wire::OpenAi,
+        hint: "A key from opencode.ai.",
+    },
+    Preset {
+        id: "ppq",
+        name: "PayPerQ (ppq.ai)",
+        base_url: "https://api.ppq.ai/v1",
+        wire: Wire::OpenAi,
+        hint: "A key from ppq.ai, paid for with bitcoin or card.",
+    },
+    Preset {
+        id: "openrouter",
+        name: "OpenRouter",
+        base_url: "https://openrouter.ai/api/v1",
+        wire: Wire::OpenAi,
+        hint: "A key from openrouter.ai.",
+    },
+    Preset {
+        id: "groq",
+        name: "Groq",
+        base_url: "https://api.groq.com/openai/v1",
+        wire: Wire::OpenAi,
+        hint: "A key from console.groq.com.",
+    },
+    Preset {
+        id: "deepseek",
+        name: "DeepSeek",
+        base_url: "https://api.deepseek.com/v1",
+        wire: Wire::OpenAi,
+        hint: "A key from platform.deepseek.com.",
+    },
+    Preset {
+        id: "mistral",
+        name: "Mistral",
+        base_url: "https://api.mistral.ai/v1",
+        wire: Wire::OpenAi,
+        hint: "A key from console.mistral.ai.",
+    },
+    Preset {
+        id: "together",
+        name: "Together AI",
+        base_url: "https://api.together.xyz/v1",
+        wire: Wire::OpenAi,
+        hint: "A key from api.together.ai.",
+    },
+    Preset {
+        id: "ollama",
+        name: "Ollama (on this machine)",
+        base_url: "http://127.0.0.1:11434/v1",
+        wire: Wire::OpenAi,
+        hint: "No key needed.",
+    },
+    Preset {
+        id: "custom",
+        name: "Another URL",
+        base_url: "",
+        wire: Wire::OpenAi,
+        hint: "Any API that speaks OpenAI's chat completions or Anthropic's messages.",
+    },
+];
+
+pub fn preset(id: &str) -> Option<&'static Preset> {
+    PRESETS.iter().find(|p| p.id == id)
+}
+
+/// a provider the assistant can use: where it is, its key, and the model picked for it
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Provider {
+    /// the preset it was made from
+    pub provider: String,
+    /// what tells it from the others
+    pub base_url: String,
+    pub wire: Wire,
+    pub api_key: String,
+    pub model: String,
+    /// what it listed the last time it was asked
+    #[serde(default)]
+    pub models: Vec<String>,
+}
+
+impl Provider {
+    /// the preset's name, or the host of an API of no preset
+    pub fn name(&self) -> String {
+        match preset(&self.provider) {
+            Some(preset) if preset.id != "custom" => preset.name.to_string(),
+            _ => reqwest::Url::parse(&self.base_url)
+                .ok()
+                .and_then(|url| {
+                    let host = url.host_str()?.to_string();
+                    Some(
+                        url.port()
+                            .map_or(host.clone(), |port| format!("{host}:{port}")),
+                    )
+                })
+                .unwrap_or_else(|| self.base_url.clone()),
+        }
+    }
+
+    /// the models to pick from: the listed ones, and the one picked even if it isn't listed
+    pub fn choices(&self) -> Vec<String> {
+        let mut models = self.models.clone();
+        if !self.model.is_empty() && !models.contains(&self.model) {
+            models.insert(0, self.model.clone());
+        }
+        models
+    }
+}
+
+/// A base URL as providers are told apart: no space or slash at the end.
+pub fn normalized(base_url: &str) -> String {
+    trimmed(base_url).to_string()
+}
+
+/// one step of a conversation, in no provider's format
+#[derive(Debug, Clone)]
+pub enum Turn {
+    User(String),
+    Assistant {
+        text: String,
+        calls: Vec<Call>,
+    },
+    /// what the tools of the assistant turn before answered
+    Results(Vec<Outcome>),
+}
+
+#[derive(Debug, Clone)]
+pub struct Call {
+    pub id: String,
+    pub name: String,
+    pub arguments: Value,
+}
+
+#[derive(Debug, Clone)]
+pub struct Outcome {
+    pub id: String,
+    pub content: String,
+    pub error: bool,
+}
+
+pub struct Tool {
+    pub name: &'static str,
+    pub description: &'static str,
+    /// JSON schema of the arguments
+    pub parameters: Value,
+}
+
+pub struct Reply {
+    pub text: String,
+    pub calls: Vec<Call>,
+}
+
+pub struct Client {
+    http: reqwest::Client,
+}
+
+fn trimmed(base_url: &str) -> &str {
+    base_url.trim().trim_end_matches('/')
+}
+
+impl Client {
+    pub fn new() -> Self {
+        let http = reqwest::Client::builder()
+            .timeout(TIMEOUT)
+            .user_agent(concat!("ribolita-server/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .expect("the http client builds");
+        Client { http }
+    }
+
+    fn authorized(
+        &self,
+        request: reqwest::RequestBuilder,
+        wire: Wire,
+        key: &str,
+    ) -> reqwest::RequestBuilder {
+        match wire {
+            Wire::OpenAi if key.is_empty() => request,
+            Wire::OpenAi => request.bearer_auth(key),
+            Wire::Anthropic => request
+                .header("x-api-key", key)
+                .header("anthropic-version", ANTHROPIC_VERSION),
+        }
+    }
+
+    async fn send(&self, request: reqwest::RequestBuilder) -> Result<Value, String> {
+        let response = request
+            .send()
+            .await
+            .map_err(|err| format!("couldn't reach the provider: {err}"))?;
+        let status = response.status();
+        let body = response
+            .text()
+            .await
+            .map_err(|err| format!("couldn't read the answer: {err}"))?;
+        if !status.is_success() {
+            return Err(error_message(status, &body));
+        }
+        serde_json::from_str(&body)
+            .map_err(|err| format!("the provider answered something that isn't JSON: {err}"))
+    }
+
+    /// the ids of the models the key can use, sorted
+    pub async fn models(
+        &self,
+        base_url: &str,
+        wire: Wire,
+        key: &str,
+    ) -> Result<Vec<String>, String> {
+        let url = match wire {
+            Wire::OpenAi => format!("{}/models", trimmed(base_url)),
+            Wire::Anthropic => format!("{}/models?limit=1000", trimmed(base_url)),
+        };
+        let body = self
+            .send(self.authorized(self.http.get(url), wire, key))
+            .await?;
+        let listed = body["data"]
+            .as_array()
+            .or_else(|| body["models"].as_array())
+            .ok_or("the provider listed no models")?;
+        let mut models: Vec<String> = listed
+            .iter()
+            .filter_map(|m| m["id"].as_str().or_else(|| m["name"].as_str()))
+            // listed next to the chat models, and can't chat
+            .filter(|id| !id.contains("embedding") && !id.contains("decision"))
+            // gemini lists `models/gemini-...` and is called with the bare name
+            .map(|id| id.strip_prefix("models/").unwrap_or(id).to_string())
+            .collect();
+        models.sort();
+        models.dedup();
+        Ok(models)
+    }
+
+    /// one answer of the model to the conversation so far. `conversation` names it, the same
+    /// for every request of one conversation
+    pub async fn complete(
+        &self,
+        config: &Provider,
+        conversation: &str,
+        system: &str,
+        history: &[Turn],
+        tools: &[Tool],
+    ) -> Result<Reply, String> {
+        let request = |url: String| {
+            let request = self.http.post(url);
+            match reqwest::Url::parse(&config.base_url) {
+                Ok(url) if url.host_str() == Some("opencode.ai") => {
+                    request.header(OPENCODE_SESSION, conversation)
+                }
+                _ => request,
+            }
+        };
+        match config.wire {
+            Wire::OpenAi => {
+                let request = request(format!("{}/chat/completions", trimmed(&config.base_url)))
+                    .json(&openai::request(&config.model, system, history, tools));
+                openai::reply(
+                    self.send(self.authorized(request, config.wire, &config.api_key))
+                        .await?,
+                )
+            }
+            Wire::Anthropic => {
+                let request = request(format!("{}/messages", trimmed(&config.base_url)))
+                    .json(&anthropic::request(&config.model, system, history, tools));
+                anthropic::reply(
+                    self.send(self.authorized(request, config.wire, &config.api_key))
+                        .await?,
+                )
+            }
+        }
+    }
+}
+
+/// the status and what the provider said about it, briefly
+fn error_message(status: reqwest::StatusCode, body: &str) -> String {
+    let said = serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|v| {
+            let error = &v["error"];
+            error["message"]
+                .as_str()
+                .or(error.as_str())
+                .or(v["message"].as_str())
+                .map(String::from)
+        })
+        .unwrap_or_else(|| body.trim().to_string());
+    let mut said: String = said.chars().take(MAX_ERROR).collect();
+    if said.is_empty() {
+        said = status
+            .canonical_reason()
+            .unwrap_or("no reason given")
+            .to_string();
+    }
+    format!("the provider answered {}: {said}", status.as_u16())
+}
+
+mod openai {
+    use super::*;
+
+    pub fn request(model: &str, system: &str, history: &[Turn], tools: &[Tool]) -> Value {
+        let mut messages = vec![json!({ "role": "system", "content": system })];
+        for turn in history {
+            match turn {
+                Turn::User(text) => messages.push(json!({ "role": "user", "content": text })),
+                Turn::Assistant { text, calls } if calls.is_empty() => {
+                    messages.push(json!({ "role": "assistant", "content": text }))
+                }
+                Turn::Assistant { text, calls } => messages.push(json!({
+                    "role": "assistant",
+                    "content": if text.is_empty() { Value::Null } else { text.as_str().into() },
+                    "tool_calls": calls.iter().map(|call| json!({
+                        "id": call.id,
+                        "type": "function",
+                        "function": { "name": call.name, "arguments": call.arguments.to_string() },
+                    })).collect::<Vec<_>>(),
+                })),
+                Turn::Results(outcomes) => {
+                    for outcome in outcomes {
+                        messages.push(json!({ "role": "tool", "tool_call_id": outcome.id, "content": outcome.content }));
+                    }
+                }
+            }
+        }
+        json!({
+            "model": model,
+            "messages": messages,
+            "tools": tools.iter().map(|tool| json!({
+                "type": "function",
+                "function": { "name": tool.name, "description": tool.description, "parameters": tool.parameters },
+            })).collect::<Vec<_>>(),
+        })
+    }
+
+    pub fn reply(body: Value) -> Result<Reply, String> {
+        let message = &body["choices"][0]["message"];
+        if message.is_null() {
+            return Err("the provider's answer has no message".into());
+        }
+        // content is a string, or with some providers a list of parts
+        let text = match &message["content"] {
+            Value::String(text) => text.clone(),
+            Value::Array(parts) => parts
+                .iter()
+                .filter_map(|p| p["text"].as_str())
+                .collect::<Vec<_>>()
+                .join(""),
+            _ => String::new(),
+        };
+        let calls = message["tool_calls"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .map(|(n, call)| {
+                let arguments = &call["function"]["arguments"];
+                Call {
+                    id: call["id"]
+                        .as_str()
+                        .filter(|id| !id.is_empty())
+                        .map(String::from)
+                        .unwrap_or(format!("call_{n}")),
+                    name: call["function"]["name"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string(),
+                    // a string of JSON, or with some providers the object itself
+                    arguments: match arguments {
+                        Value::String(json) if json.trim().is_empty() => json!({}),
+                        Value::String(json) => {
+                            serde_json::from_str(json).unwrap_or(Value::String(json.clone()))
+                        }
+                        Value::Null => json!({}),
+                        other => other.clone(),
+                    },
+                }
+            })
+            .collect();
+        Ok(Reply { text, calls })
+    }
+}
+
+mod anthropic {
+    use super::*;
+
+    pub fn request(model: &str, system: &str, history: &[Turn], tools: &[Tool]) -> Value {
+        let mut messages: Vec<Value> = Vec::new();
+        let mut push = |role: &str, content: Vec<Value>| {
+            // consecutive turns of one role are one message, as the API wants them to alternate
+            if let Some(last) = messages.last_mut()
+                && last["role"] == role
+            {
+                last["content"]
+                    .as_array_mut()
+                    .expect("content is a list")
+                    .extend(content);
+                return;
+            }
+            messages.push(json!({ "role": role, "content": content }));
+        };
+        for turn in history {
+            match turn {
+                Turn::User(text) => push("user", vec![json!({ "type": "text", "text": text })]),
+                Turn::Assistant { text, calls } => {
+                    let mut content = Vec::new();
+                    if !text.is_empty() || calls.is_empty() {
+                        let text = if text.is_empty() {
+                            "…"
+                        } else {
+                            text.as_str()
+                        };
+                        content.push(json!({ "type": "text", "text": text }));
+                    }
+                    for call in calls {
+                        let input = if call.arguments.is_object() {
+                            call.arguments.clone()
+                        } else {
+                            json!({})
+                        };
+                        content.push(json!({ "type": "tool_use", "id": call.id, "name": call.name, "input": input }));
+                    }
+                    push("assistant", content);
+                }
+                Turn::Results(outcomes) => push(
+                    "user",
+                    outcomes
+                        .iter()
+                        .map(|outcome| {
+                            json!({
+                                "type": "tool_result",
+                                "tool_use_id": outcome.id,
+                                "content": outcome.content,
+                                "is_error": outcome.error,
+                            })
+                        })
+                        .collect(),
+                ),
+            }
+        }
+
+        let mut tools: Vec<Value> = tools
+            .iter()
+            .map(|tool| json!({ "name": tool.name, "description": tool.description, "input_schema": tool.parameters }))
+            .collect();
+        // the system prompt and the tools are the same every time: let them be cached
+        if let Some(last) = tools.last_mut() {
+            last["cache_control"] = json!({ "type": "ephemeral" });
+        }
+        json!({
+            "model": model,
+            "max_tokens": MAX_TOKENS,
+            "system": [{ "type": "text", "text": system, "cache_control": { "type": "ephemeral" } }],
+            "messages": messages,
+            "tools": tools,
+        })
+    }
+
+    pub fn reply(body: Value) -> Result<Reply, String> {
+        let content = body["content"]
+            .as_array()
+            .ok_or("the provider's answer has no content")?;
+        let mut text = String::new();
+        let mut calls = Vec::new();
+        for block in content {
+            match block["type"].as_str() {
+                Some("text") => text.push_str(block["text"].as_str().unwrap_or_default()),
+                Some("tool_use") => calls.push(Call {
+                    id: block["id"].as_str().unwrap_or_default().to_string(),
+                    name: block["name"].as_str().unwrap_or_default().to_string(),
+                    arguments: block["input"].clone(),
+                }),
+                _ => {}
+            }
+        }
+        Ok(Reply { text, calls })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn history() -> Vec<Turn> {
+        vec![
+            Turn::User("which views?".into()),
+            Turn::Assistant {
+                text: String::new(),
+                calls: vec![Call {
+                    id: "c1".into(),
+                    name: "read_state".into(),
+                    arguments: json!({}),
+                }],
+            },
+            Turn::Results(vec![Outcome {
+                id: "c1".into(),
+                content: "[]".into(),
+                error: false,
+            }]),
+            // a turn that failed leaves a user message after the results
+            Turn::User("and now?".into()),
+        ]
+    }
+
+    #[test]
+    fn openai_shape() {
+        let request = openai::request("m", "sys", &history(), &[]);
+        let roles: Vec<_> = request["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["role"].clone())
+            .collect();
+        assert_eq!(roles, vec!["system", "user", "assistant", "tool", "user"]);
+        assert_eq!(
+            request["messages"][2]["tool_calls"][0]["function"]["arguments"],
+            "{}"
+        );
+        assert_eq!(request["messages"][3]["tool_call_id"], "c1");
+
+        let reply = openai::reply(json!({"choices":[{"message":{"content":null,"tool_calls":[
+            {"id":"x","type":"function","function":{"name":"count_events","arguments":"{\"relay\":\"a\"}"}},
+            {"type":"function","function":{"name":"system_status","arguments":""}}
+        ]}}]}))
+        .unwrap();
+        assert_eq!(reply.calls[0].arguments, json!({"relay":"a"}));
+        assert_eq!(reply.calls[1].id, "call_1");
+        assert_eq!(reply.calls[1].arguments, json!({}));
+    }
+
+    #[test]
+    fn anthropic_alternates() {
+        let request = anthropic::request("m", "sys", &history(), &[]);
+        let messages = request["messages"].as_array().unwrap();
+        let roles: Vec<_> = messages.iter().map(|m| m["role"].clone()).collect();
+        assert_eq!(roles, vec!["user", "assistant", "user"]);
+        let last = messages[2]["content"].as_array().unwrap();
+        assert_eq!(last[0]["type"], "tool_result");
+        assert_eq!(last[1]["text"], "and now?");
+        assert_eq!(messages[1]["content"][0]["type"], "tool_use");
+    }
+
+    #[test]
+    fn errors_say_why() {
+        let status = reqwest::StatusCode::UNAUTHORIZED;
+        assert_eq!(
+            error_message(
+                status,
+                r#"{"error":{"message":"Incorrect API key provided"}}"#
+            ),
+            "the provider answered 401: Incorrect API key provided"
+        );
+        assert_eq!(
+            error_message(status, ""),
+            "the provider answered 401: Unauthorized"
+        );
+    }
+}

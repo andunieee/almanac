@@ -120,3 +120,43 @@ server-web:
   sed -i -e 's#"/pkg/#"/admin/pkg/#g' -e 's#"/icon.svg#"/admin/icon.svg#g' \
     -e 's#("", "pkg", "hyperb-web", "hyperb-web_bg")#("/admin", "pkg", "hyperb-web", "hyperb-web_bg")#' "$out/admin/index.html"
   ls -R "$out" | head -20
+
+# Build the SDK the server compiles views with (the ones its admins have a model write): the
+# wasm32 rlibs of wasm_shared and its dependencies, the proc-macros they use, the crates views
+# may name, and the rustc that built them. The server looks for it in RIBOLITA_VIEW_SDK.
+view-sdk out="target/view-sdk":
+  #!/usr/bin/env bash
+  set -euo pipefail
+  rm -rf "{{out}}" && mkdir -p "{{out}}"
+  cargo build --release --target {{wasm_target}} -p ribolita_wasm_shared --message-format=json-render-diagnostics |
+  python3 -I -c '
+  import json, os, shutil, sys
+  out = sys.argv[1]
+  # the crates a view may use, by their names in its source
+  wanted = {"ribolita_wasm_shared", "ribolita_common", "serde", "serde_json", "rmpv", "log", "anyhow"}
+  externs = {}
+  for line in sys.stdin:
+      msg = json.loads(line)
+      if msg.get("reason") == "compiler-artifact":
+          kind = msg["target"]["kind"]
+          for f in msg["filenames"]:
+              if kind == ["proc-macro"] or "/wasm32-unknown-unknown/" in f:
+                  shutil.copy(f, out)
+                  name = msg["target"]["name"]
+                  # nightly rustc wants the rmeta beside a stub rlib: both are given
+                  if name in wanted and f.endswith((".rlib", ".rmeta")):
+                      externs.setdefault(name, []).append(os.path.basename(f))
+      elif msg.get("reason") == "build-script-executed":
+          for p in msg["linked_paths"]:
+              d = p.split("=", 1)[-1]
+              if os.path.isdir(d):
+                  for f in os.listdir(d):
+                      if f.endswith(".a"):
+                          shutil.copy(os.path.join(d, f), out)
+  with open(os.path.join(out, "externs"), "w") as f:
+      for name, files in sorted(externs.items()):
+          for file in files:
+              f.write(f"{name}={file}\n")
+  ' "{{out}}"
+  rustc -vV > "{{out}}/rustc-version"
+  echo "view SDK in {{out}} ($(head -1 {{out}}/rustc-version)): $(cut -d= -f1 {{out}}/externs | sort -u | tr '\n' ' ')"

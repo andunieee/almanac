@@ -2,6 +2,7 @@
 //! the users views can be open to, the API keys, and the views. The dashboard changes it; it's
 //! plain JSON, so it can be edited by hand while the server is stopped.
 
+use crate::ai::llm::Provider;
 use argon2::{
     Argon2, PasswordHash, PasswordHasher, PasswordVerifier,
     password_hash::{SaltString, rand_core::OsRng as PasswordRng},
@@ -38,6 +39,27 @@ pub struct Settings {
     /// signs the cookies of users who signed in to views
     #[serde(default)]
     pub secret: String,
+    /// the models the dashboard's assistant may use
+    #[serde(default)]
+    pub ai: Ai,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Ai {
+    /// each with the model last picked for it
+    #[serde(default)]
+    pub providers: Vec<Provider>,
+    /// the base URL of the one in use
+    #[serde(default)]
+    pub current: Option<String>,
+}
+
+impl Ai {
+    /// The provider in use, with its model.
+    pub fn current(&self) -> Option<&Provider> {
+        let current = self.current.as_ref()?;
+        self.providers.iter().find(|p| &p.base_url == current)
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

@@ -64,7 +64,31 @@ impl Views {
         Ok(hash)
     }
 
-    /// Deletes the modules no view runs anymore.
+    /// Keeps the source a module was compiled from, to revise it later.
+    pub fn save_source(&self, hash: &str, source: &str) -> Result<(), String> {
+        std::fs::write(self.dir.join(format!("{hash}.rs")), source).map_err(|e| e.to_string())
+    }
+
+    /// The source of a module, if it was compiled here.
+    pub fn source(&self, hash: &str) -> Option<String> {
+        std::fs::read_to_string(self.dir.join(format!("{hash}.rs"))).ok()
+    }
+
+    /// Answers `request` with `wasm`, a view that isn't kept, reading `ledger`.
+    pub fn try_run(
+        &self,
+        wasm: &[u8],
+        ledger: Arc<Ledger<MdbxStore>>,
+        program: Option<ProgramId>,
+        request: &ViewRequest,
+    ) -> Result<ribolita_common::view::ViewResponse, String> {
+        let module = self.host.compile(wasm).map_err(|e| e.to_string())?;
+        self.host
+            .run(&module, LedgerSource { ledger, program }, request)
+            .map_err(|e| e.to_string())
+    }
+
+    /// Deletes the modules no view runs anymore, and their sources.
     pub fn keep(&self, views: &[View]) {
         let used: Vec<String> = views
             .iter()
@@ -78,12 +102,13 @@ impl Views {
         };
         for file in files.flatten() {
             let name = file.file_name().to_string_lossy().into_owned();
-            if name.ends_with(".wasm") && !used.contains(&name) {
+            let module = name.replace(".rs", ".wasm");
+            if (name.ends_with(".wasm") || name.ends_with(".rs")) && !used.contains(&module) {
                 let _ = std::fs::remove_file(file.path());
                 self.compiled
                     .lock()
                     .unwrap()
-                    .remove(name.trim_end_matches(".wasm"));
+                    .remove(module.trim_end_matches(".wasm"));
             }
         }
     }
@@ -130,7 +155,10 @@ impl ViewSource for LedgerSource {
 }
 
 /// The live entries `query` matches, without signatures.
-fn entries(ledger: &Ledger<MdbxStore>, query: &ViewEntries) -> anyhow::Result<Vec<Entry>> {
+pub(crate) fn entries(
+    ledger: &Ledger<MdbxStore>,
+    query: &ViewEntries,
+) -> anyhow::Result<Vec<Entry>> {
     let mut entries: Vec<Entry> = ledger
         .env()
         .entries(EntriesQuery::ByTime {
@@ -360,13 +388,13 @@ fn url_decode_pairs(query: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-fn ledger_of(state: &AppState, id: &str) -> Option<Arc<Ledger<MdbxStore>>> {
+pub(crate) fn ledger_of(state: &AppState, id: &str) -> Option<Arc<Ledger<MdbxStore>>> {
     state.library.get(&id.parse::<LedgerId>().ok()?)
 }
 
 /// The program `view` reads: its own if it names one the ledger has, the ledger's first
 /// otherwise.
-fn program_of(ledger: &Ledger<MdbxStore>, program: Option<&str>) -> Option<ProgramId> {
+pub(crate) fn program_of(ledger: &Ledger<MdbxStore>, program: Option<&str>) -> Option<ProgramId> {
     let config = ledger.config();
     program
         .and_then(|p| config.programs.iter().find(|c| c.id.to_hex() == p))

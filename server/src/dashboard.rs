@@ -9,8 +9,13 @@
 //! prints when it starts makes the first one.
 
 use crate::{
+    ai::{
+        llm::{self, PRESETS, Provider, Wire},
+        writer,
+    },
     api::AppState,
     settings::{self, Admin, ApiKey, BUILTIN_VIEWS, User, View, ViewKind},
+    views,
 };
 use hypereffect::{
     Action, App, FileInfo, Files, Handler, Map, Outbox, RendererMessage, Value, cel, json,
@@ -42,6 +47,20 @@ pub struct Shared {
     pub iroh: Option<String>,
     /// where the API and the views are reached from outside, `http://<host>:<port>`
     pub public: String,
+    pub llm: Arc<llm::Client>,
+    /// what views are compiled with (see `crate::compile`)
+    pub sdk: std::path::PathBuf,
+}
+
+/// What work done away from a session tells it when it's done.
+enum Done {
+    /// what a provider listed, to add it (`connect`) or to know its models
+    Models {
+        provider: Provider,
+        connect: bool,
+        result: Result<Vec<String>, String>,
+    },
+    Writer(writer::Event),
 }
 
 /// Renderers waiting to be let in.
@@ -137,7 +156,8 @@ pub async fn serve_iroh(identity: Identity, shared: Arc<Shared>) {
 /// Drives a dashboard over a session until the caller hangs up, as `hyperserve::run_app` does
 /// with an older hypereffect: this one has files, to upload views with.
 async fn run(mut session: Session, shared: Arc<Shared>) {
-    let mut app = Dashboard::new(shared, session.key);
+    let (done, mut finished) = tokio::sync::mpsc::unbounded_channel();
+    let mut app = Dashboard::new(shared, session.key, done);
     let mut out = Outbox::new();
     let mut started = false;
     let every = Duration::from_millis(WATCH_MS.into());
@@ -163,6 +183,7 @@ async fn run(mut session: Session, shared: Arc<Shared>) {
                 Some(_) => {}
             },
             _ = ticker.tick(), if started => app.tick(&mut out, now_ms()),
+            Some(done) = finished.recv() => app.finished(&mut out, done),
         }
     }
 }
@@ -188,6 +209,11 @@ struct Dashboard {
     seen: (u64, usize),
     /// the views whose fields were filled in, so what's typed there isn't overwritten
     loaded: Vec<String>,
+    /// where work done away from the session reports
+    done: tokio::sync::mpsc::UnboundedSender<Done>,
+    /// what a model writing a view went through, while it does and after; whether it's still at it
+    writing: Vec<(bool, String)>,
+    busy: bool,
 }
 
 /// A signal as trimmed text.
@@ -241,8 +267,15 @@ fn short(key: &str) -> &str {
 }
 
 impl Dashboard {
-    fn new(shared: Arc<Shared>, key: PublicKey) -> Self {
+    fn new(
+        shared: Arc<Shared>,
+        key: PublicKey,
+        done: tokio::sync::mpsc::UnboundedSender<Done>,
+    ) -> Self {
         Dashboard {
+            done,
+            writing: Vec::new(),
+            busy: false,
             shared,
             key,
             files: Files::new(),
@@ -277,6 +310,7 @@ impl Dashboard {
         self.seen = self.seen_now();
         let tree = if self.admitted {
             self.fill_fields(out);
+            self.fill_ai_fields(out);
             self.dashboard()
         } else {
             self.pairing()
@@ -382,6 +416,9 @@ impl Dashboard {
                 vtree::tab("tab-admins")
                     .label("Admins")
                     .children(self.admins_tab(&settings)),
+                vtree::tab("tab-ai")
+                    .label("AI")
+                    .children(self.ai_tab(&settings)),
             ]),
         ])
     }
@@ -472,6 +509,7 @@ impl Dashboard {
         for view in &settings.views {
             nodes.push(self.view_card(view, settings));
         }
+        nodes.push(self.writer_card(settings));
         nodes.push(
             vtree::card("view-new").title("New view").children([
                 vtree::input("view-new-id")
@@ -1223,7 +1261,7 @@ impl App for Dashboard {
             name: Some("ribolita server".into()),
             ..Default::default()
         });
-        out.signal(json!({ "tab": "tab-server", "view_new": {}, "user_new": {}, "key_new": { "ledger": "", "write": false }, "admin_new": {}, "pair": {} }));
+        out.signal(json!({ "tab": "tab-server", "view_new": {}, "user_new": {}, "key_new": { "ledger": "", "write": false }, "admin_new": {}, "pair": {}, "ai_new": { "preset": "anthropic", "wire": "openai" }, "writer": { "target": "", "ledger": "", "program": "" } }));
         self.draw(out);
     }
 
@@ -1268,6 +1306,11 @@ impl App for Dashboard {
                     Err(err) => out.signal(json!({ "admin_new": { "result": feedback("failure", err) } })),
                 }
             }
+            "connect_provider" => self.connect_provider(out, action),
+            "refresh_models" => self.refresh_models(action),
+            "use_provider" => self.use_provider(out, action),
+            "remove_provider" => self.remove_provider(out, action),
+            "write_view" => self.write_view(out, action),
             "remove_admin" => {
                 if let Some(key) = action.payload.as_ref().and_then(Value::as_str) {
                     let me = self.key.to_string();
@@ -1302,6 +1345,477 @@ impl Drop for Dashboard {
         // a renderer that leaves stops waiting to be let in
         if !self.admitted {
             self.shared.pairing.take(&self.key.to_string());
+        }
+    }
+}
+
+/// The assistant: the providers of models, and a model writing views.
+impl Dashboard {
+    fn ai_tab(&self, settings: &settings::Settings) -> Vec<Node> {
+        let current = settings.ai.current();
+        let mut nodes = vec![vtree::text("ai-about").text(match current {
+            Some(p) => format!(
+                "Writing views with {} on {}. Each provider keeps the model last used with it.",
+                p.model,
+                p.name()
+            ),
+            None => "Add a provider of models to have them write views.".to_string(),
+        })];
+        for provider in &settings.ai.providers {
+            let k = name_key(&provider.base_url);
+            let el = |name: &str| format!("ai-{k}-{name}");
+            let on = |name: &str| Handler::action(name).payload(provider.base_url.as_str());
+            let in_use = current.is_some_and(|c| c.base_url == provider.base_url);
+            let options: Vec<Value> = provider
+                .choices()
+                .into_iter()
+                .map(|m| json!({ "value": m, "label": m }))
+                .collect();
+            nodes.push(
+                vtree::card(el("card"))
+                    .title(format!(
+                        "{}{}",
+                        provider.name(),
+                        if in_use { " (in use)" } else { "" }
+                    ))
+                    .children([
+                        vtree::text(el("url"))
+                            .variant("caption")
+                            .text(provider.base_url.clone()),
+                        vtree::select(el("model"))
+                            .label("Model")
+                            .options(Value::Array(options))
+                            .bind(format!("ai.{k}.model")),
+                        vtree::row(el("actions")).wrap(true).children([
+                            vtree::button(el("use"))
+                                .label(if in_use { "Use this model" } else { "Use it" })
+                                .variant("primary")
+                                .on_press(on("use_provider")),
+                            vtree::button(el("refresh"))
+                                .label("List its models again")
+                                .on_press(on("refresh_models")),
+                            vtree::button(el("remove"))
+                                .label("Remove")
+                                .variant("failure")
+                                .on_press(on("remove_provider")),
+                        ]),
+                        notice(&el("result"), &format!("ai.{k}.result")),
+                    ]),
+            );
+        }
+        let presets: Vec<Value> = PRESETS
+            .iter()
+            .map(|p| json!({ "value": p.id, "label": p.name }))
+            .collect();
+        let hints: Map<String, Value> = PRESETS
+            .iter()
+            .map(|p| (p.id.to_string(), Value::String(p.hint.to_string())))
+            .collect();
+        let custom = cel("has(s.ai_new.preset) && s.ai_new.preset == 'custom'");
+        nodes.push(
+            vtree::card("ai-new").title("Add a provider").children([
+                vtree::select("ai-new-preset")
+                    .label("Provider")
+                    .options(Value::Array(presets))
+                    .bind("ai_new.preset"),
+                vtree::text("ai-new-hint")
+                    .variant("caption")
+                    .text(cel(format!(
+                        "has(s.ai_new.preset) ? {}[s.ai_new.preset] : ''",
+                        Value::Object(hints)
+                    ))),
+                vtree::input("ai-new-url")
+                    .label("Its address")
+                    .placeholder("https://…/v1")
+                    .visible(custom.clone())
+                    .bind("ai_new.base_url"),
+                vtree::select("ai-new-wire")
+                    .label("It speaks")
+                    .options(json!([
+                        { "value": "openai", "label": "OpenAI's chat completions" },
+                        { "value": "anthropic", "label": "Anthropic's messages" },
+                    ]))
+                    .visible(custom)
+                    .bind("ai_new.wire"),
+                vtree::input("ai-new-key")
+                    .label("API key")
+                    .variant("password")
+                    .bind("ai_new.key"),
+                vtree::button("ai-new-connect")
+                    .label("Connect")
+                    .variant("primary")
+                    .on_press(Handler::action("connect_provider").indicator("_connecting")),
+                vtree::progress("ai-new-busy")
+                    .variant("spinner")
+                    .label("Asking it for its models")
+                    .visible(cel("has(s._connecting) && s._connecting")),
+                notice("ai-new-result", "ai_new.result"),
+            ]),
+        );
+        nodes
+    }
+
+    fn connect_provider(&mut self, out: &mut Outbox, action: &Action) {
+        let preset = text(action, "ai_new.preset");
+        let Some(preset) = llm::preset(&preset) else {
+            return out.signal(json!({ "ai_new": { "result": feedback("failure", "Pick a provider.") }, "_connecting": false }));
+        };
+        let (base_url, wire) = if preset.id == "custom" {
+            let wire = Wire::parse(&text(action, "ai_new.wire")).unwrap_or(Wire::OpenAi);
+            (text(action, "ai_new.base_url"), wire)
+        } else {
+            (preset.base_url.to_string(), preset.wire)
+        };
+        if base_url.is_empty() {
+            return out.signal(json!({ "ai_new": { "result": feedback("failure", "Its address, please.") }, "_connecting": false }));
+        }
+        let provider = Provider {
+            provider: preset.id.to_string(),
+            base_url: llm::normalized(&base_url),
+            wire,
+            api_key: text(action, "ai_new.key"),
+            model: String::new(),
+            models: Vec::new(),
+        };
+        self.list_models(provider, true);
+    }
+
+    /// Asks a provider for its models, reporting to the session.
+    fn list_models(&self, provider: Provider, connect: bool) {
+        let (llm, done) = (self.shared.llm.clone(), self.done.clone());
+        tokio::spawn(async move {
+            let result = llm
+                .models(&provider.base_url, provider.wire, &provider.api_key)
+                .await;
+            let _ = done.send(Done::Models {
+                provider,
+                connect,
+                result,
+            });
+        });
+    }
+
+    fn refresh_models(&mut self, action: &Action) {
+        let base_url = action.payload.as_ref().and_then(Value::as_str);
+        let settings = self.shared.state.settings.read();
+        if let Some(provider) = settings
+            .ai
+            .providers
+            .iter()
+            .find(|p| Some(p.base_url.as_str()) == base_url)
+        {
+            self.list_models(provider.clone(), false);
+        }
+    }
+
+    fn models_listed(
+        &mut self,
+        out: &mut Outbox,
+        mut provider: Provider,
+        connect: bool,
+        result: Result<Vec<String>, String>,
+    ) {
+        let k = name_key(&provider.base_url);
+        let models = match result {
+            Ok(models) => models,
+            Err(err) if connect => {
+                return out.signal(json!({ "ai_new": { "result": feedback("failure", err) }, "_connecting": false }));
+            }
+            Err(err) => {
+                return out.signal(json!({ "ai": { &k: { "result": feedback("failure", err) } } }));
+            }
+        };
+        let changed = self.shared.state.settings.change(|s| {
+            match s
+                .ai
+                .providers
+                .iter_mut()
+                .find(|p| p.base_url == provider.base_url)
+            {
+                Some(saved) => {
+                    if connect {
+                        saved.api_key = provider.api_key.clone();
+                    }
+                    saved.models = models.clone();
+                    provider = saved.clone();
+                }
+                None => {
+                    provider.model = models.first().cloned().unwrap_or_default();
+                    provider.models = models.clone();
+                    s.ai.providers.push(provider.clone());
+                }
+            }
+            if connect {
+                s.ai.current = Some(provider.base_url.clone());
+            }
+            Ok(())
+        });
+        match (changed, connect) {
+            (Err(err), _) => out.signal(json!({ "ai_new": { "result": feedback("failure", err) }, "_connecting": false })),
+            (Ok(()), true) => out.signal(json!({
+                "ai_new": { "key": "", "result": feedback("success", format!("Connected to {}: it has {} models. Pick the one to use below.", provider.name(), models.len())) },
+                "ai": { &k: { "model": provider.model } },
+                "_connecting": false,
+            })),
+            (Ok(()), false) => out.signal(json!({ "ai": { &k: { "result": feedback("success", format!("It has {} models.", models.len())) } } })),
+        }
+        self.draw(out);
+    }
+
+    fn use_provider(&mut self, out: &mut Outbox, action: &Action) {
+        let Some(base_url) = action
+            .payload
+            .as_ref()
+            .and_then(Value::as_str)
+            .map(String::from)
+        else {
+            return;
+        };
+        let k = name_key(&base_url);
+        let model = text(action, &format!("ai.{k}.model"));
+        let result = self.shared.state.settings.change(|s| {
+            let provider =
+                s.ai.providers
+                    .iter_mut()
+                    .find(|p| p.base_url == base_url)
+                    .ok_or("That provider is gone.")?;
+            if !model.is_empty() {
+                provider.model = model.clone();
+            }
+            if provider.model.is_empty() {
+                return Err("Pick a model.".to_string());
+            }
+            s.ai.current = Some(base_url.clone());
+            Ok(())
+        });
+        out.signal(match result {
+            Ok(()) => json!({ "ai": { &k: { "result": feedback("success", "Writing views with it from now on.") } } }),
+            Err(err) => json!({ "ai": { &k: { "result": feedback("failure", err) } } }),
+        });
+        self.draw(out);
+    }
+
+    fn remove_provider(&mut self, out: &mut Outbox, action: &Action) {
+        let Some(base_url) = action
+            .payload
+            .as_ref()
+            .and_then(Value::as_str)
+            .map(String::from)
+        else {
+            return;
+        };
+        let _ = self.shared.state.settings.change(|s| {
+            s.ai.providers.retain(|p| p.base_url != base_url);
+            if s.ai.current.as_deref() == Some(base_url.as_str()) {
+                s.ai.current = s.ai.providers.first().map(|p| p.base_url.clone());
+            }
+            Ok(())
+        });
+        self.draw(out);
+    }
+
+    /// The models' picks, for the providers whose fields aren't filled in yet.
+    fn fill_ai_fields(&mut self, out: &mut Outbox) {
+        let settings = self.shared.state.settings.read();
+        let mut fields = Map::new();
+        for provider in &settings.ai.providers {
+            let k = name_key(&provider.base_url);
+            let loaded = format!("ai:{k}");
+            if !self.loaded.contains(&loaded) {
+                self.loaded.push(loaded);
+                fields.insert(k, json!({ "model": provider.model }));
+            }
+        }
+        drop(settings);
+        if !fields.is_empty() {
+            out.signal(json!({ "ai": fields }));
+        }
+    }
+
+    fn writer_card(&self, settings: &settings::Settings) -> Node {
+        let model = match settings.ai.current() {
+            _ if !self.shared.sdk.join("externs").exists() => format!(
+                "Views can't be compiled here yet: build the view SDK with `just view-sdk`, \
+                 and give the server its path in RIBOLITA_VIEW_SDK (it looks in {}).",
+                self.shared.sdk.display()
+            ),
+            Some(p) => format!("{} on {} writes it", p.model, p.name()),
+            None => "Add a provider of models in the AI tab first.".to_string(),
+        };
+        let mut targets = vec![json!({ "value": "", "label": "A new view" })];
+        for view in &settings.views {
+            if let ViewKind::Wasm(hash) = &view.kind
+                && self.shared.state.views.source(hash).is_some()
+            {
+                targets.push(
+                    json!({ "value": view.id, "label": format!("A change to /v/{}", view.id) }),
+                );
+            }
+        }
+        let (ledgers, programs) = self.ledger_options("Pick its ledger");
+        let new = cel("!has(s.writer.target) || s.writer.target == ''");
+        let log = self.writing.iter().enumerate().map(|(i, (step, line))| {
+            vtree::text(format!("writer-log-{i}"))
+                .variant(if *step { "caption" } else { "body" })
+                .text(line.clone())
+        });
+        vtree::card("writer")
+            .title("Have a model write a view")
+            .children([
+                vtree::text("writer-model").variant("caption").text(model),
+                vtree::select("writer-target")
+                    .label("What to write")
+                    .options(Value::Array(targets))
+                    .bind("writer.target"),
+                vtree::input("writer-id")
+                    .label("Its address, /v/…")
+                    .placeholder("lowercase letters, digits and dashes")
+                    .visible(new.clone())
+                    .bind("writer.id"),
+                vtree::select("writer-ledger")
+                    .label("The ledger it reads")
+                    .options(ledgers)
+                    .visible(new.clone())
+                    .bind("writer.ledger"),
+                vtree::select("writer-program")
+                    .label("The program whose state it reads")
+                    .options(programs)
+                    .visible(new)
+                    .bind("writer.program"),
+                vtree::input("writer-ask")
+                    .label("What it shows")
+                    .variant("multiline")
+                    .placeholder("A page for each month, with a chart of the spending by category…")
+                    .bind("writer.ask"),
+                vtree::button("writer-go")
+                    .label("Write it")
+                    .variant("primary")
+                    .disabled(self.busy || settings.ai.current().is_none())
+                    .on_press(Handler::action("write_view")),
+                vtree::progress("writer-busy")
+                    .variant("spinner")
+                    .label("Writing it")
+                    .visible(self.busy),
+                vtree::list("writer-log").children(log),
+                notice("writer-result", "writer.result"),
+            ])
+    }
+
+    fn write_view(&mut self, out: &mut Outbox, action: &Action) {
+        if self.busy {
+            return;
+        }
+        let state = self.shared.state.clone();
+        let job = (|| {
+            let settings = state.settings.get();
+            let provider = settings
+                .ai
+                .current()
+                .cloned()
+                .ok_or("Add a provider of models in the AI tab first.")?;
+            let ask = text(action, "writer.ask");
+            if ask.is_empty() {
+                return Err("Say what it shows.".to_string());
+            }
+            let target = text(action, "writer.target");
+            let (id, ledger, program, revise) = if target.is_empty() {
+                let id = text(action, "writer.id");
+                if !settings::valid_view_id(&id) {
+                    return Err("Its address needs lowercase letters, digits and dashes.".into());
+                }
+                if settings.views.iter().any(|v| v.id == id) {
+                    return Err(format!("There's a view at /v/{id} already."));
+                }
+                let program = Some(text(action, "writer.program")).filter(|p| !p.is_empty());
+                (id, text(action, "writer.ledger"), program, None)
+            } else {
+                let view = settings
+                    .views
+                    .iter()
+                    .find(|v| v.id == target)
+                    .ok_or("That view is gone.")?;
+                let ViewKind::Wasm(hash) = &view.kind else {
+                    return Err("Built-in views can't be changed.".into());
+                };
+                let source = state
+                    .views
+                    .source(hash)
+                    .ok_or("That view's source isn't here.")?;
+                let ledger = view
+                    .ledger
+                    .clone()
+                    .ok_or("Pick that view's ledger first.")?;
+                (
+                    view.id.clone(),
+                    ledger,
+                    view.program.clone(),
+                    Some((view.id.clone(), source)),
+                )
+            };
+            let ledger = views::ledger_of(&state, &ledger).ok_or("Pick its ledger.")?;
+            let program = views::program_of(&ledger, program.as_deref());
+            Ok((
+                provider,
+                writer::Job {
+                    ask,
+                    ledger,
+                    program,
+                    revise,
+                    id,
+                },
+            ))
+        })();
+        let (provider, job) = match job {
+            Ok(job) => job,
+            Err(err) => {
+                return out.signal(json!({ "writer": { "result": feedback("failure", err) } }));
+            }
+        };
+        self.busy = true;
+        self.writing.clear();
+        out.signal(json!({ "writer": { "result": feedback("info", "") } }));
+        let (llm, done, sdk) = (
+            self.shared.llm.clone(),
+            self.done.clone(),
+            self.shared.sdk.clone(),
+        );
+        tokio::spawn(writer::run(job, provider, llm, state, sdk, move |event| {
+            let _ = done.send(Done::Writer(event));
+        }));
+        self.draw(out);
+    }
+
+    /// What work done away from the session came to.
+    fn finished(&mut self, out: &mut Outbox, done: Done) {
+        if !self.admitted {
+            return;
+        }
+        match done {
+            Done::Models {
+                provider,
+                connect,
+                result,
+            } => self.models_listed(out, provider, connect, result),
+            Done::Writer(writer::Event::Said(text)) => {
+                self.writing.push((false, text));
+                self.draw(out);
+            }
+            Done::Writer(writer::Event::Step(text)) => {
+                self.writing.push((true, text));
+                self.draw(out);
+            }
+            Done::Writer(writer::Event::Done(result)) => {
+                self.busy = false;
+                out.signal(match &result {
+                    Ok(id) => {
+                        // its fields start over, with what it is now
+                        self.loaded.retain(|v| v != id);
+                        json!({ "writer": { "ask": "", "id": "", "result": feedback("success", format!("Saved /v/{id}. Set it up and publish it above.")) } })
+                    }
+                    Err(err) => json!({ "writer": { "result": feedback("failure", err.clone()) } }),
+                });
+                self.draw(out);
+            }
         }
     }
 }

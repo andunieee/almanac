@@ -17,10 +17,14 @@ use ribolita_node::{Library, net};
 use serde::Deserialize;
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
+mod ai;
 mod api;
 mod assets;
+mod compile;
 mod dashboard;
 mod errors;
+#[cfg(target_os = "linux")]
+mod sandbox;
 mod settings;
 mod views;
 mod web;
@@ -53,6 +57,13 @@ struct Settings {
     /// where the server is reached from outside, for the links it shows
     #[serde(default)]
     public_url: Option<String>,
+    /// what the views models write are compiled with: what `just view-sdk` builds
+    #[serde(default = "default_view_sdk")]
+    view_sdk: PathBuf,
+}
+
+fn default_view_sdk() -> PathBuf {
+    PathBuf::from("target/view-sdk")
 }
 
 fn default_admin_port() -> u16 {
@@ -86,7 +97,8 @@ fn default_name() -> String {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     // reads RIBOLITA_DATA_DIR, RIBOLITA_HOST, RIBOLITA_PORT, RIBOLITA_MDNS, RIBOLITA_NAME,
-    // RIBOLITA_ADMIN_PORT, RIBOLITA_ADMIN_IROH, RIBOLITA_ADMINS and RIBOLITA_PUBLIC_URL
+    // RIBOLITA_ADMIN_PORT, RIBOLITA_ADMIN_IROH, RIBOLITA_ADMINS, RIBOLITA_PUBLIC_URL and
+    // RIBOLITA_VIEW_SDK
     let settings: Settings = envy::prefixed("RIBOLITA_").from_env()?;
     let data_dir = settings.data_dir;
     std::fs::create_dir_all(&data_dir)?;
@@ -161,6 +173,8 @@ async fn main() -> anyhow::Result<()> {
             .clone()
             .map(|u| u.trim_end_matches('/').to_string())
             .unwrap_or_else(|| format!("http://{addr}")),
+        llm: Arc::new(ai::llm::Client::new()),
+        sdk: settings.view_sdk.clone(),
     });
     let listener = std::net::TcpListener::bind(admin_addr)?;
     tokio::spawn(dashboard::serve_http(listener, shared.clone()));
