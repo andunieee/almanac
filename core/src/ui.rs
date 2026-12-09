@@ -138,9 +138,18 @@ impl<S: Store + 'static> RunEnvironment<S> {
         request: &EntryRequest,
     ) -> Result<EntryOutcome, RunError> {
         let values = entry_values(&request.values);
-        match self.add_with_report(program, request.kind.clone(), values, request.when) {
+        match self.add_with_report(
+            program,
+            request.kind.clone(),
+            values,
+            request.when,
+            request.until,
+        ) {
             Ok((entry, _)) => Ok(EntryOutcome::Id(entry.id.to_string())),
             Err(RunError::Rejected(reason)) => Ok(EntryOutcome::Error(reason)),
+            Err(err @ RunError::EndsBeforeItStarts { .. }) => {
+                Ok(EntryOutcome::Error(err.to_string()))
+            }
             Err(err) => Err(err),
         }
     }

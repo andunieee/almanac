@@ -213,6 +213,7 @@ impl Hlc {
 /// keeps every version; the newest one (by version, then author, then content) is the entry.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Entry {
+    /// says when the event happened (see [`Entry::when`])
     pub id: EntryId,
     /// When this version was published, from its author's clock like ids are (so it sorts
     /// after every version its author had seen), whereas the id says when the event happened.
@@ -228,6 +229,12 @@ pub struct Entry {
     /// without it
     #[serde(default)]
     pub signature: Option<Signature>,
+    /// When the event happened by, if it isn't known to the second: it happened sometime from
+    /// [`Entry::when`] until this, in seconds since the unix epoch (e.g. 14:00 to 15:00 is
+    /// "around 14h", a day's midnight to the next one is that day). Always after `when`. None
+    /// when it happened at `when` exactly, and then it takes no room: it's last for that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<u64>,
 }
 
 /// An ed25519 signature of a version by its author, with the author's public key (its iroh
@@ -247,6 +254,11 @@ impl Entry {
     /// When the event happened, in seconds since the unix epoch.
     pub fn when(&self) -> u64 {
         self.id.secs()
+    }
+
+    /// Whether its time makes sense: it doesn't end before it starts.
+    pub fn valid_time(&self) -> bool {
+        valid_until(self.when(), self.until)
     }
 
     /// Identifies this version among all versions of all entries, and sorts them by when they
@@ -269,6 +281,7 @@ impl Entry {
             "rigatonn version",
             serde_bytes::Bytes::new(ledger),
             self.id,
+            self.until,
             self.version,
             self.author,
             &self.kind,
@@ -280,19 +293,33 @@ impl Entry {
 
     /// How programs get it: without the signature, which is no business of theirs.
     pub fn program_bytes(&self) -> Vec<u8> {
-        rmp_serde::to_vec(&(
+        let (id, version, author, kind, values, void) = (
             self.id,
             self.version,
             self.author,
             &self.kind,
             &self.values,
             self.void,
-        ))
+        );
+        match self.until {
+            None => rmp_serde::to_vec(&(id, version, author, kind, values, void)),
+            // the fields go by their place: the signature's is kept, empty
+            Some(until) => rmp_serde::to_vec(&(
+                id,
+                version,
+                author,
+                kind,
+                values,
+                void,
+                None::<Signature>,
+                until,
+            )),
+        }
         .expect("entries always encode")
     }
 
     fn content_hash(&self) -> [u8; 8] {
-        let content = rmp_serde::to_vec(&(&self.kind, &self.values, self.void))
+        let content = rmp_serde::to_vec(&(self.until, &self.kind, &self.values, self.void))
             .expect("entry contents always encode");
         // FNV-1a: stable everywhere, and only has to tell apart contents of the same version
         let mut hash: u64 = 0xcbf29ce484222325;
@@ -324,6 +351,9 @@ pub struct EntryValueOutput {
 pub struct EntryOutput {
     pub id: String,
     pub when: u64,
+    /// see [`Entry::until`]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub until: Option<u64>,
     pub version: String,
     pub author: String,
     pub kind: String,
@@ -345,6 +375,7 @@ pub fn entry_to_json(entry: Entry) -> EntryOutput {
     EntryOutput {
         id: entry.id.to_string(),
         when: entry.when(),
+        until: entry.until,
         version: entry.version.to_string(),
         author: entry.author.to_hex(),
         values: values_to_json(&entry.values),
@@ -358,7 +389,7 @@ impl std::fmt::Display for Entry {
         if self.void {
             return writeln!(f, "Entry {} v{} (deleted)", self.id, self.version);
         }
-        writeln!(
+        write!(
             f,
             "Entry {} v{} [{}] at {}",
             self.id,
@@ -366,6 +397,10 @@ impl std::fmt::Display for Entry {
             self.kind,
             self.when()
         )?;
+        match self.until {
+            Some(until) => writeln!(f, " until {until}")?,
+            None => writeln!(f)?,
+        }
 
         if self.values.is_empty() {
             writeln!(f, "  values: (none)")?;
@@ -382,6 +417,11 @@ impl std::fmt::Display for Entry {
 
         Ok(())
     }
+}
+
+/// Whether an event from `when` until `until` (seconds) ends after it starts, if it ends.
+pub fn valid_until(when: u64, until: Option<u64>) -> bool {
+    until.is_none_or(|until| until > when)
 }
 
 pub fn to_hex(bytes: &[u8]) -> String {
@@ -573,6 +613,7 @@ mod tests {
             values,
             void: false,
             signature: None,
+            until: None,
         }
     }
 
@@ -595,6 +636,37 @@ mod tests {
         );
         // the signature covers the ledger
         assert_ne!(signed.signed_bytes(&[1; 32]), signed.signed_bytes(&[2; 32]));
+    }
+
+    #[test]
+    fn approximate_times_are_signed_and_read() {
+        let exact = entry(vec![]);
+        let around = Entry {
+            until: Some(12345 + 3600),
+            ..exact.clone()
+        };
+        let read: Entry = rmp_serde::from_slice(&around.program_bytes()).unwrap();
+        assert_eq!(read.until, Some(12345 + 3600));
+        assert_ne!(exact.signed_bytes(&[1; 32]), around.signed_bytes(&[1; 32]));
+        assert_ne!(exact.version_key(), around.version_key());
+        assert!(around.valid_time() && exact.valid_time());
+        assert!(
+            !Entry {
+                until: Some(12345),
+                ..exact.clone()
+            }
+            .valid_time()
+        );
+        // an exact time takes no room
+        let stored = |e: &Entry| rmp_serde::to_vec(e).unwrap();
+        assert_eq!(
+            rmp_serde::from_slice::<Entry>(&stored(&around)).unwrap(),
+            around
+        );
+        assert_eq!(
+            stored(&around).len(),
+            stored(&exact).len() + rmp_serde::to_vec(&around.until.unwrap()).unwrap().len()
+        );
     }
 
     #[test]

@@ -343,6 +343,7 @@ mod tests {
                 values: vec![("n".into(), rmpv::Value::from(3))],
                 void: false,
                 signature: None,
+                until: None,
             };
             by.sign(&mut entry, &config.ledger);
             entry

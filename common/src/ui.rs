@@ -18,6 +18,10 @@ pub struct EntryRequest {
     /// when it happened (seconds since the unix epoch); now if missing
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub when: Option<u64>,
+    /// when it happened by, if it isn't known to the second (see
+    /// [`Entry::until`](crate::entry::Entry::until))
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<u64>,
 }
 
 impl EntryRequest {
@@ -26,6 +30,7 @@ impl EntryRequest {
             kind: kind.into(),
             values,
             when: None,
+            until: None,
         }
     }
 }

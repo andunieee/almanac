@@ -65,6 +65,11 @@ enum Commands {
         #[arg(long)]
         when: Option<u64>,
 
+        /// when it happened by, if it isn't known to the second: it happened sometime from
+        /// `when` until this, in seconds since the unix epoch
+        #[arg(long)]
+        until: Option<u64>,
+
         /// kind of the entry
         #[arg(long, required = true, short = 'k')]
         kind: String,
@@ -407,8 +412,13 @@ fn main() -> anyhow::Result<()> {
     let mut env = ledger.env();
 
     match cli.command {
-        Commands::Entry { when, kind, data } => {
-            let (entry, report) = env.add_with_report(&program, kind, data, when)?;
+        Commands::Entry {
+            when,
+            until,
+            kind,
+            data,
+        } => {
+            let (entry, report) = env.add_with_report(&program, kind, data, when, until)?;
             writeln!(std::io::stderr(), "added entry:{}", entry.id)?;
             for (id, err) in &report.failed {
                 writeln!(std::io::stderr(), "  entry {id} is now rejected: {err}")?;
@@ -537,9 +547,9 @@ fn main() -> anyhow::Result<()> {
                     Some(changed) if changed != orig => {
                         let mut changed = changed.clone();
                         changed.is_atomic = orig.is_atomic.clone();
-                        let (when, kind, values) = changed.to_parts();
+                        let (when, until, kind, values) = changed.to_parts();
                         if when == orig.when {
-                            let (edit, report) = env.edit(&program, id, kind, values)?;
+                            let (edit, report) = env.edit(&program, id, until, kind, values)?;
                             print_report(&report)?;
                             writeln!(
                                 std::io::stderr(),
@@ -549,7 +559,7 @@ fn main() -> anyhow::Result<()> {
                         } else {
                             // the id says when it happened: another time is another entry
                             let (replacement, report) =
-                                env.add_with_report(&program, kind, values, Some(when))?;
+                                env.add_with_report(&program, kind, values, Some(when), until)?;
                             print_report(&report)?;
                             print_report(&env.delete(id)?)?;
                             writeln!(

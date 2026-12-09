@@ -13,6 +13,7 @@ mod engine;
 mod peers;
 #[doc(hidden)]
 pub mod testing;
+pub mod time;
 pub mod view;
 
 pub use dictate::Mode as DictateMode;
@@ -160,7 +161,10 @@ pub struct EntryView {
     pub id: String,
     /// when the event happened, in seconds since the unix epoch
     pub when: u64,
-    /// the same, as local time
+    /// when it happened by, if it isn't known to the second (see
+    /// [`Entry::until`](rigatonn_common::entry::Entry::until))
+    pub until: Option<u64>,
+    /// the same, as people say it in local time: "2026-01-05, around 14h" (see [`time::label`])
     pub when_text: String,
     pub kind: String,
     /// as JSON: an object, or a list of `[key, value]` pairs when keys repeat
@@ -983,7 +987,8 @@ impl RigatonnApp {
                 EntryView {
                     id: entry.id.to_string(),
                     when: entry.when(),
-                    when_text: local_time(entry.when()),
+                    until: entry.until,
+                    when_text: time::label(entry.when(), entry.until),
                     values: values_json(&entry.values),
                     kind: entry.kind,
                     published_text: local_time(entry.version.secs()),
@@ -1013,7 +1018,8 @@ impl RigatonnApp {
     }
 
     /// Changes an entry (by adding a version of it), through the selected program. `values`
-    /// are JSON, as [`EntryView`] has them. Fails if the program rejects the change.
+    /// are JSON, as [`EntryView`] has them; its time stays as it is. Fails if the program
+    /// rejects the change.
     pub fn edit_entry(&self, id: String, kind: String, values: String) -> Result<(), AppError> {
         let (program, run) = self.shared.current_run()?;
         let values: EntryValues = serde_json::from_str(if values.trim().is_empty() {
@@ -1026,9 +1032,12 @@ impl RigatonnApp {
         if kind.is_empty() {
             return Err(failed("The kind can't be empty."));
         }
-        program
-            .env()
-            .edit(&run, parse_id(&id)?, kind, entry_values(&values))?;
+        let id = parse_id(&id)?;
+        {
+            let mut env = program.env();
+            let until = env.get_entry(id)?.and_then(|e| e.until);
+            env.edit(&run, id, until, kind, entry_values(&values))?;
+        }
         self.shared.changed_entries(&program.id, true);
         Ok(())
     }

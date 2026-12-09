@@ -9,6 +9,9 @@ pub struct EditableEntry {
     /// when the event happened, in seconds since the unix epoch. Changing it makes another
     /// entry: the id says when it happened
     pub when: u64,
+    /// when it happened by, if it isn't known to the second: sometime from `when` until this
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<u64>,
     /// the version loaded, which says when it was published (informative)
     #[serde(default)]
     pub version: String,
@@ -57,6 +60,7 @@ impl From<Entry> for EditableEntry {
         EditableEntry {
             id,
             when,
+            until: entry.until,
             version: entry.version.to_string(),
             kind: entry.kind,
             values,
@@ -70,15 +74,16 @@ impl PartialEq<EditableEntry> for EditableEntry {
     fn eq(&self, other: &Self) -> bool {
         self.id == other.id
             && self.when == other.when
+            && self.until == other.until
             && self.kind == other.kind
             && self.values == other.values
     }
 }
 
 impl EditableEntry {
-    /// The edited `when`, kind and values, with values that were split into arrays for editing
-    /// turned back into repeated keys.
-    pub fn to_parts(&self) -> (u64, String, Vec<(String, rmpv::Value)>) {
+    /// The edited `when`, `until`, kind and values, with values that were split into arrays for
+    /// editing turned back into repeated keys.
+    pub fn to_parts(&self) -> (u64, Option<u64>, String, Vec<(String, rmpv::Value)>) {
         let mut values = Vec::with_capacity(self.values.len());
         for (k, v) in self.values.iter() {
             let rmpval = rmp_json::json_value_to_rmp_value(v);
@@ -91,6 +96,6 @@ impl EditableEntry {
                 rmpval => values.push((k.clone(), rmpval)),
             }
         }
-        (self.when, self.kind.clone(), values)
+        (self.when, self.until, self.kind.clone(), values)
     }
 }

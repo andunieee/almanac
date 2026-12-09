@@ -65,13 +65,18 @@ pub enum InvalidVersion {
     BadSignature(EntryId, EntryId),
     #[error("version {0} of entry {1} deletes it but has contents")]
     VoidWithContents(EntryId, EntryId),
+    #[error("version {0} of entry {1} ends before it starts")]
+    EndsBeforeItStarts(EntryId, EntryId),
 }
 
 /// Checks that `entry` was made by its author as it is, in `ledger`.
 pub fn verify(entry: &Entry, ledger: &LedgerId) -> Result<(), InvalidVersion> {
     let ids = (entry.version, entry.id);
-    if entry.void && (!entry.kind.is_empty() || !entry.values.is_empty()) {
+    if entry.void && (!entry.kind.is_empty() || !entry.values.is_empty() || entry.until.is_some()) {
         return Err(InvalidVersion::VoidWithContents(ids.0, ids.1));
+    }
+    if !entry.valid_time() {
+        return Err(InvalidVersion::EndsBeforeItStarts(ids.0, ids.1));
     }
     let signature = entry
         .signature
@@ -106,6 +111,7 @@ mod tests {
             values: vec![("n".into(), rmpv::Value::from(1))],
             void: false,
             signature: None,
+            until: None,
         }
     }
 
@@ -136,6 +142,17 @@ mod tests {
         assert_eq!(
             verify(&impostor, &LEDGER),
             Err(InvalidVersion::NotTheAuthor(ids.0, ids.1))
+        );
+        // an end before the start, signed as it is
+        let mut backwards = entry(1000);
+        backwards.until = Some(999);
+        author.sign(&mut backwards, &LEDGER);
+        assert_eq!(
+            verify(&backwards, &LEDGER),
+            Err(InvalidVersion::EndsBeforeItStarts(
+                backwards.version,
+                backwards.id
+            ))
         );
         let unsigned = entry(1000);
         assert_eq!(

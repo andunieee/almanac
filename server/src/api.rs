@@ -92,9 +92,10 @@ async fn with_env<T: Send + 'static>(
 /// server's.
 fn run_error(err: RunError) -> ApiError {
     match err {
-        RunError::Rejected(_) | RunError::Wasm(_) | RunError::BadWasm(_) => {
-            ApiError::bad_request(err.to_string())
-        }
+        RunError::Rejected(_)
+        | RunError::Wasm(_)
+        | RunError::BadWasm(_)
+        | RunError::EndsBeforeItStarts { .. } => ApiError::bad_request(err.to_string()),
         RunError::NotFound(_) => ApiError::not_found(err.to_string()),
         _ => ApiError::internal(err.to_string()),
     }
@@ -481,6 +482,8 @@ pub(crate) async fn remove_program(
 pub struct EntryRequest {
     /// when the event happened, in seconds since the unix epoch; defaults to now
     when: Option<u64>,
+    /// when it happened by, if it isn't known to the second: sometime from `when` until this
+    until: Option<u64>,
     kind: String,
     #[serde(default)]
     data: BTreeMap<String, serde_json::Value>,
@@ -552,7 +555,7 @@ pub(crate) async fn entry(
         .map(|(k, v)| (k, rmp_json::json_value_to_rmp_value(&v)))
         .collect();
     let (entry, report) = with_env(state.clone(), ledger, move |env| {
-        env.add_with_report(&program, payload.kind, values, payload.when)
+        env.add_with_report(&program, payload.kind, values, payload.when, payload.until)
             .map_err(run_error)
     })
     .await?;

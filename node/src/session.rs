@@ -219,10 +219,10 @@ mod tests {
 
         // both edit `x` offline: the one published last wins on both. b also deletes `y`
         let (from_a, _) = lock(&a)
-            .edit(&PROGRAM, x.id, "from-a".into(), vec![])
+            .edit(&PROGRAM, x.id, None, "from-a".into(), vec![])
             .unwrap();
         let (from_b, _) = lock(&b)
-            .edit(&PROGRAM, x.id, "from-b".into(), vec![])
+            .edit(&PROGRAM, x.id, None, "from-b".into(), vec![])
             .unwrap();
         lock(&b).delete(y.id).unwrap();
         sync(&b, &a).await;

@@ -523,6 +523,20 @@ fn compile_programs(
     Ok(programs)
 }
 
+/// Fails unless an event that started at `id`'s time and happened by `until`, if that's given,
+/// ends after it starts.
+fn check_time(id: EntryId, until: Option<u64>) -> Result<(), RunError> {
+    match until {
+        Some(until) if !rigatonn_common::entry::valid_until(id.secs(), Some(until)) => {
+            Err(RunError::EndsBeforeItStarts {
+                when: id.secs(),
+                until,
+            })
+        }
+        _ => Ok(()),
+    }
+}
+
 pub fn now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1149,7 +1163,8 @@ impl<S: Store + 'static> RunEnvironment<S> {
 
     /// Creates an entry here, through one of the ledger's programs, runs it and stores it.
     /// Nothing is stored if that program rejects it; the others may, and it has no effect on
-    /// their states then. `when` (seconds) is when the event happened, and defaults to now.
+    /// their states then. `when` (seconds) is when the event happened, exactly, and defaults to
+    /// now.
     pub fn add(
         &mut self,
         through: &ProgramId,
@@ -1157,26 +1172,30 @@ impl<S: Store + 'static> RunEnvironment<S> {
         values: Vec<(String, rmpv::Value)>,
         when: Option<u64>,
     ) -> Result<Entry, RunError> {
-        Ok(self.add_with_report(through, kind, values, when)?.0)
+        Ok(self.add_with_report(through, kind, values, when, None)?.0)
     }
 
-    /// Like [`Self::add`], also reporting the entries that were replayed after the new one
-    /// because it happened before the newest entry. Some may have been rejected by the program
-    /// in their new context (e.g. they referred to something the new entry changed).
+    /// Like [`Self::add`], for an event that happened sometime from `when` until `until`, if
+    /// that's given (see [`Entry::until`]). It also reports the entries that were replayed
+    /// after the new one because it happened before the newest entry. Some may have been
+    /// rejected by the program in their new context (e.g. they referred to something the new
+    /// entry changed).
     pub fn add_with_report(
         &mut self,
         through: &ProgramId,
         kind: String,
         values: Vec<(String, rmpv::Value)>,
         when: Option<u64>,
+        until: Option<u64>,
     ) -> Result<(Entry, ApplyReport), RunError> {
         let id = self.new_id(when)?;
+        check_time(id, until)?;
         // made as its event happens, it's published then
         let version = match when {
             None => id,
             Some(_) => self.clock.next(now_secs()),
         };
-        let entry = self.version(id, version, kind, values, false);
+        let entry = self.version(id, until, version, kind, values, false);
         let report = self.process(std::slice::from_ref(&entry), Some(through))?;
         Ok((entry, report))
     }
@@ -1185,6 +1204,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
     fn version(
         &self,
         id: EntryId,
+        until: Option<u64>,
         version: EntryId,
         kind: String,
         values: Vec<(String, rmpv::Value)>,
@@ -1198,6 +1218,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
             values,
             void,
             signature: None,
+            until,
         };
         self.author.sign(&mut entry, &self.ledger_id());
         entry
@@ -1219,19 +1240,22 @@ impl<S: Store + 'static> RunEnvironment<S> {
         }
     }
 
-    /// Adds a version of an entry with new contents: same id (so the same time), next version.
-    /// Rejected as a whole if the program it's made through rejects it. Editing a deleted entry
-    /// brings it back.
+    /// Adds a version of an entry with new contents: same id (so the same time it started),
+    /// next version. It happened by `until`, or exactly then without it (see
+    /// [`Entry::until`]). Rejected as a whole if the program it's made through rejects it.
+    /// Editing a deleted entry brings it back.
     pub fn edit(
         &mut self,
         through: &ProgramId,
         id: EntryId,
+        until: Option<u64>,
         kind: String,
         values: Vec<(String, rmpv::Value)>,
     ) -> Result<(Entry, ApplyReport), RunError> {
         let current = self.get_entry(id)?.ok_or(RunError::NotFound(id))?;
+        check_time(id, until)?;
         let version = self.clock.next_after(current.version, now_secs());
-        let edit = self.version(id, version, kind, values, false);
+        let edit = self.version(id, until, version, kind, values, false);
         let report = self.process(std::slice::from_ref(&edit), Some(through))?;
         Ok((edit, report))
     }
@@ -1243,7 +1267,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
             _ => return Err(RunError::NotFound(id)),
         };
         let version = self.clock.next_after(current.version, now_secs());
-        let void = self.version(id, version, String::new(), Vec::new(), true);
+        let void = self.version(id, None, version, String::new(), Vec::new(), true);
         self.process(&[void], None)
     }
 
@@ -1263,7 +1287,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
             .ok_or(RunError::NotFound(id))?;
         let old = old.entry.clone();
         let version = self.clock.next_after(newest, now_secs());
-        let revert = self.version(id, version, old.kind, old.values, old.void);
+        let revert = self.version(id, old.until, version, old.kind, old.values, old.void);
         let report = self.process(std::slice::from_ref(&revert), Some(through))?;
         Ok((revert, report))
     }
@@ -1815,6 +1839,9 @@ pub enum RunError {
     #[error("entry {0} not found")]
     NotFound(EntryId),
 
+    #[error("it can't have happened by {until}, which is before it started, {when}")]
+    EndsBeforeItStarts { when: u64, until: u64 },
+
     #[error("the ledger has no program {0}")]
     NoProgram(ProgramId),
 
@@ -1886,6 +1913,7 @@ mod tests {
             values: vec![],
             void: false,
             signature: None,
+            until: None,
         };
         signed(entry, &remote_author())
     }
@@ -2092,7 +2120,9 @@ mod tests {
         }
         // the member's own entries are its to change
         let own = member.add(&PROGRAM, "k".into(), vec![], None).unwrap();
-        member.edit(&PROGRAM, own.id, "kk".into(), vec![]).unwrap();
+        member
+            .edit(&PROGRAM, own.id, None, "kk".into(), vec![])
+            .unwrap();
         assert_eq!(member.state_json(&PROGRAM, "c").unwrap(), 2);
 
         // rules apply to what's in the log already when they change
@@ -2202,7 +2232,7 @@ mod tests {
         let mut env = open();
         assert!(env.clock.latest() >= latest);
         let (_, report) = env
-            .add_with_report(&PROGRAM, "k".into(), vec![], None)
+            .add_with_report(&PROGRAM, "k".into(), vec![], None, None)
             .unwrap();
         assert_eq!(report.applied, 1);
         assert_eq!(state(&env)["c"], 9);
@@ -2258,7 +2288,7 @@ mod tests {
         let future = signed(future, env.author());
         env.store_log(vec![future.clone()], REMOTE).unwrap();
         env.catch_up().unwrap();
-        let (edit, _) = env.edit(&PROGRAM, d.id, "g".into(), vec![]).unwrap();
+        let (edit, _) = env.edit(&PROGRAM, d.id, None, "g".into(), vec![]).unwrap();
         assert!(edit.version > future.version);
         assert_eq!(env.get_entry(d.id).unwrap(), Some(edit));
         // which didn't move the clock
@@ -2295,7 +2325,8 @@ mod tests {
         );
 
         // fixing it by editing it
-        env.edit(&PROGRAM, bad.id, "fine".into(), vec![]).unwrap();
+        env.edit(&PROGRAM, bad.id, None, "fine".into(), vec![])
+            .unwrap();
         assert_eq!(state(&env)["c"], 3);
         assert!(env.failures(bad.id).unwrap().is_empty());
     }
@@ -2305,10 +2336,38 @@ mod tests {
         let mut env = env(1);
         env.add(&PROGRAM, "a".into(), vec![], Some(100)).unwrap();
         let (_, report) = env
-            .add_with_report(&PROGRAM, "b".into(), vec![], Some(50))
+            .add_with_report(&PROGRAM, "b".into(), vec![], Some(50), None)
             .unwrap();
         assert_eq!(report.applied, 2);
         assert!(report.failed.is_empty());
+    }
+
+    #[test]
+    fn times_can_be_approximate() {
+        let mut env = env(1);
+        // sometime between 100 and 160
+        let (a, _) = env
+            .add_with_report(&PROGRAM, "a".into(), vec![], Some(100), Some(160))
+            .unwrap();
+        assert_eq!((a.when(), a.until), (100, Some(160)));
+        assert_eq!(env.get_entry(a.id).unwrap(), Some(a.clone()));
+        assert!(matches!(
+            env.add_with_report(&PROGRAM, "b".into(), vec![], Some(100), Some(100)),
+            Err(RunError::EndsBeforeItStarts {
+                when: 100,
+                until: 100
+            })
+        ));
+
+        // edits change it, or make it exact; reverts bring it back
+        let (exact, _) = env.edit(&PROGRAM, a.id, None, "a".into(), vec![]).unwrap();
+        assert_eq!(exact.until, None);
+        assert!(
+            env.edit(&PROGRAM, a.id, Some(50), "a".into(), vec![])
+                .is_err()
+        );
+        let (back, _) = env.revert(&PROGRAM, a.id, &a.version_key()).unwrap();
+        assert_eq!(back.until, Some(160));
     }
 
     #[test]
@@ -2319,7 +2378,9 @@ mod tests {
         assert_eq!(state(&env)["last"], size_of(&b));
 
         // an edit keeps the id, and so the time and place in the order
-        let (a2, _) = env.edit(&PROGRAM, a.id, "aaaa".into(), vec![]).unwrap();
+        let (a2, _) = env
+            .edit(&PROGRAM, a.id, None, "aaaa".into(), vec![])
+            .unwrap();
         assert_eq!(a2.id, a.id);
         assert!(a2.version > b.version);
         assert_eq!(
@@ -2331,11 +2392,14 @@ mod tests {
             serde_json::json!({ "c": 2, "last": size_of(&b) })
         );
 
-        let (b2, _) = env.edit(&PROGRAM, b.id, "b2".into(), vec![]).unwrap();
+        let (b2, _) = env.edit(&PROGRAM, b.id, None, "b2".into(), vec![]).unwrap();
         assert_eq!(state(&env)["last"], size_of(&b2));
 
         // a rejected edit leaves the entry as it was
-        assert!(env.edit(&PROGRAM, b.id, "x".repeat(80), vec![]).is_err());
+        assert!(
+            env.edit(&PROGRAM, b.id, None, "x".repeat(80), vec![])
+                .is_err()
+        );
         assert_eq!(env.get_entry(b.id).unwrap(), Some(b2.clone()));
 
         env.delete(b.id).unwrap();
