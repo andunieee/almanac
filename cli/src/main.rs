@@ -335,6 +335,13 @@ fn print_report(report: &ApplyReport) -> anyhow::Result<()> {
     for (id, err) in &report.failed {
         writeln!(std::io::stderr(), "  entry {id} was rejected: {err}")?;
     }
+    for (program, id, why) in &report.halted {
+        writeln!(
+            std::io::stderr(),
+            "  program {} halted right before entry {id}: {why}",
+            program.short()
+        )?;
+    }
     Ok(())
 }
 

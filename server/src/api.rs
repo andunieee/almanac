@@ -95,7 +95,8 @@ fn run_error(err: RunError) -> ApiError {
         RunError::Rejected(_)
         | RunError::Wasm(_)
         | RunError::BadWasm(_)
-        | RunError::EndsBeforeItStarts { .. } => ApiError::bad_request(err.to_string()),
+        | RunError::EndsBeforeItStarts { .. }
+        | RunError::Halted { .. } => ApiError::bad_request(err.to_string()),
         RunError::NotFound(_) => ApiError::not_found(err.to_string()),
         _ => ApiError::internal(err.to_string()),
     }

@@ -5,6 +5,7 @@ edition.workspace = true
 
 [dependencies]
 rigatonn_common = { path = "../common" }
+anyhow = { workspace = true }
 serde = { workspace = true }
 rmp-serde = { workspace = true }
 rmpv = { workspace = true, features = ["with-serde"] }

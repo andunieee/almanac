@@ -191,8 +191,11 @@ impl<'de: 'b, 'b> de::Deserializer<'de> for ValueDeserializer<'de, 'b> {
                         && path[..initial_first_path_i] == first[..initial_first_path_i]
                     {
                         // also advance the path index so we don't consider this numeric index in the
-                        // next key or value extraction step
-                        self.path_i[item_i_seq_end] = self.path_i[*self.item_i];
+                        // next key or value extraction step (past this row's own index, as larger
+                        // indexes take more bytes)
+                        let mut after_index = initial_first_path_i;
+                        key::decode_part(path, &mut after_index)?;
+                        self.path_i[item_i_seq_end] = after_index;
                         item_i_seq_end += 1;
                     } else {
                         break;
@@ -1139,6 +1142,41 @@ mod tests {
                 .collect::<Vec<SerializedRow>>(),
             serialized
         );
+    }
+
+    #[test]
+    fn test_long_vec() {
+        // indexes from 126 on take 3 bytes in a key, and from 65535 on 5, where smaller ones take 1
+        #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+        struct Item {
+            n: u32,
+            name: String,
+        }
+
+        fn round_trip<T: ser::Serialize + de::DeserializeOwned>(value: &T) -> T {
+            let mut rows = Vec::new();
+            to_rows(value, &mut rows).unwrap();
+            let source: Vec<(&[u8], &[u8])> = rows
+                .iter()
+                .map(
+                    |SerializedRow(SerializedRowKey(k), SerializedRowValue(v))| {
+                        (k.as_slice(), v.as_slice())
+                    },
+                )
+                .collect();
+            from_rows(&source).unwrap()
+        }
+
+        let items: Vec<Item> = (0..300)
+            .map(|n| Item {
+                n,
+                name: format!("item {n}"),
+            })
+            .collect();
+        assert_eq!(round_trip(&items), items);
+
+        let numbers: Vec<u32> = (0..66_000).collect();
+        assert_eq!(round_trip(&numbers), numbers);
     }
 
     #[test]

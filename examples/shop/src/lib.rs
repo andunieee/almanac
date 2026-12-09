@@ -3,9 +3,9 @@ use rigatonn_common::{entry::Entry, key::KeyPart, key_path, value};
 use rmpv::Value;
 
 use rigatonn_wasm_shared::{
-    StateError,
+    StateError, fail_entry,
     logger::Logger,
-    return_err, state_get, state_incr, state_push, state_set,
+    state_get, state_incr, state_push, state_set,
     ui::{
         Action, EntryOutcome, EntryRequest, EntryResult, EntryValues, Handler, Map, Outbox, Ui,
         add_entry, button, card, cel, column, input, json, list, notice, row, text,
@@ -29,13 +29,9 @@ pub unsafe extern "C" fn process(entry_ptr: *const u8, entry_len: usize) {
     let entry_slice = unsafe { core::slice::from_raw_parts(entry_ptr, entry_len) };
     let entry = rmp_serde::from_slice::<Entry>(entry_slice).expect("invalid entry");
 
-    match update(&entry) {
-        Ok(_) => {}
-        Err(err) => {
-            let err_str = err.to_string();
-            unsafe { return_err(err_str.as_ptr(), err_str.len()) }
-        }
-    };
+    if let Err(err) = update(&entry) {
+        fail_entry(&err);
+    }
 }
 
 #[derive(Debug, serde::Deserialize, serde::Serialize, Default)]

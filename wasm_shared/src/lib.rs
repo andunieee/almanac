@@ -36,7 +36,13 @@ pub extern "C" fn malloc(size: usize) -> *mut u8 {
 #[link(wasm_import_module = "env")]
 unsafe extern "C" {
     fn print_from_buffer(ptr: *const u8, len: usize);
+    /// From `process`: the entry can't be applied, so the program halts right before it, why
+    /// being the text at `ptr`; its state stays there until the entry changes, or the program
+    /// does. Crashing does the same.
     pub fn return_err(ptr: *const u8, len: usize);
+    /// From `process`: the entry is left out, why being the text at `ptr`, and the program goes
+    /// on with the next ones. It's kept in the log, with no effect on the program's state.
+    pub fn return_skip(ptr: *const u8, len: usize);
     pub fn state_get_internal(key_ptr: *const u8, key_len: usize) -> *const u8;
     pub fn state_modify_internal(
         key_ptr: *const u8,
@@ -47,6 +53,18 @@ unsafe extern "C" {
     ) -> i32;
     pub fn ui_send(ptr: *const u8, len: usize);
     pub fn ui_add_entry(ptr: *const u8, len: usize);
+}
+
+/// From `process`, about an error applying the entry: one of the state's ([`StateError`]) is
+/// the program's own problem, so it halts right before the entry ([`return_err`]); any other is
+/// taken to be about the entry, which is left out ([`return_skip`]).
+pub fn fail_entry(err: &anyhow::Error) {
+    let why = format!("{err:#}");
+    if err.downcast_ref::<StateError>().is_some() {
+        unsafe { return_err(why.as_ptr(), why.len()) }
+    } else {
+        unsafe { return_skip(why.as_ptr(), why.len()) }
+    }
 }
 
 pub fn external_println(str: String) {

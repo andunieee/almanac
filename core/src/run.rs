@@ -40,8 +40,10 @@ const META_DIRTY: &[u8] = b"dirty";
 const META_SINCE_SNAPSHOT: &[u8] = b"since_snapshot";
 /// `snapshot:` ++ entry id: a snapshot of the state right after that entry
 const META_SNAPSHOT: &[u8] = b"snapshot:";
-/// `failed:` ++ entry id => why the program rejected the entry the last time it was applied
+/// `failed:` ++ entry id => why the program skipped the entry the last time it was applied
 const META_FAILED: &[u8] = b"failed:";
+/// the entry the program halted at (its id, then why): its state stops right before it
+const META_HALTED: &[u8] = b"halted";
 /// the newest id made or seen here, which the clock that makes ids starts from
 const META_CLOCK: &[u8] = b"clock";
 /// the ledger's configs: big-endian version => messagepack [`SignedConfig`]
@@ -104,7 +106,8 @@ impl<S: Store + 'static> std::fmt::Debug for RunEnvironment<S> {
 /// What a program instance can reach while processing one entry. Each entry gets a fresh
 /// wasmtime store (instances are only freed with their store), and `base` is lent to it.
 struct WasmData<S> {
-    result: Result<(), String>,
+    /// what the program said to do instead of applying the entry, if anything
+    stop: Option<Stop>,
     /// set when a host function failed for reasons that aren't the program's fault
     host_error: Option<String>,
     db: Arc<S>,
@@ -121,11 +124,13 @@ struct WasmData<S> {
 pub struct ApplyReport {
     /// entries run through the program (including those that failed)
     pub applied: usize,
-    /// entries the rule didn't allow or a program rejected, and why: they're kept in the log
+    /// entries the rule didn't allow or a program skipped, and why: they're kept in the log
     /// but have no effect on the state (of that program)
     pub failed: Vec<(EntryId, String)>,
-    /// which program rejected which entry, of those
+    /// which program skipped which entry, of those
     pub rejected: Vec<(ProgramId, EntryId)>,
+    /// the programs that halted at an entry, and why: their states stop right before it
+    pub halted: Vec<(ProgramId, EntryId, String)>,
 }
 
 impl ApplyReport {
@@ -442,7 +447,17 @@ fn build_linker<S: Store + 'static>(engine: &Engine) -> Result<Linker<WasmData<S
             "return_err",
             |mut caller: Caller<'_, WasmData<S>>, ptr: i32, len: i32| -> wasmtime::Result<()> {
                 let bytes = guest_bytes(&mut caller, ptr, len)?;
-                caller.data_mut().result = Err(String::from_utf8_lossy(&bytes).into_owned());
+                caller.data_mut().stop = Some(Stop::Halt(String::from_utf8_lossy(&bytes).into()));
+                Ok(())
+            },
+        )
+        .map_err(RunError::Linking)?
+        .func_wrap(
+            "env",
+            "return_skip",
+            |mut caller: Caller<'_, WasmData<S>>, ptr: i32, len: i32| -> wasmtime::Result<()> {
+                let bytes = guest_bytes(&mut caller, ptr, len)?;
+                caller.data_mut().stop = Some(Stop::Skip(String::from_utf8_lossy(&bytes).into()));
                 Ok(())
             },
         )
@@ -557,6 +572,21 @@ pub struct RawEntry {
 
 fn decode_stored(bytes: &[u8]) -> Result<StoredEntry, RunError> {
     Ok(rmp_serde::from_slice(bytes)?)
+}
+
+fn halted_in(
+    txn: &impl ReadTxn,
+    program: &ProgramId,
+) -> Result<Option<(EntryId, String)>, RunError> {
+    Ok(txn
+        .get(Table::Meta, &program_meta(program, META_HALTED))?
+        .and_then(|bytes| {
+            let id = EntryId::from_bytes(bytes.get(..EntryId::LEN)?)?;
+            Some((
+                id,
+                String::from_utf8_lossy(&bytes[EntryId::LEN..]).into_owned(),
+            ))
+        }))
 }
 
 fn failed_key(program: &ProgramId, id: EntryId) -> Vec<u8> {
@@ -727,8 +757,17 @@ struct Start {
 enum Failure {
     /// the rule didn't allow its newest version: the same for every program
     Denied(String),
-    /// the program rejected it
+    /// the program skipped it
     Rejected(String),
+}
+
+/// What a program says to do with an entry instead of applying it.
+#[derive(Debug, Clone, PartialEq)]
+enum Stop {
+    /// leave it out, and go on: `return_skip`
+    Skip(String),
+    /// stop right before it until it changes: `return_err`, and crashes
+    Halt(String),
 }
 
 /// What processing a program did, for the report.
@@ -736,6 +775,7 @@ enum Failure {
 struct PartReport {
     applied: usize,
     failed: Vec<(EntryId, Failure)>,
+    halted: Option<(EntryId, String)>,
 }
 
 /// Work done by a processing run that's not committed yet.
@@ -746,6 +786,8 @@ struct Progress {
     snapshots: Vec<(Vec<u8>, Vec<Row>)>,
     stale_from: Option<Vec<u8>>,
     failures: Vec<(EntryId, String)>,
+    /// the entry it halted at, and why
+    halted: Option<(EntryId, String)>,
     uncommitted: usize,
 }
 
@@ -1073,8 +1115,19 @@ impl<S: Store + 'static> RunEnvironment<S> {
             if let Some(bytes) = txn.get(Table::Meta, &failed_key(&program, id))? {
                 failures.push((program, String::from_utf8_lossy(&bytes).into_owned()));
             }
+            if let Some((at, why)) = halted_in(txn, &program)?
+                && at == id
+            {
+                failures.push((program, format!("halted here: {why}")));
+            }
         }
         Ok(failures)
+    }
+
+    /// The entry a program halted at, and why: its state stops right before it, until the
+    /// entry changes (or the program does) and the program takes it.
+    pub fn halted(&self, program: &ProgramId) -> Result<Option<(EntryId, String)>, RunError> {
+        halted_in(&self.db().read()?, program)
     }
 
     /// The versions of the entries matching `query`, in the order they're applied in.
@@ -1521,6 +1574,9 @@ impl<S: Store + 'static> RunEnvironment<S> {
             if n == 0 {
                 report.applied = part.applied;
             }
+            if let Some((id, why)) = part.halted {
+                report.halted.push((program.id, id, why));
+            }
             for (id, why) in part.failed {
                 if let Failure::Rejected(_) = why {
                     report.rejected.push((program.id, id));
@@ -1556,8 +1612,8 @@ impl<S: Store + 'static> RunEnvironment<S> {
     }
 
     /// Runs the entries after `progress` through the program `program` (an index), and the
-    /// `new` ones among them. They fail as a whole if they're made `through` it and it rejects
-    /// one of them.
+    /// `new` ones among them, until it halts at one. They fail as a whole if they're made
+    /// `through` it and it doesn't take one of them, or halts before it.
     fn run_entries(
         &mut self,
         program: usize,
@@ -1606,14 +1662,31 @@ impl<S: Store + 'static> RunEnvironment<S> {
                     progress.failures.push((entry_id, denied));
                 }
                 if let Some(entry) = found.entry.filter(|e| !e.void) {
-                    if let Err(err) = self.execute(program, &entry)? {
-                        if through && new_ids.contains(&entry.id) {
-                            return Err(RunError::Rejected(err));
+                    match self.execute(program, &entry)? {
+                        None => {}
+                        Some(Stop::Skip(why) | Stop::Halt(why))
+                            if through && new_ids.contains(&entry.id) =>
+                        {
+                            return Err(RunError::Rejected(why));
                         }
-                        report
-                            .failed
-                            .push((entry.id, Failure::Rejected(err.clone())));
-                        progress.failures.push((entry.id, err));
+                        Some(Stop::Skip(why)) => {
+                            report
+                                .failed
+                                .push((entry.id, Failure::Rejected(why.clone())));
+                            progress.failures.push((entry.id, why));
+                        }
+                        Some(Stop::Halt(why)) => {
+                            // the new entries after it can't be run through it
+                            if through && new_ids.iter().any(|id| *id > entry.id) {
+                                return Err(RunError::Halted {
+                                    entry: entry.id,
+                                    why,
+                                });
+                            }
+                            report.halted = Some((entry.id, why.clone()));
+                            progress.halted = Some((entry.id, why));
+                            return Ok(());
+                        }
                     }
                     report.applied += 1;
                 }
@@ -1680,6 +1753,15 @@ impl<S: Store + 'static> RunEnvironment<S> {
         for (id, err) in progress.failures.drain(..) {
             txn.put(Table::Meta, &failed_key(program, id), err.as_bytes())?;
         }
+        let halted = program_meta(program, META_HALTED);
+        match progress.halted.take() {
+            Some((id, why)) => txn.put(
+                Table::Meta,
+                &halted,
+                &[&id.to_bytes()[..], why.as_bytes()].concat(),
+            )?,
+            None => txn.delete(Table::Meta, &halted)?,
+        }
         base.apply(txn, program)?;
         for (order, rows) in progress.snapshots.drain(..) {
             let index = [&program_meta(program, META_SNAPSHOT)[..], &order].concat();
@@ -1708,15 +1790,15 @@ impl<S: Store + 'static> RunEnvironment<S> {
         Ok(())
     }
 
-    /// Runs a program (an index) on one entry and, if it succeeds, merges its state writes
-    /// into `base`. The outer error is a host failure that must abort processing; the inner
-    /// one means the program rejected the entry, which every peer will agree on.
-    fn execute(&mut self, program: usize, entry: &Entry) -> Result<Result<(), String>, RunError> {
+    /// Runs a program (an index) on one entry and, if it takes it, merges its state writes
+    /// into `base`. The error is a host failure that must abort processing; a [`Stop`] is what
+    /// the program said instead (a crash halts it), which every peer will agree on.
+    fn execute(&mut self, program: usize, entry: &Entry) -> Result<Option<Stop>, RunError> {
         let runner = &self.programs[program];
         let mut wasm = wasmtime::Store::new(
             &self.engine,
             WasmData {
-                result: Ok(()),
+                stop: None,
                 host_error: None,
                 db: self.db.clone(),
                 program: runner.program.id,
@@ -1735,12 +1817,13 @@ impl<S: Store + 'static> RunEnvironment<S> {
         if let Some(err) = data.host_error.take() {
             return Err(RunError::Store(anyhow::anyhow!(err)));
         }
-        Ok(match result {
-            Ok(()) => {
+        Ok(match (result, data.stop) {
+            (Ok(()), None) => {
                 self.base.merge(data.pending);
-                Ok(())
+                None
             }
-            Err(err) => Err(format!("{err:#}")),
+            (Ok(()), Some(stop)) => Some(stop),
+            (Err(err), _) => Some(Stop::Halt(format!("it crashed: {err:#}"))),
         })
     }
 
@@ -1767,9 +1850,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
 
         instance
             .get_typed_func::<(i32, i32), ()>(&mut *wasm, "process")?
-            .call(&mut *wasm, (write_ptr as i32, entry_bytes.len() as i32))?;
-
-        wasm.data().result.clone().map_err(anyhow::Error::msg)
+            .call(&mut *wasm, (write_ptr as i32, entry_bytes.len() as i32))
     }
 }
 
@@ -1832,6 +1913,9 @@ pub enum RunError {
 
     #[error("rejected: {0}")]
     Rejected(String),
+
+    #[error("the program is halted at entry {entry}, before it: {why}")]
+    Halted { entry: EntryId, why: String },
 
     #[error("{0}")]
     Config(#[from] InvalidConfig),
@@ -2368,6 +2452,49 @@ mod tests {
         );
         let (back, _) = env.revert(&PROGRAM, a.id, &a.version_key()).unwrap();
         assert_eq!(back.until, Some(160));
+    }
+
+    #[test]
+    fn programs_halt_at_what_they_cant_apply_and_skip_what_they_skip() {
+        let mut env = env(1);
+        env.add(&PROGRAM, "a".into(), vec![], Some(100)).unwrap();
+        // from a peer: one it skips, one it halts at, and one after it
+        let skipped = remote(200, &"s".repeat(80));
+        let halting = remote(300, &"h".repeat(200));
+        let after = remote(400, "b");
+        env.store_log(vec![skipped.clone(), halting.clone(), after], REMOTE)
+            .unwrap();
+        let report = env.catch_up().unwrap();
+        assert_eq!(
+            report.halted,
+            vec![(PROGRAM, halting.id, "way too long".to_string())]
+        );
+        assert_eq!(report.failed, vec![(skipped.id, "too long".to_string())]);
+        // its state stops right before it
+        assert_eq!(state(&env)["c"], 1);
+        assert_eq!(
+            env.halted(&PROGRAM).unwrap(),
+            Some((halting.id, "way too long".to_string()))
+        );
+        assert_eq!(
+            env.failures(halting.id).unwrap(),
+            vec![(PROGRAM, "halted here: way too long".to_string())]
+        );
+        // nothing new goes through it after where it halted
+        assert!(matches!(
+            env.add(&PROGRAM, "c".into(), vec![], None),
+            Err(RunError::Halted { entry, .. }) if entry == halting.id
+        ));
+        // before it, it does
+        env.add(&PROGRAM, "c".into(), vec![], Some(250)).unwrap();
+        assert_eq!(state(&env)["c"], 2);
+
+        // once the entry changes, it goes on
+        env.delete(halting.id).unwrap();
+        assert_eq!(env.halted(&PROGRAM).unwrap(), None);
+        assert_eq!(state(&env)["c"], 3);
+        env.add(&PROGRAM, "c".into(), vec![], None).unwrap();
+        assert_eq!(state(&env)["c"], 4);
     }
 
     #[test]

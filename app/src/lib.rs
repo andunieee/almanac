@@ -322,6 +322,9 @@ impl Component for ProgramScreen {
             .width(Size::fill())
             .spacing(16.)
             .maybe_child(switch)
+            .map(view.halted.clone(), |el, halted| {
+                el.child(tinted_card(p.error, p.on_error).child(text(halted)))
+            })
             .maybe(!view.ui.root.is_empty(), |el| el.child(DictationBar))
             .child(ui_content(&view.ui, &model, p))
             .maybe(!view.status.is_empty(), |el| {

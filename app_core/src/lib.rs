@@ -94,6 +94,8 @@ pub struct AppView {
     pub program_id: Option<String>,
     /// the ledger's programs, to switch between
     pub programs: Vec<ProgramRef>,
+    /// why the program halted, if it did: its state stops right before an entry it can't apply
+    pub halted: Option<String>,
     /// the program's elements
     pub ui: UiView,
     /// what went wrong lately, if anything
@@ -623,6 +625,13 @@ impl RigatonnApp {
                 let (ui, status) = engine.view();
                 let own = lock(&self.shared.status).clone();
                 let config = ledger.config();
+                let halted = ledger.env().halted(&run).ok().flatten().map(|(id, why)| {
+                    format!(
+                        "It's halted at the entry of {}, and shows its state from right before \
+                         it, until that entry changes or the program does: {why}",
+                        time::label(id.secs(), None)
+                    )
+                });
                 AppView {
                     ledger: Some(ledger.name()),
                     ledger_id: Some(ledger.id.to_hex()),
@@ -636,6 +645,7 @@ impl RigatonnApp {
                             name: p.name.clone(),
                         })
                         .collect(),
+                    halted,
                     ui,
                     status: if own.is_empty() { status } else { own },
                 }
@@ -646,6 +656,7 @@ impl RigatonnApp {
                 program: None,
                 program_id: None,
                 programs: Vec::new(),
+                halted: None,
                 ui: UiView {
                     root: Vec::new(),
                     elements: Default::default(),

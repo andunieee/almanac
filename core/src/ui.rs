@@ -61,7 +61,8 @@ pub struct UiOutput {
     pub messages: Vec<ServerMessage>,
     /// entries the program asked for
     pub entries: Vec<EntryRequest>,
-    /// what the program reported with `return_err`, and what it sent that wasn't valid
+    /// what the program reported with `return_err` (or `return_skip`), and what it sent that
+    /// wasn't valid
     pub errors: Vec<String>,
 }
 
@@ -130,8 +131,8 @@ impl<S: Store + 'static> RunEnvironment<S> {
         }))
     }
 
-    /// Adds an entry a program's UI asked for, through it. Rejections by the program are an
-    /// outcome, not an error.
+    /// Adds an entry a program's UI asked for, through it. Rejections by the program, and its
+    /// being halted, are an outcome, not an error.
     pub fn add_requested(
         &mut self,
         program: &ProgramId,
@@ -147,7 +148,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
         ) {
             Ok((entry, _)) => Ok(EntryOutcome::Id(entry.id.to_string())),
             Err(RunError::Rejected(reason)) => Ok(EntryOutcome::Error(reason)),
-            Err(err @ RunError::EndsBeforeItStarts { .. }) => {
+            Err(err @ (RunError::EndsBeforeItStarts { .. } | RunError::Halted { .. })) => {
                 Ok(EntryOutcome::Error(err.to_string()))
             }
             Err(err) => Err(err),
@@ -352,6 +353,19 @@ fn ui_linker<S: Store + 'static>(engine: &wasmtime::Engine) -> Result<Linker<UiD
         .func_wrap(
             "env",
             "return_err",
+            |mut caller: Caller<'_, UiData<S>>, ptr: i32, len: i32| -> wasmtime::Result<()> {
+                let bytes = guest_bytes(&mut caller, ptr, len)?;
+                let err = String::from_utf8_lossy(&bytes).into_owned();
+                caller.data_mut().output.errors.push(err);
+                Ok(())
+            },
+        )
+        .map_err(RunError::Linking)?
+        // what `process` skips with: the same module runs here, so it's there too, and means
+        // the same in a handler as `return_err`
+        .func_wrap(
+            "env",
+            "return_skip",
             |mut caller: Caller<'_, UiData<S>>, ptr: i32, len: i32| -> wasmtime::Result<()> {
                 let bytes = guest_bytes(&mut caller, ptr, len)?;
                 let err = String::from_utf8_lossy(&bytes).into_owned();
