@@ -9,7 +9,6 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-val example = (findProperty("example") as String?) ?: "counter"
 val profile = (findProperty("profile") as String?) ?: "release"
 val abis = ((findProperty("abis") as String?) ?: "arm64-v8a").split(",")
 val repo = rootDir.parentFile.parentFile
@@ -22,10 +21,9 @@ val signing = Properties().apply {
 
 val buildNative = tasks.register<Exec>("buildNative") {
     workingDir = rootDir
-    commandLine(listOf("./build-native.sh", example, profile) + abis)
-    inputs.property("example", example)
+    commandLine(listOf("./build-native.sh", profile) + abis)
     inputs.files(
-        listOf("app/src", "app_core", "common", "core", "node", "wasm_shared", "examples/$example")
+        listOf("app/src", "app_core", "common", "core", "node", "wasm_shared")
             .map { fileTree(repo.resolve(it)) { exclude("**/target/**", "**/android/**") } },
         repo.resolve("Cargo.toml"), repo.resolve("Cargo.lock"),
     )

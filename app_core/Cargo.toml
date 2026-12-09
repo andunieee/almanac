@@ -2,7 +2,7 @@
 name = "app_core"
 version.workspace = true
 edition.workspace = true
-description = "Everything the Ribolita app does, for its UI to call: programs (one built in), the hypereffect UI of the selected one resolved into widgets, and their logs kept in sync with peers"
+description = "Everything the Ribolita app does, for its UI to call: ledgers and the programs they run, the hypereffect UI of the selected one resolved into widgets, and their logs kept in sync with peers"
 
 [features]
 default = ["ble"]
@@ -28,6 +28,3 @@ tokio = { workspace = true }
 [dev-dependencies]
 iroh-tickets = "1"
 tempfile = "3"
-
-[build-dependencies]
-serde_json = { workspace = true }

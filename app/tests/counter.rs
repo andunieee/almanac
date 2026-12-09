@@ -1,10 +1,10 @@
-//! The UI with the counter built in (`just test-app`), headless: what it draws comes from Rust,
+//! The UI with a ledger running the counter example (`just test-app`), headless: what it draws comes from Rust,
 //! and clicks and typing go back to it. With `SNAPSHOTS` set to a folder, each screen is saved
 //! there as a PNG too.
 
 use std::time::{Duration, Instant};
 
-use app_core::PROGRAM_NAME;
+use app_core::testing;
 use freya::prelude::*;
 use freya_testing::{TestingNode, TestingRunner};
 use ribolita_app::Options;
@@ -73,11 +73,8 @@ fn snapshot(test: &mut TestingRunner, name: &str) {
 
 #[test]
 fn counts_through_rust() {
-    if PROGRAM_NAME != "Counter" {
-        eprintln!("skipped: this build has {PROGRAM_NAME} in it, not the counter");
-        return;
-    }
     let dir = tempfile::tempdir().unwrap();
+    testing::found(dir.path(), "Counter", testing::example("counter"));
     let options = Options {
         data_dir: Some(dir.path().to_string_lossy().into_owned()),
         bluetooth: Some(false),
@@ -149,14 +146,15 @@ fn counts_through_rust() {
     click(&mut test, "Save");
     wait_for(&mut test, "Big desk", false);
 
-    click(&mut test, "Programs");
+    click(&mut test, "Ledgers");
     wait_for(&mut test, "Counter (open)", false);
-    snapshot(&mut test, "programs");
+    snapshot(&mut test, "ledgers");
+    assert!(shows(&test, "Add a program…"));
     assert!(shows(&test, "This device (Big desk) leads it."));
     assert!(shows(&test, "No other members."));
     // the leader edits the rule
     click(&mut test, "Rule");
     wait_for(&mut test, "Who may write what (CEL)", false);
     snapshot(&mut test, "rule");
-    assert!(shows(&test, "New with a program…"));
+    assert!(shows(&test, "New ledger…"));
 }

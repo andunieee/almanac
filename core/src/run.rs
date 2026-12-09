@@ -1,6 +1,6 @@
 use crate::author::{self, Author};
-use crate::ledger::{self, Config, InvalidConfig, Member, Rule, SignedConfig};
-use crate::program::{LedgerId, ModuleHash};
+use crate::ledger::{self, Config, InvalidConfig, Program, Rule, SignedConfig};
+use crate::program::{LedgerId, ModuleHash, ProgramId};
 use crate::store::{ReadTxn, Row, Store, Table, WriteTxn};
 use crate::sync::{Key, KeySource};
 use log::{trace, warn};
@@ -28,6 +28,9 @@ const BATCH: usize = 1024;
 /// Entries applied per transaction while catching up, which bounds the memory pending writes use.
 const COMMIT_EVERY: usize = 4096;
 
+/// The rest of the bookkeeping is a program's, under `program:` ++ its id (see
+/// [`program_meta`]), as is its state, which is under its id in `State` and `Snapshots`.
+const META_PROGRAM: &[u8] = b"program:";
 /// id of the last entry the state reflects
 const META_TIP: &[u8] = b"tip";
 /// id of the oldest entry at or before the tip that isn't reflected correctly in the state
@@ -46,6 +49,20 @@ const META_CONFIG: &[u8] = b"config:";
 /// the version of the config the state was built under, which is rebuilt under another
 const META_BUILT: &[u8] = b"built";
 
+/// The key of a program's `key` in `Meta`.
+fn program_meta(program: &ProgramId, key: &[u8]) -> Vec<u8> {
+    [META_PROGRAM, &program.0[..], key].concat()
+}
+
+/// The WASM of programs, by the hash of their module.
+pub type Modules = BTreeMap<ModuleHash, Vec<u8>>;
+
+/// One of the ledger's programs, compiled.
+pub(crate) struct Runner {
+    pub(crate) program: Program,
+    pub(crate) module: Module,
+}
+
 /// Where an entry goes in the order entries are applied in: its id, big-endian.
 fn order_key(id: EntryId) -> Vec<u8> {
     id.to_bytes().to_vec()
@@ -55,9 +72,13 @@ fn order_key(id: EntryId) -> Vec<u8> {
 /// applied one roll the state back to a snapshot and replay from there. Entries are immutable,
 /// but have versions: editing one adds a new version of it, deleting one adds a void version,
 /// and the newest version is the one applied. Every version is kept, to audit and revert to.
+///
+/// Every program of the ledger runs every entry, each building its own state: a program may
+/// reject an entry another one accepts.
 pub struct RunEnvironment<S: Store + 'static> {
     pub(crate) engine: Engine,
-    pub(crate) module: Module,
+    /// the programs of the config in effect, in its order
+    pub(crate) programs: Vec<Runner>,
     /// the ledger's configs, oldest first: the last one is in effect
     chain: Vec<SignedConfig>,
     /// its rule
@@ -87,6 +108,8 @@ struct WasmData<S> {
     /// set when a host function failed for reasons that aren't the program's fault
     host_error: Option<String>,
     db: Arc<S>,
+    /// the program whose state it is
+    program: ProgramId,
     /// writes of entries already applied in this batch, not yet committed
     base: Overlay,
     /// writes of the entry being processed, merged into `base` if it succeeds
@@ -98,8 +121,18 @@ struct WasmData<S> {
 pub struct ApplyReport {
     /// entries run through the program (including those that failed)
     pub applied: usize,
-    /// entries the program rejected: they're kept in the log but have no effect on the state
+    /// entries the rule didn't allow or a program rejected, and why: they're kept in the log
+    /// but have no effect on the state (of that program)
     pub failed: Vec<(EntryId, String)>,
+    /// which program rejected which entry, of those
+    pub rejected: Vec<(ProgramId, EntryId)>,
+}
+
+impl ApplyReport {
+    /// How many entries a program rejected.
+    pub fn rejected_by(&self, program: &ProgramId) -> usize {
+        self.rejected.iter().filter(|(p, _)| p == program).count()
+    }
 }
 
 #[derive(Debug)]
@@ -200,12 +233,13 @@ impl Overlay {
         self.writes.extend(newer.writes);
     }
 
-    fn apply(&self, txn: &impl WriteTxn) -> anyhow::Result<()> {
+    /// Writes it to `program`'s state.
+    fn apply(&self, txn: &impl WriteTxn, program: &ProgramId) -> anyhow::Result<()> {
         for prefix in &self.cleared {
-            txn.delete_prefix(Table::State, prefix)?;
+            txn.delete_prefix(Table::State, &[&program.0[..], prefix].concat())?;
         }
         for (key, value) in &self.writes {
-            txn.put(Table::State, key, value)?;
+            txn.put(Table::State, &[&program.0[..], key].concat(), value)?;
         }
         Ok(())
     }
@@ -244,11 +278,24 @@ fn note_host_failure<S>(
     err
 }
 
+/// The stored state of `program` under `prefix`, with keys relative to the program's state.
+pub(crate) fn stored_state(
+    txn: &impl ReadTxn,
+    program: &ProgramId,
+    prefix: &[u8],
+) -> anyhow::Result<Vec<Row>> {
+    let rows = txn.scan(Table::State, &[&program.0[..], prefix].concat())?;
+    Ok(rows
+        .into_iter()
+        .map(|(key, value)| (key[program.0.len()..].to_vec(), value))
+        .collect())
+}
+
 /// State rows under `prefix`, with keys relative to it, as the program currently sees them.
 fn scan_relative<S: Store>(data: &WasmData<S>, prefix: &[u8]) -> anyhow::Result<Vec<Row>> {
     let mut rows = data.pending.scan(prefix, || {
         data.base.scan(prefix, || {
-            let read = || data.db.read()?.scan(Table::State, prefix);
+            let read = || stored_state(&data.db.read()?, &data.program, prefix);
             read().map_err(|e: anyhow::Error| HostFailure(format!("{e:#}")).into())
         })
     })?;
@@ -436,6 +483,46 @@ fn compile(engine: &Engine, wasm_module: &[u8]) -> Result<Module, RunError> {
     Ok(module)
 }
 
+/// Compiles the programs of `config`, reusing the modules of those `compiled` already. On
+/// failure, `compiled` is handed back.
+fn compile_programs(
+    engine: &Engine,
+    config: &Config,
+    compiled: Vec<Runner>,
+    modules: &Modules,
+) -> Result<Vec<Runner>, (Vec<Runner>, RunError)> {
+    let mut programs = Vec::new();
+    for program in &config.programs {
+        let module = match compiled.iter().find(|r| r.program.module == program.module) {
+            Some(runner) => runner.module.clone(),
+            None => {
+                let result = match modules.get(&program.module) {
+                    None => Err(RunError::BadWasm(format!(
+                        "the module of {} isn't here",
+                        program.name
+                    ))),
+                    Some(wasm) if ModuleHash::of(wasm) != program.module => {
+                        Err(RunError::BadWasm(format!(
+                            "it isn't the module the ledger's config names for {}",
+                            program.name
+                        )))
+                    }
+                    Some(wasm) => compile(engine, wasm),
+                };
+                match result {
+                    Ok(module) => module,
+                    Err(err) => return Err((compiled, err)),
+                }
+            }
+        };
+        programs.push(Runner {
+            program: program.clone(),
+            module,
+        });
+    }
+    Ok(programs)
+}
+
 pub fn now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -444,39 +531,76 @@ pub fn now_secs() -> u64 {
 }
 
 /// An entry as the raw log shows it: its newest version (which may be void), how many versions
-/// it has, and whether the program rejected it.
+/// it has, and which programs rejected it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RawEntry {
     pub current: StoredEntry,
     pub versions: usize,
-    /// why the program rejected the entry the last time it was applied; it has no effect then
-    pub failure: Option<String>,
+    /// the programs that rejected the entry the last time they applied it, and why: it has no
+    /// effect on their state
+    pub failures: Vec<(ProgramId, String)>,
 }
 
 fn decode_stored(bytes: &[u8]) -> Result<StoredEntry, RunError> {
     Ok(rmp_serde::from_slice(bytes)?)
 }
 
-fn failed_key(id: EntryId) -> Vec<u8> {
-    [META_FAILED, &id.to_bytes()[..]].concat()
+fn failed_key(program: &ProgramId, id: EntryId) -> Vec<u8> {
+    [&program_meta(program, META_FAILED)[..], &id.to_bytes()[..]].concat()
 }
 
-fn snapshot_keys(txn: &impl ReadTxn) -> anyhow::Result<Vec<Vec<u8>>> {
+fn snapshot_keys(txn: &impl ReadTxn, program: &ProgramId) -> anyhow::Result<Vec<Vec<u8>>> {
+    let prefix = program_meta(program, META_SNAPSHOT);
     Ok(txn
-        .scan(Table::Meta, META_SNAPSHOT)?
+        .scan(Table::Meta, &prefix)?
         .into_iter()
-        .map(|(k, _)| k[META_SNAPSHOT.len()..].to_vec())
+        .map(|(k, _)| k[prefix.len()..].to_vec())
         .collect())
 }
 
-/// Snapshot rows are keyed by the length-prefixed order key, then the state path.
-fn snapshot_prefix(order: &[u8]) -> Vec<u8> {
-    [&(order.len() as u16).to_be_bytes()[..], order].concat()
+/// Snapshot rows are keyed by the program's id, the length-prefixed order key, then the state
+/// path.
+fn snapshot_prefix(program: &ProgramId, order: &[u8]) -> Vec<u8> {
+    [
+        &program.0[..],
+        &(order.len() as u16).to_be_bytes()[..],
+        order,
+    ]
+    .concat()
 }
 
-fn delete_snapshot(txn: &impl WriteTxn, order: &[u8]) -> anyhow::Result<()> {
-    txn.delete(Table::Meta, &[META_SNAPSHOT, order].concat())?;
-    txn.delete_prefix(Table::Snapshots, &snapshot_prefix(order))
+fn delete_snapshot(txn: &impl WriteTxn, program: &ProgramId, order: &[u8]) -> anyhow::Result<()> {
+    txn.delete(
+        Table::Meta,
+        &[&program_meta(program, META_SNAPSHOT)[..], order].concat(),
+    )?;
+    txn.delete_prefix(Table::Snapshots, &snapshot_prefix(program, order))
+}
+
+/// The programs whose bookkeeping is in the store.
+fn stored_programs(txn: &impl ReadTxn) -> anyhow::Result<BTreeSet<ProgramId>> {
+    let mut found = BTreeSet::new();
+    let mut from = META_PROGRAM.to_vec();
+    loop {
+        let mut next = None;
+        txn.visit(Table::Meta, &from, &mut |key, _| {
+            if let Some(id) = key.strip_prefix(META_PROGRAM)
+                && let Some(id) = id.get(..16)
+            {
+                next = Some(ProgramId(id.try_into().expect("16 bytes")));
+            }
+            ControlFlow::Break(())
+        })?;
+        let Some(id) = next else {
+            return Ok(found);
+        };
+        found.insert(id);
+        // past every key of this program
+        match u128::from_be_bytes(id.0).checked_add(1) {
+            Some(after) => from = [META_PROGRAM, &after.to_be_bytes()[..]].concat(),
+            None => return Ok(found),
+        }
+    }
 }
 
 fn lower_dirty(dirty: &mut Option<Vec<u8>>, key: Vec<u8>) {
@@ -585,6 +709,21 @@ struct Start {
     stale_from: Option<Vec<u8>>,
 }
 
+/// Why an entry has no effect on a program's state.
+enum Failure {
+    /// the rule didn't allow its newest version: the same for every program
+    Denied(String),
+    /// the program rejected it
+    Rejected(String),
+}
+
+/// What processing a program did, for the report.
+#[derive(Default)]
+struct PartReport {
+    applied: usize,
+    failed: Vec<(EntryId, Failure)>,
+}
+
 /// Work done by a processing run that's not committed yet.
 #[derive(Default)]
 struct Progress {
@@ -597,33 +736,27 @@ struct Progress {
 }
 
 impl<S: Store + 'static> RunEnvironment<S> {
-    /// Opens the ledger whose store is in `db_path`, or, if there's none, founds one there that
-    /// `author` leads, running `wasm_module`. Versions made here are `author`'s.
-    pub fn new(
+    /// Opens the ledger whose store is in `db_path`; `modules` has the WASM of the programs its
+    /// config names. Versions made here are `author`'s.
+    pub fn open(
         db_path: &std::path::Path,
-        wasm_module: &[u8],
+        modules: &Modules,
         author: Author,
     ) -> Result<Self, RunError> {
         let db = S::open(db_path).map_err(RunError::Store)?;
-        let chain = match stored_chain(&db)? {
-            chain if !chain.is_empty() => chain,
-            _ => {
-                let founder = Member {
-                    key: author.public(),
-                    name: String::new(),
-                };
-                let first = Config::first(founder, "", ModuleHash::of(wasm_module));
-                vec![author.sign_config(first)]
-            }
-        };
-        Self::open(db, wasm_module, author, chain)
+        let chain = stored_chain(&db)?;
+        if chain.is_empty() {
+            return Err(anyhow::anyhow!("there's no ledger in {}", db_path.display()).into());
+        }
+        Self::start_with(db, modules, author, chain)
     }
 
-    /// Joins a ledger in a new store in `db_path`: `chain` is its configs, as a member got
-    /// them, and `wasm_module` the program its config names.
+    /// Puts a ledger in a new store in `db_path`: `chain` is its configs (the first one, to
+    /// found it, or what a member had, to join it), and `modules` the programs the last one
+    /// names.
     pub fn join(
         db_path: &std::path::Path,
-        wasm_module: &[u8],
+        modules: &Modules,
         author: Author,
         chain: Vec<SignedConfig>,
     ) -> Result<Self, RunError> {
@@ -633,32 +766,28 @@ impl<S: Store + 'static> RunEnvironment<S> {
                 anyhow::anyhow!("there's a ledger in {} already", db_path.display()).into(),
             );
         }
-        Self::open(db, wasm_module, author, chain)
+        Self::start_with(db, modules, author, chain)
     }
 
-    /// The program the ledger whose store is in `db_path` runs (the one its config names), to
-    /// find its WASM before opening it; `None` if there's no ledger there.
-    pub fn program_in(db_path: &std::path::Path) -> Result<Option<ModuleHash>, RunError> {
+    /// The config in effect of the ledger whose store is in `db_path`, to find the WASM of its
+    /// programs before opening it; `None` if there's no ledger there.
+    pub fn config_in(db_path: &std::path::Path) -> Result<Option<Config>, RunError> {
         let db = S::open(db_path).map_err(RunError::Store)?;
-        Ok(stored_chain(&db)?.last().map(|s| s.config.program))
+        Ok(stored_chain(&db)?.pop().map(|s| s.config))
     }
 
-    fn open(
+    fn start_with(
         db: S,
-        wasm_module: &[u8],
+        modules: &Modules,
         author: Author,
         chain: Vec<SignedConfig>,
     ) -> Result<Self, RunError> {
         let config = ledger::verify_chain(&chain)?;
-        if ModuleHash::of(wasm_module) != config.program {
-            return Err(RunError::BadWasm(
-                "it isn't the program the ledger's config names".into(),
-            ));
-        }
         let mut wasm_config = wasmtime::Config::new();
         wasm_config.consume_fuel(true);
         let engine = Engine::new(&wasm_config).map_err(RunError::Wasm)?;
-        let module = compile(&engine, wasm_module)?;
+        let programs =
+            compile_programs(&engine, config, Vec::new(), modules).map_err(|(_, e)| e)?;
         let linker = build_linker(&engine)?;
         let db = Arc::new(db);
 
@@ -671,7 +800,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
 
         let mut env = RunEnvironment {
             engine,
-            module,
+            programs,
             rule: Rule::compile(&config.rule),
             chain: Vec::new(),
             linker,
@@ -685,10 +814,23 @@ impl<S: Store + 'static> RunEnvironment<S> {
         };
         env.save_chain(&chain)?;
         env.chain = chain;
-        let built = env.db.read()?.get(Table::Meta, META_BUILT)?;
-        if built.as_deref() != Some(&env.config().version.to_le_bytes()[..]) {
-            env.replay()?;
+        // the states built under another config are rebuilt, and those of programs that
+        // aren't the ledger's anymore dropped
+        let version = env.config().version.to_le_bytes();
+        let txn = env.db.write()?;
+        env.drop_others(&txn)?;
+        for runner in &env.programs {
+            let id = &runner.program.id;
+            if txn
+                .get(Table::Meta, &program_meta(id, META_BUILT))?
+                .as_deref()
+                != Some(&version)
+            {
+                env.rebuild(&txn, id)?;
+            }
         }
+        txn.commit()?;
+        env.catch_up()?;
         Ok(env)
     }
 
@@ -730,22 +872,17 @@ impl<S: Store + 'static> RunEnvironment<S> {
         &self.chain
     }
 
-    /// The hash of the module that runs the entries.
-    pub fn module_hash(&self) -> ModuleHash {
-        self.config().program
-    }
-
     /// Whether this device leads the ledger.
     pub fn leads(&self) -> bool {
         self.config().leader == self.author.public()
     }
 
-    /// Changes the ledger's config, as its leader, with `change`; `wasm_module` is the program
-    /// it names, if that's another one. Rebuilds the state under it.
+    /// Changes the ledger's config, as its leader, with `change`; `modules` has the WASM of
+    /// the programs it names that aren't here yet. Rebuilds the states under it.
     pub fn reconfigure(
         &mut self,
         change: impl FnOnce(&mut Config),
-        wasm_module: Option<&[u8]>,
+        modules: &Modules,
     ) -> Result<ApplyReport, RunError> {
         if !self.leads() {
             return Err(RunError::Rejected(
@@ -756,43 +893,86 @@ impl<S: Store + 'static> RunEnvironment<S> {
         change(&mut config);
         config.version = self.config().version + 1;
         config.name = config.name.trim().to_string();
-        if let Some(wasm) = wasm_module {
-            config.program = ModuleHash::of(wasm);
+        for program in &mut config.programs {
+            program.name = program.name.trim().to_string();
         }
-        Rule::check(&config.rule)
-            .map_err(|e| RunError::Rejected(format!("the rule doesn't compile: {e}")))?;
+        config.check().map_err(RunError::Rejected)?;
         let mut chain = self.chain.clone();
         chain.push(self.author.sign_config(config));
-        Ok(self.follow(chain, wasm_module)?.unwrap_or_default())
+        Ok(self.follow(chain, modules)?.unwrap_or_default())
     }
 
     /// Follows the ledger's newer configs, as a peer handed them: `chain` must go on from the
-    /// one here, and `wasm_module` be the program its last config names if that's another one.
-    /// Rebuilds the state under it. Returns `None` if `chain` isn't newer.
+    /// one here, and `modules` have the WASM of the programs its last config names that aren't
+    /// here yet. Rebuilds the states under it. Returns `None` if `chain` isn't newer.
     pub fn follow(
         &mut self,
         chain: Vec<SignedConfig>,
-        wasm_module: Option<&[u8]>,
+        modules: &Modules,
     ) -> Result<Option<ApplyReport>, RunError> {
         if !ledger::extends(&self.chain, &chain)? {
             return Ok(None);
         }
         let config = &chain.last().unwrap().config;
-        if config.program != self.module_hash() {
-            let wasm = wasm_module.ok_or_else(|| {
-                RunError::BadWasm("the ledger's config names a program that isn't here".into())
-            })?;
-            if ModuleHash::of(wasm) != config.program {
-                return Err(RunError::BadWasm(
-                    "it isn't the program the ledger's config names".into(),
-                ));
+        let compiled = std::mem::take(&mut self.programs);
+        let programs = compile_programs(&self.engine, config, compiled, modules);
+        let programs = match programs {
+            Ok(programs) => programs,
+            Err((compiled, err)) => {
+                self.programs = compiled;
+                return Err(err);
             }
-            self.module = compile(&self.engine, wasm)?;
-        }
+        };
+        self.programs = programs;
         self.rule = Rule::compile(&config.rule);
         self.save_chain(&chain)?;
         self.chain = chain;
         Ok(Some(self.replay()?))
+    }
+
+    /// The modules the programs of `config` run that aren't compiled here.
+    pub fn missing_modules(&self, config: &Config) -> Vec<ModuleHash> {
+        let mut missing: Vec<ModuleHash> = config
+            .programs
+            .iter()
+            .map(|p| p.module)
+            .filter(|m| !self.programs.iter().any(|r| r.program.module == *m))
+            .collect();
+        missing.dedup();
+        missing
+    }
+
+    fn runner(&self, program: &ProgramId) -> Result<&Runner, RunError> {
+        self.programs
+            .iter()
+            .find(|r| r.program.id == *program)
+            .ok_or_else(|| RunError::NoProgram(*program))
+    }
+
+    /// Makes a program's state be built again from the whole log, on the next catch-up.
+    fn rebuild(&self, txn: &impl WriteTxn, program: &ProgramId) -> Result<(), RunError> {
+        for key in snapshot_keys(txn, program)? {
+            delete_snapshot(txn, program, &key)?;
+        }
+        txn.put(Table::Meta, &program_meta(program, META_DIRTY), &[])?;
+        txn.put(
+            Table::Meta,
+            &program_meta(program, META_BUILT),
+            &self.config().version.to_le_bytes(),
+        )?;
+        Ok(())
+    }
+
+    /// Drops the states of the programs that aren't the ledger's anymore.
+    fn drop_others(&self, txn: &impl WriteTxn) -> Result<(), RunError> {
+        for id in stored_programs(txn)? {
+            if self.config().program(&id).is_none() {
+                txn.delete_prefix(Table::State, &id.0)?;
+                txn.delete_prefix(Table::Snapshots, &id.0)?;
+                txn.delete_prefix(Table::Meta, &program_meta(&id, &[]))?;
+            }
+        }
+        Ok(())
     }
 
     /// Which of an entry's versions (oldest first) is in effect: the newest one the ledger's
@@ -826,13 +1006,12 @@ impl<S: Store + 'static> RunEnvironment<S> {
         found
     }
 
-    /// Reads the state under a dotted path (like `"items.3"`) as JSON. Missing paths are `null`.
-    pub fn state_json(&self, path: &str) -> anyhow::Result<serde_json::Value> {
+    /// Reads a program's state under a dotted path (like `"items.3"`) as JSON. Missing paths
+    /// are `null`.
+    pub fn state_json(&self, program: &ProgramId, path: &str) -> anyhow::Result<serde_json::Value> {
+        self.runner(program)?;
         let prefix = key::to_bytes(&key::parse(path)?);
-        let rows: Vec<Row> = self
-            .db()
-            .read()?
-            .scan(Table::State, &prefix)?
+        let rows: Vec<Row> = stored_state(&self.db().read()?, program, &prefix)?
             .into_iter()
             .map(|(k, v)| (k[prefix.len()..].to_vec(), v))
             .collect();
@@ -854,10 +1033,24 @@ impl<S: Store + 'static> RunEnvironment<S> {
         versions(&self.db().read()?, id)
     }
 
-    /// Why the program rejected the entry the last time it was applied, if it did.
-    pub fn failure(&self, id: EntryId) -> Result<Option<String>, RunError> {
-        let bytes = self.db().read()?.get(Table::Meta, &failed_key(id))?;
-        Ok(bytes.map(|b| String::from_utf8_lossy(&b).into_owned()))
+    /// The programs that rejected the entry the last time they applied it, and why.
+    pub fn failures(&self, id: EntryId) -> Result<Vec<(ProgramId, String)>, RunError> {
+        self.failures_in(&self.db().read()?, id)
+    }
+
+    fn failures_in(
+        &self,
+        txn: &impl ReadTxn,
+        id: EntryId,
+    ) -> Result<Vec<(ProgramId, String)>, RunError> {
+        let mut failures = Vec::new();
+        for runner in &self.programs {
+            let program = runner.program.id;
+            if let Some(bytes) = txn.get(Table::Meta, &failed_key(&program, id))? {
+                failures.push((program, String::from_utf8_lossy(&bytes).into_owned()));
+            }
+        }
+        Ok(failures)
     }
 
     /// The versions of the entries matching `query`, in the order they're applied in.
@@ -897,13 +1090,11 @@ impl<S: Store + 'static> RunEnvironment<S> {
             .map(|mut versions| {
                 let count = versions.len();
                 let current = versions.pop().expect("entries have versions");
-                let failure = txn
-                    .get(Table::Meta, &failed_key(current.entry.id))?
-                    .map(|b| String::from_utf8_lossy(&b).into_owned());
+                let failures = self.failures_in(&txn, current.entry.id)?;
                 Ok(RawEntry {
                     current,
                     versions: count,
-                    failure,
+                    failures,
                 })
             })
             .collect()
@@ -946,15 +1137,17 @@ impl<S: Store + 'static> RunEnvironment<S> {
         Ok(entries)
     }
 
-    /// Creates an entry here, runs it and stores it. Nothing is stored if the program rejects
-    /// it. `when` (seconds) is when the event happened, and defaults to now.
+    /// Creates an entry here, through one of the ledger's programs, runs it and stores it.
+    /// Nothing is stored if that program rejects it; the others may, and it has no effect on
+    /// their states then. `when` (seconds) is when the event happened, and defaults to now.
     pub fn add(
         &mut self,
+        through: &ProgramId,
         kind: String,
         values: Vec<(String, rmpv::Value)>,
         when: Option<u64>,
     ) -> Result<Entry, RunError> {
-        Ok(self.add_with_report(kind, values, when)?.0)
+        Ok(self.add_with_report(through, kind, values, when)?.0)
     }
 
     /// Like [`Self::add`], also reporting the entries that were replayed after the new one
@@ -962,6 +1155,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
     /// in their new context (e.g. they referred to something the new entry changed).
     pub fn add_with_report(
         &mut self,
+        through: &ProgramId,
         kind: String,
         values: Vec<(String, rmpv::Value)>,
         when: Option<u64>,
@@ -973,7 +1167,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
             Some(_) => self.clock.next(now_secs()),
         };
         let entry = self.version(id, version, kind, values, false);
-        let report = self.process(std::slice::from_ref(&entry))?;
+        let report = self.process(std::slice::from_ref(&entry), Some(through))?;
         Ok((entry, report))
     }
 
@@ -1016,9 +1210,11 @@ impl<S: Store + 'static> RunEnvironment<S> {
     }
 
     /// Adds a version of an entry with new contents: same id (so the same time), next version.
-    /// Rejected as a whole if the program rejects it. Editing a deleted entry brings it back.
+    /// Rejected as a whole if the program it's made through rejects it. Editing a deleted entry
+    /// brings it back.
     pub fn edit(
         &mut self,
+        through: &ProgramId,
         id: EntryId,
         kind: String,
         values: Vec<(String, rmpv::Value)>,
@@ -1026,7 +1222,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
         let current = self.get_entry(id)?.ok_or(RunError::NotFound(id))?;
         let version = self.clock.next_after(current.version, now_secs());
         let edit = self.version(id, version, kind, values, false);
-        let report = self.process(std::slice::from_ref(&edit))?;
+        let report = self.process(std::slice::from_ref(&edit), Some(through))?;
         Ok((edit, report))
     }
 
@@ -1038,13 +1234,14 @@ impl<S: Store + 'static> RunEnvironment<S> {
         };
         let version = self.clock.next_after(current.version, now_secs());
         let void = self.version(id, version, String::new(), Vec::new(), true);
-        self.process(&[void])
+        self.process(&[void], None)
     }
 
     /// Makes an older version (by its [`Entry::version_key`]) the entry again, by adding a
-    /// new version with its contents.
+    /// new version with its contents, through one of the programs (see [`Self::edit`]).
     pub fn revert(
         &mut self,
+        through: &ProgramId,
         id: EntryId,
         version_key: &[u8],
     ) -> Result<(Entry, ApplyReport), RunError> {
@@ -1057,7 +1254,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
         let old = old.entry.clone();
         let version = self.clock.next_after(newest, now_secs());
         let revert = self.version(id, version, old.kind, old.values, old.void);
-        let report = self.process(std::slice::from_ref(&revert))?;
+        let report = self.process(std::slice::from_ref(&revert), Some(through))?;
         Ok((revert, report))
     }
 
@@ -1071,8 +1268,14 @@ impl<S: Store + 'static> RunEnvironment<S> {
     ) -> Result<Vec<Key>, RunError> {
         let db = self.db.clone();
         let txn = db.write()?;
-        let tip = txn.get(Table::Meta, META_TIP)?;
-        let mut dirty = txn.get(Table::Meta, META_DIRTY)?;
+        // each program's tip, and where its state stops reflecting the log
+        let mut marks = Vec::new();
+        for runner in &self.programs {
+            let id = runner.program.id;
+            let tip = txn.get(Table::Meta, &program_meta(&id, META_TIP))?;
+            let dirty = txn.get(Table::Meta, &program_meta(&id, META_DIRTY))?;
+            marks.push((id, tip, dirty));
+        }
         let mut accepted = Vec::new();
         let now = now_secs();
         let ledger = self.ledger_id();
@@ -1092,13 +1295,17 @@ impl<S: Store + 'static> RunEnvironment<S> {
                 stored_at: now,
             };
             let order = Self::insert(&txn, &stored)?;
-            if tip.as_ref().is_some_and(|tip| order <= *tip) {
-                lower_dirty(&mut dirty, order);
+            for (_, tip, dirty) in &mut marks {
+                if tip.as_ref().is_some_and(|tip| order <= *tip) {
+                    lower_dirty(dirty, order.clone());
+                }
             }
             accepted.push(key);
         }
-        if let Some(dirty) = dirty {
-            txn.put(Table::Meta, META_DIRTY, &dirty)?;
+        for (id, _, dirty) in marks {
+            if let Some(dirty) = dirty {
+                txn.put(Table::Meta, &program_meta(&id, META_DIRTY), &dirty)?;
+            }
         }
         self.save_clock(&txn)?;
         txn.commit()?;
@@ -1131,34 +1338,29 @@ impl<S: Store + 'static> RunEnvironment<S> {
         Ok(entries)
     }
 
-    /// Applies stored entries the state doesn't reflect yet.
+    /// Applies stored entries the states don't reflect yet.
     pub fn catch_up(&mut self) -> Result<ApplyReport, RunError> {
-        self.process(&[])
+        self.process(&[], None)
     }
 
-    /// Discards the state and all snapshots and rebuilds them from the whole log, e.g. after
-    /// the module changed.
+    /// Discards the states and all snapshots and rebuilds them from the whole log, e.g. after
+    /// the config changed.
     pub fn replay(&mut self) -> Result<ApplyReport, RunError> {
         let txn = self.db().write()?;
-        for key in snapshot_keys(&txn)? {
-            delete_snapshot(&txn, &key)?;
+        self.drop_others(&txn)?;
+        for runner in &self.programs {
+            self.rebuild(&txn, &runner.program.id)?;
         }
-        txn.put(Table::Meta, META_DIRTY, &[])?;
-        txn.put(
-            Table::Meta,
-            META_BUILT,
-            &self.config().version.to_le_bytes(),
-        )?;
         txn.commit()?;
         self.catch_up()
     }
 
-    /// Figures out where processing has to start: right after the tip, or, if entries arrived
-    /// (or `new` ones go) before it, from the latest snapshot before them.
-    fn start(&self, new: &[Entry]) -> Result<Start, RunError> {
+    /// Figures out where processing a program has to start: right after its tip, or, if
+    /// entries arrived (or `new` ones go) before it, from its latest snapshot before them.
+    fn start(&self, program: &ProgramId, new: &[Entry]) -> Result<Start, RunError> {
         let txn = self.db().read()?;
-        let tip = txn.get(Table::Meta, META_TIP)?;
-        let mut from = txn.get(Table::Meta, META_DIRTY)?;
+        let tip = txn.get(Table::Meta, &program_meta(program, META_TIP))?;
+        let mut from = txn.get(Table::Meta, &program_meta(program, META_DIRTY))?;
         for entry in new {
             let key = order_key(entry.id);
             if tip.as_ref().is_some_and(|tip| key <= *tip) {
@@ -1168,7 +1370,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
 
         let Some(from) = from else {
             let since_snapshot = txn
-                .get(Table::Meta, META_SINCE_SNAPSHOT)?
+                .get(Table::Meta, &program_meta(program, META_SINCE_SNAPSHOT))?
                 .and_then(|b| Some(u64::from_le_bytes(b.try_into().ok()?)))
                 .unwrap_or(0);
             return Ok(Start {
@@ -1182,9 +1384,12 @@ impl<S: Store + 'static> RunEnvironment<S> {
         // roll back: start from the newest snapshot before `from`, or from nothing
         let mut base = Overlay::default();
         base.clear(&[]);
-        let snapshot = snapshot_keys(&txn)?.into_iter().filter(|k| *k < from).max();
+        let snapshot = snapshot_keys(&txn, program)?
+            .into_iter()
+            .filter(|k| *k < from)
+            .max();
         if let Some(snapshot) = &snapshot {
-            let prefix = snapshot_prefix(snapshot);
+            let prefix = snapshot_prefix(program, snapshot);
             for (key, value) in txn.scan(Table::Snapshots, &prefix)? {
                 base.put(key[prefix.len()..].to_vec(), value);
             }
@@ -1222,11 +1427,15 @@ impl<S: Store + 'static> RunEnvironment<S> {
             .collect())
     }
 
-    /// Runs every entry the state doesn't reflect through the program, in order, and commits
-    /// the result. `new` versions (made here) aren't stored yet: if the program rejects any of
-    /// them, nothing is committed; otherwise they're stored with the rest. Stored entries the
-    /// program rejects are no-ops, as they are on every peer.
-    fn process(&mut self, new: &[Entry]) -> Result<ApplyReport, RunError> {
+    /// Runs every entry each program's state doesn't reflect through it, in order, and commits
+    /// the result. `new` versions (made here) aren't stored yet: if the program they're made
+    /// `through` rejects any of them, nothing is committed; otherwise they're stored with the
+    /// rest. Stored entries a program rejects are no-ops for it, as they are on every peer.
+    fn process(
+        &mut self,
+        new: &[Entry],
+        through: Option<&ProgramId>,
+    ) -> Result<ApplyReport, RunError> {
         for entry in new {
             let history = self.history(entry.id)?;
             let current = self.in_effect(history.iter().map(|s| &s.entry));
@@ -1239,26 +1448,89 @@ impl<S: Store + 'static> RunEnvironment<S> {
                 )
                 .map_err(RunError::Rejected)?;
         }
-        let start = self.start(new)?;
-        self.base = start.base;
-        let mut progress = Progress {
-            last: start.after,
-            since_snapshot: start.since_snapshot,
-            stale_from: start.stale_from,
-            ..Progress::default()
-        };
+        if let Some(through) = through {
+            self.runner(through)?;
+        }
+        // the program new entries are made through goes first: if it rejects them, the others
+        // don't have to run
+        let mut order: Vec<usize> = (0..self.programs.len()).collect();
+        order.sort_by_key(|&i| Some(&self.programs[i].program.id) != through);
+        let named = self.programs.len() > 1;
+
         let mut report = ApplyReport::default();
-        let result = self.run_entries(new, &mut progress, &mut report);
-        let result = result.and_then(|()| self.commit(&mut progress, new));
-        self.base = Overlay::default();
-        result.map(|()| report)
+        // what's committed with the new entries, all at once
+        let mut done = Vec::new();
+        for (n, i) in order.into_iter().enumerate() {
+            let program = self.programs[i].program.clone();
+            let start = self.start(&program.id, new)?;
+            self.base = start.base;
+            let mut progress = Progress {
+                last: start.after,
+                since_snapshot: start.since_snapshot,
+                stale_from: start.stale_from,
+                ..Progress::default()
+            };
+            let mut part = PartReport::default();
+            let through_it = through == Some(&program.id);
+            let result = self.run_entries(i, new, through_it, &mut progress, &mut part);
+            let result = result.and_then(|()| match new {
+                [] => self.commit(&program.id, &mut progress),
+                _ => {
+                    done.push((program.id, progress, std::mem::take(&mut self.base)));
+                    Ok(())
+                }
+            });
+            self.base = Overlay::default();
+            result?;
+
+            // every program sees the same versions in effect: their denials are told once
+            if n == 0 {
+                report.applied = part.applied;
+            }
+            for (id, why) in part.failed {
+                if let Failure::Rejected(_) = why {
+                    report.rejected.push((program.id, id));
+                }
+                match why {
+                    Failure::Denied(why) if n == 0 => report.failed.push((id, why)),
+                    Failure::Denied(_) => {}
+                    Failure::Rejected(why) if named => {
+                        report.failed.push((id, format!("{}: {why}", program.name)))
+                    }
+                    Failure::Rejected(why) => report.failed.push((id, why)),
+                }
+            }
+        }
+        if !new.is_empty() {
+            let txn = self.db().write()?;
+            for (program, mut progress, base) in done {
+                Self::write_progress(&txn, &program, &mut progress, base, self.max_snapshots)?;
+            }
+            let now = now_secs();
+            for entry in new {
+                let stored = StoredEntry {
+                    entry: entry.clone(),
+                    from: self.author.prefix(),
+                    stored_at: now,
+                };
+                Self::insert(&txn, &stored)?;
+            }
+            self.save_clock(&txn)?;
+            txn.commit()?;
+        }
+        Ok(report)
     }
 
+    /// Runs the entries after `progress` through the program `program` (an index), and the
+    /// `new` ones among them. They fail as a whole if they're made `through` it and it rejects
+    /// one of them.
     fn run_entries(
         &mut self,
+        program: usize,
         new: &[Entry],
+        through: bool,
         progress: &mut Progress,
-        report: &mut ApplyReport,
+        report: &mut PartReport,
     ) -> Result<(), RunError> {
         let new_ids: HashSet<EntryId> = new.iter().map(|e| e.id).collect();
         // checked against the rule already
@@ -1274,6 +1546,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
             .collect();
         pending.sort_by(|a, b| a.0.cmp(&b.0));
         let mut pending = VecDeque::from(pending);
+        let id = self.programs[program].program.id;
 
         loop {
             let mut batch = self.entries_after(progress.last.as_deref(), BATCH)?;
@@ -1291,17 +1564,21 @@ impl<S: Store + 'static> RunEnvironment<S> {
             }
 
             for (key, found) in batch {
-                let id = EntryId::from_bytes(&key).expect("order keys are ids");
+                let entry_id = EntryId::from_bytes(&key).expect("order keys are ids");
                 if let Some(denied) = found.denied {
-                    report.failed.push((id, denied.clone()));
-                    progress.failures.push((id, denied));
+                    report
+                        .failed
+                        .push((entry_id, Failure::Denied(denied.clone())));
+                    progress.failures.push((entry_id, denied));
                 }
                 if let Some(entry) = found.entry.filter(|e| !e.void) {
-                    if let Err(err) = self.execute(&entry)? {
-                        if new_ids.contains(&entry.id) {
+                    if let Err(err) = self.execute(program, &entry)? {
+                        if through && new_ids.contains(&entry.id) {
                             return Err(RunError::Rejected(err));
                         }
-                        report.failed.push((entry.id, err.clone()));
+                        report
+                            .failed
+                            .push((entry.id, Failure::Rejected(err.clone())));
                         progress.failures.push((entry.id, err));
                     }
                     report.applied += 1;
@@ -1310,7 +1587,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
                 progress.uncommitted += 1;
 
                 if progress.since_snapshot >= self.snapshot_interval {
-                    let rows = self.current_state()?;
+                    let rows = self.current_state(&id)?;
                     progress.snapshots.push((key.clone(), rows));
                     let excess = progress.snapshots.len().saturating_sub(self.max_snapshots);
                     progress.snapshots.drain(..excess);
@@ -1323,86 +1600,92 @@ impl<S: Store + 'static> RunEnvironment<S> {
                 return Ok(());
             }
             if new.is_empty() && progress.uncommitted >= COMMIT_EVERY {
-                self.commit(progress, &[])?;
+                self.commit(&id, progress)?;
             }
         }
     }
 
-    /// The full state as seen by the program right now (stored state plus pending writes).
-    fn current_state(&self) -> Result<Vec<Row>, RunError> {
+    /// A program's full state as it sees it right now (stored state plus pending writes).
+    fn current_state(&self, program: &ProgramId) -> Result<Vec<Row>, RunError> {
         Ok(self
             .base
-            .scan(&[], || self.db.read()?.scan(Table::State, &[]))?)
+            .scan(&[], || stored_state(&self.db.read()?, program, &[]))?)
     }
 
-    fn commit(&mut self, progress: &mut Progress, new: &[Entry]) -> Result<(), RunError> {
+    /// Commits what processing a program did so far.
+    fn commit(&mut self, program: &ProgramId, progress: &mut Progress) -> Result<(), RunError> {
         let base = std::mem::take(&mut self.base);
         let txn = self.db().write()?;
+        Self::write_progress(&txn, program, progress, base, self.max_snapshots)?;
+        txn.commit()?;
+        Ok(())
+    }
 
+    fn write_progress(
+        txn: &impl WriteTxn,
+        program: &ProgramId,
+        progress: &mut Progress,
+        base: Overlay,
+        max_snapshots: usize,
+    ) -> Result<(), RunError> {
         if let Some(from) = progress.stale_from.take() {
-            for key in snapshot_keys(&txn)?.into_iter().filter(|k| *k >= from) {
-                delete_snapshot(&txn, &key)?;
+            for key in snapshot_keys(txn, program)?
+                .into_iter()
+                .filter(|k| *k >= from)
+            {
+                delete_snapshot(txn, program, &key)?;
             }
             // what's applied again may be accepted this time
-            for (key, _) in txn.scan(Table::Meta, META_FAILED)? {
-                if key[META_FAILED.len()..] >= from[..] {
+            let failed = program_meta(program, META_FAILED);
+            for (key, _) in txn.scan(Table::Meta, &failed)? {
+                if key[failed.len()..] >= from[..] {
                     txn.delete(Table::Meta, &key)?;
                 }
             }
         }
         for (id, err) in progress.failures.drain(..) {
-            txn.put(Table::Meta, &failed_key(id), err.as_bytes())?;
+            txn.put(Table::Meta, &failed_key(program, id), err.as_bytes())?;
         }
-        base.apply(&txn)?;
+        base.apply(txn, program)?;
         for (order, rows) in progress.snapshots.drain(..) {
-            txn.put(Table::Meta, &[META_SNAPSHOT, &order].concat(), &[])?;
-            let prefix = snapshot_prefix(&order);
+            let index = [&program_meta(program, META_SNAPSHOT)[..], &order].concat();
+            txn.put(Table::Meta, &index, &[])?;
+            let prefix = snapshot_prefix(program, &order);
             for (key, value) in rows {
                 txn.put(Table::Snapshots, &[&prefix[..], &key].concat(), &value)?;
             }
         }
-        let snapshots = snapshot_keys(&txn)?;
-        for key in &snapshots[..snapshots.len().saturating_sub(self.max_snapshots)] {
-            delete_snapshot(&txn, key)?;
+        let snapshots = snapshot_keys(txn, program)?;
+        for key in &snapshots[..snapshots.len().saturating_sub(max_snapshots)] {
+            delete_snapshot(txn, program, key)?;
         }
 
         match &progress.last {
-            Some(last) => txn.put(Table::Meta, META_TIP, last)?,
-            None => txn.delete(Table::Meta, META_TIP)?,
+            Some(last) => txn.put(Table::Meta, &program_meta(program, META_TIP), last)?,
+            None => txn.delete(Table::Meta, &program_meta(program, META_TIP))?,
         }
         txn.put(
             Table::Meta,
-            META_SINCE_SNAPSHOT,
+            &program_meta(program, META_SINCE_SNAPSHOT),
             &progress.since_snapshot.to_le_bytes(),
         )?;
-        txn.delete(Table::Meta, META_DIRTY)?;
-        let now = now_secs();
-        for entry in new {
-            let stored = StoredEntry {
-                entry: entry.clone(),
-                from: self.author.prefix(),
-                stored_at: now,
-            };
-            Self::insert(&txn, &stored)?;
-        }
-        if !new.is_empty() {
-            self.save_clock(&txn)?;
-        }
-        txn.commit()?;
+        txn.delete(Table::Meta, &program_meta(program, META_DIRTY))?;
         progress.uncommitted = 0;
         Ok(())
     }
 
-    /// Runs the program on one entry and, if it succeeds, merges its state writes into `base`.
-    /// The outer error is a host failure that must abort processing; the inner one means the
-    /// program rejected the entry, which every peer will agree on.
-    fn execute(&mut self, entry: &Entry) -> Result<Result<(), String>, RunError> {
+    /// Runs a program (an index) on one entry and, if it succeeds, merges its state writes
+    /// into `base`. The outer error is a host failure that must abort processing; the inner
+    /// one means the program rejected the entry, which every peer will agree on.
+    fn execute(&mut self, program: usize, entry: &Entry) -> Result<Result<(), String>, RunError> {
+        let runner = &self.programs[program];
         let mut wasm = wasmtime::Store::new(
             &self.engine,
             WasmData {
                 result: Ok(()),
                 host_error: None,
                 db: self.db.clone(),
+                program: runner.program.id,
                 base: std::mem::take(&mut self.base),
                 pending: Overlay::default(),
                 limits: StoreLimitsBuilder::new()
@@ -1411,7 +1694,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
             },
         );
         wasm.limiter(|data| &mut data.limits);
-        let result = self.execute_in(&mut wasm, entry);
+        let result = self.execute_in(&mut wasm, &self.programs[program].module, entry);
 
         let mut data = wasm.into_data();
         self.base = data.base;
@@ -1430,10 +1713,11 @@ impl<S: Store + 'static> RunEnvironment<S> {
     fn execute_in(
         &self,
         wasm: &mut wasmtime::Store<WasmData<S>>,
+        module: &Module,
         entry: &Entry,
     ) -> anyhow::Result<()> {
         wasm.set_fuel(self.fuel_per_entry)?;
-        let instance = self.linker.instantiate(&mut *wasm, &self.module)?;
+        let instance = self.linker.instantiate(&mut *wasm, module)?;
         instance
             .get_typed_func::<(), ()>(&mut *wasm, "init")?
             .call(&mut *wasm, ())?;
@@ -1521,6 +1805,9 @@ pub enum RunError {
     #[error("entry {0} not found")]
     NotFound(EntryId),
 
+    #[error("the ledger has no program {0}")]
+    NoProgram(ProgramId),
+
     #[error("failed to encode to messagepack: {0}")]
     MessagePackEncode(#[from] rmp_serde::encode::Error),
 
@@ -1531,7 +1818,17 @@ pub enum RunError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{MemStore, testing::COUNTER_WAT};
+    use crate::{
+        MemStore,
+        testing::{COUNTER_WAT, PROGRAM},
+    };
+
+    /// the modules of these WATs
+    fn modules(wats: &[&str]) -> Modules {
+        wats.iter()
+            .map(|wat| (ModuleHash::of(wat.as_bytes()), wat.as_bytes().to_vec()))
+            .collect()
+    }
 
     fn path(parts: &[KeyPart]) -> Vec<u8> {
         key::to_bytes(parts)
@@ -1545,7 +1842,7 @@ mod tests {
     fn env(peer: u8) -> RunEnvironment<MemStore> {
         let mut env = RunEnvironment::join(
             std::path::Path::new(""),
-            COUNTER_WAT.as_bytes(),
+            &modules(&[COUNTER_WAT]),
             Author::from_secret([peer; 32]),
             ledger(),
         )
@@ -1605,7 +1902,7 @@ mod tests {
     }
 
     fn state<S: Store>(env: &RunEnvironment<S>) -> serde_json::Value {
-        env.state_json("").unwrap()
+        env.state_json(&PROGRAM, "").unwrap()
     }
 
     #[test]
@@ -1613,25 +1910,47 @@ mod tests {
         let mut leader = env(1);
         let id = leader.ledger_id();
         // a new store founds another ledger
-        let founded = RunEnvironment::<MemStore>::new(
+        let founder = Author::from_secret([1; 32]);
+        let first = Config::first(
+            crate::Member {
+                key: founder.public(),
+                name: String::new(),
+            },
+            "Other",
+            vec![Program::new("Counter", COUNTER_WAT.as_bytes())],
+        );
+        let chain = vec![founder.sign_config(first)];
+        let founded = RunEnvironment::<MemStore>::join(
             std::path::Path::new(""),
-            COUNTER_WAT.as_bytes(),
-            Author::from_secret([1; 32]),
+            &modules(&[COUNTER_WAT]),
+            founder,
+            chain,
         )
         .unwrap();
         assert_ne!(founded.ledger_id(), id);
         assert!(founded.leads());
         for kind in ["a", "b", "c"] {
-            leader.add(kind.into(), vec![], None).unwrap();
+            leader.add(&PROGRAM, kind.into(), vec![], None).unwrap();
         }
-        assert_eq!(leader.state_json("c").unwrap(), 3);
+        assert_eq!(leader.state_json(&PROGRAM, "c").unwrap(), 3);
 
         // rejects every entry
         let strict = COUNTER_WAT.replace("(i32.const 100)", "(i32.const 1)");
-        let report = leader.reconfigure(|_| {}, Some(strict.as_bytes())).unwrap();
-        assert_eq!(leader.module_hash(), ModuleHash::of(strict.as_bytes()));
+        let new_module = |c: &mut Config| c.programs[0].module = ModuleHash::of(strict.as_bytes());
+        assert!(leader.reconfigure(new_module, &Modules::new()).is_err());
+        assert_eq!(leader.config().version, 1);
+        let report = leader
+            .reconfigure(new_module, &modules(&[&strict]))
+            .unwrap();
+        assert_eq!(
+            leader.config().programs[0].module,
+            ModuleHash::of(strict.as_bytes())
+        );
         assert_eq!(report.failed.len(), 3);
-        assert_eq!(leader.state_json("c").unwrap(), serde_json::Value::Null);
+        assert_eq!(
+            leader.state_json(&PROGRAM, "c").unwrap(),
+            serde_json::Value::Null
+        );
         assert_eq!(leader.entries(Query::ALL).unwrap().len(), 3);
         assert_eq!((leader.ledger_id(), leader.config().version), (id, 2));
 
@@ -1639,29 +1958,99 @@ mod tests {
         let mut follower = env(2);
         assert!(!follower.leads());
         assert!(matches!(
-            follower.reconfigure(|c| c.rule = "false".into(), None),
+            follower.reconfigure(|c| c.rule = "false".into(), &Modules::new()),
             Err(RunError::Rejected(_))
         ));
-        assert!(follower.follow(leader.chain().to_vec(), None).is_err());
+        assert_eq!(
+            follower.missing_modules(leader.config()),
+            vec![ModuleHash::of(strict.as_bytes())]
+        );
+        assert!(
+            follower
+                .follow(leader.chain().to_vec(), &Modules::new())
+                .is_err()
+        );
         let report = follower
-            .follow(leader.chain().to_vec(), Some(strict.as_bytes()))
+            .follow(leader.chain().to_vec(), &modules(&[&strict]))
             .unwrap();
         assert!(report.is_some());
-        assert_eq!(follower.module_hash(), leader.module_hash());
+        assert!(follower.missing_modules(leader.config()).is_empty());
         // and nothing happens the second time
         assert!(
             follower
-                .follow(leader.chain().to_vec(), None)
+                .follow(leader.chain().to_vec(), &Modules::new())
                 .unwrap()
                 .is_none()
         );
     }
 
     #[test]
+    fn programs_share_the_entries_and_build_their_own_states() {
+        let mut leader = env(1);
+        let a = leader.add(&PROGRAM, "a".into(), vec![], None).unwrap();
+
+        // a program that rejects every entry builds its state from the log once it's added
+        let strict = COUNTER_WAT.replace("(i32.const 100)", "(i32.const 1)");
+        let second = Program::new("Strict", strict.as_bytes());
+        let add = |c: &mut Config| c.programs.push(second.clone());
+        let report = leader.reconfigure(add, &modules(&[&strict])).unwrap();
+        assert_eq!(report.failed, vec![(a.id, "Strict: too long".to_string())]);
+        assert_eq!(leader.state_json(&PROGRAM, "c").unwrap(), 1);
+        assert_eq!(
+            leader.state_json(&second.id, "c").unwrap(),
+            serde_json::Value::Null
+        );
+
+        // an entry made through the first one is stored, which the second one rejects
+        let b = leader.add(&PROGRAM, "b".into(), vec![], None).unwrap();
+        assert_eq!(leader.state_json(&PROGRAM, "c").unwrap(), 2);
+        assert_eq!(
+            leader.failures(b.id).unwrap(),
+            vec![(second.id, "too long".to_string())]
+        );
+        // through the second one, it isn't
+        assert!(matches!(
+            leader.add(&second.id, "c".into(), vec![], None),
+            Err(RunError::Rejected(_))
+        ));
+        assert!(matches!(
+            leader.add(&ProgramId([9; 16]), "c".into(), vec![], None),
+            Err(RunError::NoProgram(_))
+        ));
+        assert_eq!(leader.entries(Query::ALL).unwrap().len(), 2);
+
+        // a member gets both programs, and the entries, and builds the same states
+        let mut member = env(2);
+        member
+            .follow(leader.chain().to_vec(), &modules(&[&strict]))
+            .unwrap();
+        member
+            .store_log(leader.entries(Query::ALL).unwrap(), REMOTE)
+            .unwrap();
+        member.catch_up().unwrap();
+        for program in [PROGRAM, second.id] {
+            assert_eq!(
+                member.state_json(&program, "").unwrap(),
+                leader.state_json(&program, "").unwrap()
+            );
+        }
+
+        // a program that's taken out takes its state with it
+        let only_first = |c: &mut Config| c.programs.retain(|p| p.id == PROGRAM);
+        leader.reconfigure(only_first, &Modules::new()).unwrap();
+        assert!(leader.state_json(&second.id, "").is_err());
+        assert_eq!(
+            stored_programs(&leader.db().read().unwrap()).unwrap(),
+            BTreeSet::from([PROGRAM])
+        );
+        assert_eq!(leader.state_json(&PROGRAM, "c").unwrap(), 2);
+    }
+
+    #[test]
     fn the_rule_decides_which_version_is_in_effect() {
         let mut leader = env(1);
         let mut member = env(2);
-        let entry = leader.add("k".into(), vec![], None).unwrap();
+        let entry = leader.add(&PROGRAM, "k".into(), vec![], None).unwrap();
         member.store_log(vec![entry.clone()], REMOTE).unwrap();
         member.catch_up().unwrap();
 
@@ -1669,10 +2058,12 @@ mod tests {
         leader
             .reconfigure(
                 |c| c.rule = "previous == null || creator == author.key || author.leader".into(),
-                None,
+                &Modules::new(),
             )
             .unwrap();
-        member.follow(leader.chain().to_vec(), None).unwrap();
+        member
+            .follow(leader.chain().to_vec(), &Modules::new())
+            .unwrap();
         assert!(matches!(
             member.delete(entry.id),
             Err(RunError::Rejected(_))
@@ -1684,29 +2075,31 @@ mod tests {
             env.store_log(vec![void.clone()], REMOTE).unwrap();
             let report = env.catch_up().unwrap();
             assert_eq!(report.failed.len(), 1);
-            assert_eq!(env.state_json("c").unwrap(), 1);
+            assert_eq!(env.state_json(&PROGRAM, "c").unwrap(), 1);
             assert_eq!(env.get_entry(entry.id).unwrap(), Some(entry.clone()));
             let raw = &env.raw_entries(Query::ALL).unwrap()[0];
-            assert!(raw.current.entry.void && raw.failure.is_some());
+            assert!(raw.current.entry.void && raw.failures.len() == 1);
         }
         // the member's own entries are its to change
-        let own = member.add("k".into(), vec![], None).unwrap();
-        member.edit(own.id, "kk".into(), vec![]).unwrap();
-        assert_eq!(member.state_json("c").unwrap(), 2);
+        let own = member.add(&PROGRAM, "k".into(), vec![], None).unwrap();
+        member.edit(&PROGRAM, own.id, "kk".into(), vec![]).unwrap();
+        assert_eq!(member.state_json(&PROGRAM, "c").unwrap(), 2);
 
         // rules apply to what's in the log already when they change
         leader
-            .reconfigure(|c| c.rule = "author.leader".into(), None)
+            .reconfigure(|c| c.rule = "author.leader".into(), &Modules::new())
             .unwrap();
-        member.follow(leader.chain().to_vec(), None).unwrap();
-        assert_eq!(member.state_json("c").unwrap(), 1);
+        member
+            .follow(leader.chain().to_vec(), &Modules::new())
+            .unwrap();
+        assert_eq!(member.state_json(&PROGRAM, "c").unwrap(), 1);
         assert!(matches!(
-            member.add("k".into(), vec![], None),
+            member.add(&PROGRAM, "k".into(), vec![], None),
             Err(RunError::Rejected(_))
         ));
         assert!(
             leader
-                .reconfigure(|c| c.rule = "author.".into(), None)
+                .reconfigure(|c| c.rule = "author.".into(), &Modules::new())
                 .is_err()
         );
     }
@@ -1761,19 +2154,15 @@ mod tests {
     /// the same out-of-order scenario on the on-disk backends, reopening the store halfway
     fn disk_backend_scenario<S: Store + 'static>() {
         let dir = tempfile::tempdir().unwrap();
-        let wasm = COUNTER_WAT.as_bytes();
+        let wasm = modules(&[COUNTER_WAT]);
         drop(
-            RunEnvironment::<S>::join(dir.path(), wasm, Author::from_secret([1; 32]), ledger())
+            RunEnvironment::<S>::join(dir.path(), &wasm, Author::from_secret([1; 32]), ledger())
                 .unwrap(),
         );
         // opening it again keeps the ledger it joined
         let open = || {
-            let mut env = RunEnvironment::<S>::new(
-                dir.path(),
-                COUNTER_WAT.as_bytes(),
-                Author::from_secret([1; 32]),
-            )
-            .unwrap();
+            let mut env =
+                RunEnvironment::<S>::open(dir.path(), &wasm, Author::from_secret([1; 32])).unwrap();
             env.snapshot_interval = 2;
             env
         };
@@ -1802,7 +2191,9 @@ mod tests {
         drop(env);
         let mut env = open();
         assert!(env.clock.latest() >= latest);
-        let (_, report) = env.add_with_report("k".into(), vec![], None).unwrap();
+        let (_, report) = env
+            .add_with_report(&PROGRAM, "k".into(), vec![], None)
+            .unwrap();
         assert_eq!(report.applied, 1);
         assert_eq!(state(&env)["c"], 9);
 
@@ -1832,17 +2223,17 @@ mod tests {
     #[test]
     fn ids_follow_the_clock() {
         let mut env = env(1);
-        let a = env.add("a".into(), vec![], None).unwrap();
-        let b = env.add("b".into(), vec![], None).unwrap();
+        let a = env.add(&PROGRAM, "a".into(), vec![], None).unwrap();
+        let b = env.add(&PROGRAM, "b".into(), vec![], None).unwrap();
         assert!(b.id > a.id);
         assert_eq!(a.author, Author::from_secret([1; 32]).prefix());
         // an entry from a peer whose clock is ahead pushes ours
         let ahead = remote(now_secs() + 30, "c");
         env.store_log(vec![ahead.clone()], REMOTE).unwrap();
-        let d = env.add("d".into(), vec![], None).unwrap();
+        let d = env.add(&PROGRAM, "d".into(), vec![], None).unwrap();
         assert!(d.id > ahead.id);
         // backdated entries keep their time, and are published now
-        let old = env.add("e".into(), vec![], Some(1000)).unwrap();
+        let old = env.add(&PROGRAM, "e".into(), vec![], Some(1000)).unwrap();
         assert_eq!(old.when(), 1000);
         assert!(old.version > d.version);
         // an entry made now is published as it's made
@@ -1857,21 +2248,23 @@ mod tests {
         let future = signed(future, env.author());
         env.store_log(vec![future.clone()], REMOTE).unwrap();
         env.catch_up().unwrap();
-        let (edit, _) = env.edit(d.id, "g".into(), vec![]).unwrap();
+        let (edit, _) = env.edit(&PROGRAM, d.id, "g".into(), vec![]).unwrap();
         assert!(edit.version > future.version);
         assert_eq!(env.get_entry(d.id).unwrap(), Some(edit));
         // which didn't move the clock
-        assert!(env.add("h".into(), vec![], None).unwrap().when() < now_secs() + 100);
+        assert!(env.add(&PROGRAM, "h".into(), vec![], None).unwrap().when() < now_secs() + 100);
     }
 
     #[test]
     fn rejected_local_entries_are_not_stored() {
         let mut env = env(1);
-        env.add("short".into(), vec![], Some(10)).unwrap();
-        let err = env.add("x".repeat(80), vec![], Some(20)).unwrap_err();
+        env.add(&PROGRAM, "short".into(), vec![], Some(10)).unwrap();
+        let err = env
+            .add(&PROGRAM, "x".repeat(80), vec![], Some(20))
+            .unwrap_err();
         assert!(matches!(err, RunError::Rejected(_)), "{err}");
         // also when it would have to be inserted before the tip
-        assert!(env.add("x".repeat(80), vec![], Some(5)).is_err());
+        assert!(env.add(&PROGRAM, "x".repeat(80), vec![], Some(5)).is_err());
         assert_eq!(env.entries(Query::ALL).unwrap().len(), 1);
         assert_eq!(state(&env)["c"], 1);
     }
@@ -1886,19 +2279,24 @@ mod tests {
         assert_eq!(report.applied, 3);
         assert_eq!(report.failed, vec![(bad.id, "too long".to_string())]);
         assert_eq!(state(&env)["c"], 2);
-        assert_eq!(env.failure(bad.id).unwrap().as_deref(), Some("too long"));
+        assert_eq!(
+            env.failures(bad.id).unwrap(),
+            vec![(PROGRAM, "too long".to_string())]
+        );
 
         // fixing it by editing it
-        env.edit(bad.id, "fine".into(), vec![]).unwrap();
+        env.edit(&PROGRAM, bad.id, "fine".into(), vec![]).unwrap();
         assert_eq!(state(&env)["c"], 3);
-        assert_eq!(env.failure(bad.id).unwrap(), None);
+        assert!(env.failures(bad.id).unwrap().is_empty());
     }
 
     #[test]
     fn backdated_entries_report_what_they_break() {
         let mut env = env(1);
-        env.add("a".into(), vec![], Some(100)).unwrap();
-        let (_, report) = env.add_with_report("b".into(), vec![], Some(50)).unwrap();
+        env.add(&PROGRAM, "a".into(), vec![], Some(100)).unwrap();
+        let (_, report) = env
+            .add_with_report(&PROGRAM, "b".into(), vec![], Some(50))
+            .unwrap();
         assert_eq!(report.applied, 2);
         assert!(report.failed.is_empty());
     }
@@ -1906,12 +2304,12 @@ mod tests {
     #[test]
     fn edits_deletes_and_reverts_are_versions() {
         let mut env = env(1);
-        let a = env.add("a".into(), vec![], Some(100)).unwrap();
-        let b = env.add("bb".into(), vec![], Some(200)).unwrap();
+        let a = env.add(&PROGRAM, "a".into(), vec![], Some(100)).unwrap();
+        let b = env.add(&PROGRAM, "bb".into(), vec![], Some(200)).unwrap();
         assert_eq!(state(&env)["last"], size_of(&b));
 
         // an edit keeps the id, and so the time and place in the order
-        let (a2, _) = env.edit(a.id, "aaaa".into(), vec![]).unwrap();
+        let (a2, _) = env.edit(&PROGRAM, a.id, "aaaa".into(), vec![]).unwrap();
         assert_eq!(a2.id, a.id);
         assert!(a2.version > b.version);
         assert_eq!(
@@ -1923,11 +2321,11 @@ mod tests {
             serde_json::json!({ "c": 2, "last": size_of(&b) })
         );
 
-        let (b2, _) = env.edit(b.id, "b2".into(), vec![]).unwrap();
+        let (b2, _) = env.edit(&PROGRAM, b.id, "b2".into(), vec![]).unwrap();
         assert_eq!(state(&env)["last"], size_of(&b2));
 
         // a rejected edit leaves the entry as it was
-        assert!(env.edit(b.id, "x".repeat(80), vec![]).is_err());
+        assert!(env.edit(&PROGRAM, b.id, "x".repeat(80), vec![]).is_err());
         assert_eq!(env.get_entry(b.id).unwrap(), Some(b2.clone()));
 
         env.delete(b.id).unwrap();
@@ -1943,7 +2341,7 @@ mod tests {
         assert_eq!(history.len(), 3);
         assert!(history.iter().all(|v| v.from == env.peer()));
         assert!(history[2].entry.void);
-        let (b3, _) = env.revert(b.id, &b.version_key()).unwrap();
+        let (b3, _) = env.revert(&PROGRAM, b.id, &b.version_key()).unwrap();
         assert_eq!(b3.kind, "bb");
         assert!(b3.version > history[2].entry.version);
         assert_eq!(
@@ -2005,7 +2403,7 @@ mod tests {
             env.store_log(vec![remote(100 + i, "a")], REMOTE).unwrap();
         }
         env.catch_up().unwrap();
-        let snapshots = snapshot_keys(&env.db().read().unwrap()).unwrap();
+        let snapshots = snapshot_keys(&env.db().read().unwrap(), &PROGRAM).unwrap();
         assert_eq!(snapshots.len(), 3);
 
         // an entry in the middle of the snapshot range drops the snapshots after it, and
@@ -2047,18 +2445,26 @@ mod tests {
             let txn = db.write().unwrap();
             txn.put(
                 Table::State,
-                &path(&[KeyPart::Field("a"), KeyPart::Field("x")]),
+                &[
+                    &PROGRAM.0[..],
+                    &path(&[KeyPart::Field("a"), KeyPart::Field("x")]),
+                ]
+                .concat(),
                 b"1",
             )
             .unwrap();
             txn.put(
                 Table::State,
-                &path(&[KeyPart::Field("a"), KeyPart::Field("y")]),
+                &[
+                    &PROGRAM.0[..],
+                    &path(&[KeyPart::Field("a"), KeyPart::Field("y")]),
+                ]
+                .concat(),
                 b"2",
             )
             .unwrap();
-            txn.put(Table::State, &path(&[KeyPart::Field("b")]), b"3")
-                .unwrap();
+            let b = [&PROGRAM.0[..], &path(&[KeyPart::Field("b")])].concat();
+            txn.put(Table::State, &b, b"3").unwrap();
             txn.commit().unwrap();
         }
 
@@ -2070,7 +2476,9 @@ mod tests {
         );
 
         let read = db.read().unwrap();
-        let rows = overlay.scan(&[], || read.scan(Table::State, &[])).unwrap();
+        let rows = overlay
+            .scan(&[], || stored_state(&read, &PROGRAM, &[]))
+            .unwrap();
         assert_eq!(
             rows,
             vec![
@@ -2083,9 +2491,12 @@ mod tests {
         );
 
         let txn = db.write().unwrap();
-        overlay.apply(&txn).unwrap();
+        overlay.apply(&txn, &PROGRAM).unwrap();
         txn.commit().unwrap();
-        assert_eq!(db.read().unwrap().scan(Table::State, &[]).unwrap(), rows);
+        assert_eq!(
+            stored_state(&db.read().unwrap(), &PROGRAM, &[]).unwrap(),
+            rows
+        );
     }
 
     #[test]

@@ -21,8 +21,8 @@ impl Component for EntriesScreen {
         let Some(snapshot) = snapshot.as_ref() else {
             return rect();
         };
-        if snapshot.view.program.is_none() {
-            return rect().child(text("There's no program."));
+        if snapshot.view.ledger.is_none() {
+            return rect().child(text("There's no ledger."));
         }
         let entries = &snapshot.entries;
         rect()
@@ -126,8 +126,18 @@ impl Component for EntryCard {
             .maybe(!entry.deleted, |el| el.child(code(entry.values.clone(), p.text)))
             .map(entry.failure.clone(), |el, failure| {
                 el.child(small(
-                    format!("The program rejects it, so it has no effect: {failure}. Edit or delete it to fix that."),
+                    format!("This program rejects it, so it has no effect on its state: {failure}. Edit or delete it to fix that."),
                     p.error,
+                ))
+            })
+            .maybe(!entry.rejected_by.is_empty(), |el| {
+                el.child(small(
+                    format!(
+                        "Rejected by {}, so it has no effect on {}.",
+                        entry.rejected_by.join(", "),
+                        if entry.rejected_by.len() == 1 { "its state" } else { "their states" }
+                    ),
+                    p.text_muted,
                 ))
             })
             .maybe_child(failure(&p, problem.read().clone()))

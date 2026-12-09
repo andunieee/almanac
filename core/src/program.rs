@@ -26,6 +26,19 @@ impl ModuleHash {
     }
 }
 
+/// Identifies one of a ledger's programs: its state is kept by it, so it stays the same
+/// program (with its state rebuilt) when the leader runs another build of it.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct ProgramId(pub [u8; 16]);
+
+impl ProgramId {
+    pub fn random() -> ProgramId {
+        let mut id = [0; 16];
+        getrandom::fill(&mut id).expect("no randomness available");
+        ProgramId(id)
+    }
+}
+
 macro_rules! hex_bytes {
     ($name:ident) => {
         impl $name {
@@ -67,7 +80,8 @@ macro_rules! hex_bytes {
 
 hex_bytes!(LedgerId);
 hex_bytes!(ModuleHash);
+hex_bytes!(ProgramId);
 
 #[derive(thiserror::Error, Debug)]
-#[error("expected 64 hex digits")]
+#[error("expected hex digits of the right length")]
 pub struct ParseHexError;

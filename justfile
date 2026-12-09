@@ -21,35 +21,42 @@ ui: build
   mkdir -p {{data_dir}}
   cargo run -p cli -- --dir {{data_dir}} --filename {{wasm_path}} ui
 
-# where the app finds the program it has built in
-program_env := "PROGRAM=" + target_dir / wasm_target / wasm_profile / "example_" + example + ".wasm PROGRAM_METADATA=" + justfile_directory() / "examples" / example / "metadata.json"
-
-# Test the UI host, and the app headlessly with the counter built in (two on this machine sync too)
+# Test the UI host, and the app headlessly with the counter example, which the tests build
 test-ui:
-  cargo build --release -p example_counter --target {{wasm_target}}
   cargo test -p ribolita -p ribolita_common -p ribolita_node
-  {{program_env}} cargo test -p app_core -p ribolita_app
+  cargo test -p app_core -p ribolita_app
 
-# Run the desktop app with a program built in (its data under DATA_DIR, if set)
-run-app example="counter":
-  cargo build --release -p example_{{example}} --target {{wasm_target}}
-  just example={{example}} _run-app
+# Build every example program, to found ledgers with or add to them
+examples:
+  cargo build --release --target {{wasm_target}} $(ls examples | sed 's/^/-p example_/')
+  @ls {{target_dir}}/{{wasm_target}}/{{wasm_profile}}/example_*.wasm
 
-[private]
-_run-app:
-  {{program_env}} cargo run -p ribolita_app
+# Run the desktop app (its data under DATA_DIR, if set)
+run-app:
+  cargo run -p ribolita_app
 
 # ABIs to build the Android library for, comma-separated (x86_64 for emulators)
 android_abis := "arm64-v8a"
 apk := "app/android/app/build/outputs/apk/debug/app-debug.apk"
 
-# Build the Android APK (debug, with the Rust library in release) with a program built in
-build-android example="counter":
-  cd app/android && ./gradlew assembleDebug -Pexample={{example}} -Pabis={{android_abis}}
+# Build the Android APK (debug, with the Rust library in release)
+build-android:
+  cd app/android && ./gradlew assembleDebug -Pabis={{android_abis}}
   @echo "APK: {{apk}}"
 
+# Copy the example programs to every connected device's Download folder, to pick them in the app
+push-examples: examples
+  #!/usr/bin/env bash
+  set -euo pipefail
+  for d in $(adb devices | awk 'NR > 1 && $2 == "device" {print $1}'); do
+    for wasm in {{target_dir}}/{{wasm_target}}/{{wasm_profile}}/example_*.wasm; do
+      name=$(basename "$wasm" .wasm)
+      adb -s "$d" push "$wasm" "/sdcard/Download/${name#example_}.wasm"
+    done
+  done
+
 # Build the Android app, install it on every connected device and start it
-run-android example="counter": (build-android example)
+run-android: build-android
   #!/usr/bin/env bash
   set -euo pipefail
   for d in $(adb devices | awk 'NR > 1 && $2 == "device" {print $1}'); do

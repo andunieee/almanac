@@ -1,13 +1,16 @@
 //! Everything the Ribolita app does, behind the interface its UI calls. It holds any number of
-//! ledgers (programs' logs, which their members share): founded here, from the program built in
-//! (see `build.rs`) or one imported from a file, or joined from a member. It runs the UI of the
-//! one selected, resolving the hypereffect elements it sends into widgets for the UI to draw,
+//! ledgers (logs their members share, which the programs each one runs build their states
+//! from): founded here with a program from a file, or joined from a member, which brings the
+//! programs' WASM along. It runs the UI of the selected ledger's program (any of them), resolving
+//! the hypereffect elements it sends into widgets for the UI to draw,
 //! keeps every ledger in sync with its other members, and changes the configs of those this
 //! device leads. The UI draws [`AppView`]s and the other views, and reports what the user does
 //! with [`RibolitaApp::input`] and the rest.
 
 mod engine;
 mod peers;
+#[doc(hidden)]
+pub mod testing;
 pub mod view;
 
 pub use engine::Engine;
@@ -15,7 +18,9 @@ pub use view::{Input, UiView, Widget};
 
 use iroh::PublicKey;
 use peers::{PeerBook, SourceKind};
-use ribolita::{LedgerId, Member, Query, RedbStore, Rule, RunError, entry_values, now_secs};
+use ribolita::{
+    LedgerId, Member, Modules, ProgramId, Query, RedbStore, Rule, RunError, entry_values, now_secs,
+};
 use ribolita_common::entry::{EntryId, PeerPrefix, StoredEntry};
 use ribolita_common::{rmp_json, ui::EntryValues};
 use ribolita_node::{
@@ -24,15 +29,13 @@ use ribolita_node::{
 };
 
 pub type Library = ribolita_node::Library<RedbStore>;
-pub type Program = ribolita_node::Ledger<RedbStore>;
+pub type Ledger = ribolita_node::Ledger<RedbStore>;
 use std::{
     collections::HashSet,
     path::PathBuf,
     sync::{Arc, Mutex, mpsc},
     thread,
 };
-
-include!(concat!(env!("OUT_DIR"), "/embedded.rs"));
 
 /// Something went wrong; the exception's message says what.
 #[derive(Debug, thiserror::Error)]
@@ -76,27 +79,51 @@ impl<F: Fn() + Send + Sync> AppListener for F {
 /// What the program screen draws.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AppView {
-    /// the selected program's name and id, if there's any
+    /// the selected ledger's name and id, if there's any
+    pub ledger: Option<String>,
+    pub ledger_id: Option<String>,
+    /// the program of it whose UI runs, by name and id
     pub program: Option<String>,
     pub program_id: Option<String>,
-    /// its elements
+    /// the ledger's programs, to switch between
+    pub programs: Vec<ProgramRef>,
+    /// the program's elements
     pub ui: UiView,
     /// what went wrong lately, if anything
     pub status: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct ProgramRef {
+    pub id: String,
+    pub name: String,
+}
+
+/// One of a ledger's programs.
+#[derive(Clone, Debug, PartialEq)]
 pub struct ProgramView {
+    pub id: String,
+    pub name: String,
+    /// the first 16 hex digits of the hash of the module it runs
+    pub module: String,
+    /// bytes of WASM
+    pub size: u64,
+    pub has_ui: bool,
+    /// its UI is the one that runs
+    pub selected: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LedgerView {
     pub id: String,
     /// the first 16 hex digits of the id
     pub short: String,
-    /// the first 16 hex digits of the hash of the module it runs
-    pub module: String,
     pub name: String,
-    /// bytes of WASM
+    /// what members run over its entries, each building its own state
+    pub programs: Vec<ProgramView>,
+    /// bytes of WASM of their modules
     pub size: u64,
     pub selected: bool,
-    pub has_ui: bool,
     /// live entries
     pub entries: u64,
     /// the version of its config
@@ -137,8 +164,10 @@ pub struct EntryView {
     pub versions: u32,
     /// the newest version deletes it
     pub deleted: bool,
-    /// why the program rejected it, in which case it has no effect
+    /// why the selected program rejected it, in which case it has no effect on its state
     pub failure: Option<String>,
+    /// the other programs that rejected it
+    pub rejected_by: Vec<String>,
     /// who made the newest version (a peer's key prefix), its name if it's known, and whether
     /// that's this device
     pub author: String,
@@ -271,9 +300,10 @@ impl Host for AppHost {
     }
 }
 
-/// The selected program, and its UI running.
+/// The selected ledger, and the UI of one of its programs running.
 struct Current {
-    program: Arc<Program>,
+    program: Arc<Ledger>,
+    run: ProgramId,
     engine: Arc<Engine<RedbStore>>,
 }
 
@@ -305,33 +335,52 @@ impl Shared {
             .map_err(|_| failed("The sync node is gone."))
     }
 
-    fn current(&self) -> Option<(Arc<Program>, Arc<Engine<RedbStore>>)> {
+    fn current(&self) -> Option<(Arc<Ledger>, Arc<Engine<RedbStore>>)> {
         lock(&self.current)
             .as_ref()
             .map(|c| (c.program.clone(), c.engine.clone()))
     }
 
-    fn current_program(&self) -> Result<Arc<Program>, AppError> {
+    fn current_program(&self) -> Result<Arc<Ledger>, AppError> {
         self.current()
             .map(|(program, _)| program)
-            .ok_or_else(|| failed("There's no program."))
+            .ok_or_else(|| failed("There's no ledger."))
     }
 
-    /// Runs `program`'s UI (dropping the one running), or nothing.
-    fn select(self: &Arc<Self>, program: Option<Arc<Program>>) {
-        let current = program.map(|program| {
+    /// The selected ledger, and the program of it whose UI runs.
+    fn current_run(&self) -> Result<(Arc<Ledger>, ProgramId), AppError> {
+        lock(&self.current)
+            .as_ref()
+            .map(|c| (c.program.clone(), c.run))
+            .ok_or_else(|| failed("There's no ledger."))
+    }
+
+    /// Runs the UI of a ledger's program (`run`, or else its first one), dropping the one
+    /// running, or nothing.
+    fn select(self: &Arc<Self>, ledger: Option<Arc<Ledger>>, run: Option<ProgramId>) {
+        let current = ledger.and_then(|program| {
+            let config = program.config();
+            let run = run
+                .filter(|run| config.program(run).is_some())
+                .or_else(|| config.programs.first().map(|p| p.id))?;
             let id = program.id;
             let node = self.node.cmd_tx.clone();
             let listener = self.listener.clone();
             let engine = Engine::start(
                 program.env.clone(),
+                run,
                 move || {
                     node.send(net::Cmd::Sync { ledger: Some(id) }).ok();
                 },
                 move || listener.changed(),
             );
-            std::fs::write(self.data_dir.join("selected"), id.to_hex()).ok();
-            Current { program, engine }
+            let selected = format!("{} {}", id.to_hex(), run.to_hex());
+            std::fs::write(self.data_dir.join("selected"), selected).ok();
+            Some(Current {
+                program,
+                run,
+                engine,
+            })
         });
         *lock(&self.current) = current;
         self.set_status("");
@@ -352,30 +401,38 @@ impl Shared {
         }
     }
 
-    /// Founds a ledger running `wasm`, which this device leads.
-    fn found(self: &Arc<Self>, name: &str, wasm: Vec<u8>) -> Result<Arc<Program>, AppError> {
+    /// Founds a ledger running a program, `wasm`, which this device leads.
+    fn found(self: &Arc<Self>, name: &str, wasm: Vec<u8>) -> Result<Arc<Ledger>, AppError> {
         let had_any = !self.library.list().is_empty();
         let me = lock(&self.name).clone();
-        let program = self.library.found(name, &me, wasm)?;
+        let program = self
+            .library
+            .found(name, &me, vec![(name.to_string(), wasm)])?;
         self.cmd(net::Cmd::LedgersChanged).ok();
         if !had_any {
-            self.select(Some(program.clone()));
+            self.select(Some(program.clone()), None);
         }
         Ok(program)
     }
 
-    /// Changes the config of a ledger this device leads (and its program, with `wasm`), and
-    /// tells the peers. Returns how many entries are rejected under it.
+    /// Changes the config of a ledger this device leads (`modules` has the WASM of the programs
+    /// it names that aren't here), and tells the peers. Returns how many entries are rejected
+    /// under it.
     fn reconfigure(
         self: &Arc<Self>,
         id: &LedgerId,
         change: impl FnOnce(&mut ribolita::Config),
-        wasm: Option<Vec<u8>>,
+        modules: Modules,
     ) -> Result<usize, AppError> {
-        let report = self.library.reconfigure(id, change, wasm)?;
+        let report = self.library.reconfigure(id, change, modules)?;
+        self.changed_config(id);
+        Ok(report.failed.len())
+    }
+
+    /// The config of a ledger this device leads changed: peers hear, and its UI restarts.
+    fn changed_config(self: &Arc<Self>, id: &LedgerId) {
         self.cmd(net::Cmd::LedgersChanged).ok();
         self.reconfigured(id);
-        Ok(report.failed.len())
     }
 
     /// What `peer` goes by here: the name a leader gave it (in the open ledger first), or
@@ -413,10 +470,10 @@ impl Shared {
 
     /// A ledger's config changed: its UI may run another module, or another rule.
     fn reconfigured(self: &Arc<Self>, id: &LedgerId) {
-        if let Some((current, _)) = self.current()
+        if let Ok((current, run)) = self.current_run()
             && current.id == *id
         {
-            self.select(Some(current));
+            self.select(Some(current), Some(run));
         }
     }
 }
@@ -427,8 +484,8 @@ pub struct RibolitaApp {
 
 impl RibolitaApp {
     /// Opens the app's data (under `data_dir`, or the platform's place for it), and starts the
-    /// selected ledger's UI and the sync node. The first time, it founds a ledger running the
-    /// program built in. The device goes by `device_name` until it's renamed.
+    /// UI of the selected ledger's program and the sync node. The device goes by `device_name`
+    /// until it's renamed.
     /// With `bluetooth`, peers nearby are reached over Bluetooth too, when the build has it
     /// (on Android, blew must have the JVM, with the permissions granted).
     pub fn open(
@@ -446,15 +503,11 @@ impl RibolitaApp {
             .unwrap_or_else(|| device_name.trim().to_string());
         let me = net::prefix_of(&secret.public());
         let ledgers = data_dir.join("ledgers");
-        let first_time = !ledgers.exists();
         let (library, problems) = Library::open(&ledgers, net::author_of(&secret))?;
         let library = Arc::new(library);
         let book = Arc::new(Mutex::new(PeerBook::open(data_dir.join("peers.json"))?));
         for problem in problems {
             lock(&book).note(problem);
-        }
-        if first_time {
-            library.found(PROGRAM_NAME, &name, WASM.to_vec())?;
         }
 
         let bluetooth = bluetooth && cfg!(feature = "ble");
@@ -482,12 +535,17 @@ impl RibolitaApp {
             listener,
         });
 
-        let selected = std::fs::read_to_string(data_dir.join("selected"))
-            .ok()
-            .and_then(|s| s.trim().parse::<LedgerId>().ok())
-            .and_then(|id| library.get(&id))
-            .or_else(|| library.list().into_iter().next());
-        shared.select(selected);
+        let selected = std::fs::read_to_string(data_dir.join("selected")).unwrap_or_default();
+        let mut selected = selected.split_whitespace();
+        let ledger = selected
+            .next()
+            .and_then(|s| s.parse::<LedgerId>().ok())
+            .and_then(|id| library.get(&id));
+        let run = selected.next().and_then(|s| s.parse::<ProgramId>().ok());
+        match ledger {
+            Some(ledger) => shared.select(Some(ledger), run),
+            None => shared.select(library.list().into_iter().next(), None),
+        }
 
         for peer in lock(&book).saved.iter().filter(|p| p.dial && !p.blocked) {
             let addr = peer.addr.clone().unwrap_or_else(|| peer.id.to_string());
@@ -503,31 +561,42 @@ impl RibolitaApp {
         Ok(Arc::new(RibolitaApp { shared }))
     }
 
-    /// The name of the program built in.
-    pub fn program_name(&self) -> String {
-        PROGRAM_NAME.to_string()
-    }
-
     pub fn view(&self) -> AppView {
-        match self.shared.current() {
-            Some((program, engine)) => {
+        match (self.shared.current(), self.shared.current_run()) {
+            (Some((ledger, engine)), Ok((_, run))) => {
                 let (ui, status) = engine.view();
                 let own = lock(&self.shared.status).clone();
+                let config = ledger.config();
                 AppView {
-                    program: Some(program.name()),
-                    program_id: Some(program.id.to_hex()),
+                    ledger: Some(ledger.name()),
+                    ledger_id: Some(ledger.id.to_hex()),
+                    program: config.program(&run).map(|p| p.name.clone()),
+                    program_id: Some(run.to_hex()),
+                    programs: config
+                        .programs
+                        .iter()
+                        .map(|p| ProgramRef {
+                            id: p.id.to_hex(),
+                            name: p.name.clone(),
+                        })
+                        .collect(),
                     ui,
                     status: if own.is_empty() { status } else { own },
                 }
             }
-            None => AppView {
+            _ => AppView {
+                ledger: None,
+                ledger_id: None,
                 program: None,
                 program_id: None,
+                programs: Vec::new(),
                 ui: UiView {
                     root: Vec::new(),
                     elements: Default::default(),
                 },
-                status: "There's no program yet: import one, or get one from a peer.".into(),
+                status: "There's no ledger yet: found one with a program's .wasm, or get one \
+                         from a peer."
+                    .into(),
             },
         }
     }
@@ -539,62 +608,125 @@ impl RibolitaApp {
         }
     }
 
-    // programs
+    // ledgers and their programs
 
-    pub fn programs(&self) -> Vec<ProgramView> {
-        let current = self.shared.current().map(|(p, _)| p.id);
+    pub fn ledgers(&self) -> Vec<LedgerView> {
+        let current = self.shared.current_run().ok();
         self.shared
             .library
             .list()
             .iter()
-            .map(|p| self.program_view(p, Some(p.id) == current))
+            .map(|l| {
+                let run = current.as_ref().filter(|(c, _)| c.id == l.id).map(|c| c.1);
+                self.ledger_view(l, run)
+            })
             .collect()
     }
 
-    pub fn select_program(&self, id: String) -> Result<(), AppError> {
-        let program = self.program(&id)?;
-        self.shared.select(Some(program));
+    /// Opens a ledger, with the UI of its first program.
+    pub fn select_ledger(&self, id: String) -> Result<(), AppError> {
+        let ledger = self.program(&id)?;
+        self.shared.select(Some(ledger), None);
+        Ok(())
+    }
+
+    /// Opens a ledger with the UI of one of its programs.
+    pub fn select_program(&self, ledger: String, program: String) -> Result<(), AppError> {
+        let ledger = self.program(&ledger)?;
+        let program = parse_program_id(&program)?;
+        if ledger.config().program(&program).is_none() {
+            return Err(failed("The ledger has no such program."));
+        }
+        self.shared.select(Some(ledger), Some(program));
         Ok(())
     }
 
     /// Founds a ledger running a program from its WASM (e.g. a file the user picked), which
-    /// this device leads. Returns its id.
-    pub fn import_program(&self, name: String, wasm: Vec<u8>) -> Result<String, AppError> {
+    /// this device leads. Both are called `name`. Returns its id.
+    pub fn found_ledger(&self, name: String, wasm: Vec<u8>) -> Result<String, AppError> {
+        let name = name.trim();
+        let name = if name.is_empty() { "Program" } else { name };
         let program = self
             .shared
-            .found(&name, wasm)
+            .found(name, wasm)
             .map_err(|e| failed(format!("That isn't a program that runs here: {e}")))?;
         Ok(program.id.to_hex())
     }
 
-    /// Founds another ledger running the program built in, which this device leads. Returns
-    /// its id.
-    pub fn found_builtin(&self, name: String) -> Result<String, AppError> {
-        let name = if name.trim().is_empty() {
-            PROGRAM_NAME.to_string()
-        } else {
-            name
-        };
-        Ok(self.shared.found(&name, WASM.to_vec())?.id.to_hex())
+    /// Adds a program to a ledger, as its leader: every member runs it from then on, and it
+    /// builds its own state from the entries. Returns how many of them it rejects.
+    pub fn add_program(&self, id: String, name: String, wasm: Vec<u8>) -> Result<u32, AppError> {
+        let id = parse_program(&id)?;
+        if name.trim().is_empty() {
+            return Err(failed("The name can't be empty."));
+        }
+        let (added, report) = self
+            .shared
+            .library
+            .add_program(&id, &name, wasm)
+            .map_err(|e| failed(format!("Couldn't run it: {e:#}")))?;
+        self.shared.changed_config(&id);
+        Ok(report.rejected_by(&added) as u32)
     }
 
-    /// Runs a ledger with another program (e.g. a file the user picked), as its leader: every
-    /// member runs it from then on. Returns how many of its entries the new one rejects.
-    pub fn update_program(&self, id: String, wasm: Vec<u8>) -> Result<u32, AppError> {
-        let rejected = self
+    /// Runs another build of one of a ledger's programs (e.g. a file the user picked), as its
+    /// leader: every member runs it from then on. Returns how many of its entries it rejects.
+    pub fn update_program(
+        &self,
+        id: String,
+        program: String,
+        wasm: Vec<u8>,
+    ) -> Result<u32, AppError> {
+        let (id, program) = (parse_program(&id)?, parse_program_id(&program)?);
+        let report = self
             .shared
-            .reconfigure(&parse_program(&id)?, |_| {}, Some(wasm))
-            .map_err(|e| failed(format!("Couldn't run it: {e}")))?;
-        Ok(rejected as u32)
+            .library
+            .update_program(&id, &program, wasm)
+            .map_err(|e| failed(format!("Couldn't run it: {e:#}")))?;
+        self.shared.changed_config(&id);
+        Ok(report.rejected_by(&program) as u32)
+    }
+
+    /// Takes a program out of a ledger, as its leader, with its state.
+    pub fn remove_program(&self, id: String, program: String) -> Result<(), AppError> {
+        let id = parse_program(&id)?;
+        self.shared
+            .library
+            .remove_program(&id, &parse_program_id(&program)?)?;
+        self.shared.changed_config(&id);
+        Ok(())
+    }
+
+    /// Renames one of a ledger's programs, as its leader.
+    pub fn rename_program(
+        &self,
+        id: String,
+        program: String,
+        name: String,
+    ) -> Result<(), AppError> {
+        if name.trim().is_empty() {
+            return Err(failed("The name can't be empty."));
+        }
+        let program = parse_program_id(&program)?;
+        self.shared.reconfigure(
+            &parse_program(&id)?,
+            |c| {
+                if let Some(p) = c.programs.iter_mut().find(|p| p.id == program) {
+                    p.name = name;
+                }
+            },
+            Modules::new(),
+        )?;
+        Ok(())
     }
 
     /// Renames a ledger, as its leader.
-    pub fn rename_program(&self, id: String, name: String) -> Result<(), AppError> {
+    pub fn rename_ledger(&self, id: String, name: String) -> Result<(), AppError> {
         if name.trim().is_empty() {
             return Err(failed("The name can't be empty."));
         }
         self.shared
-            .reconfigure(&parse_program(&id)?, |c| c.name = name, None)?;
+            .reconfigure(&parse_program(&id)?, |c| c.name = name, Modules::new())?;
         Ok(())
     }
 
@@ -602,9 +734,9 @@ impl RibolitaApp {
     /// Returns how many entries are rejected under it.
     pub fn set_rule(&self, id: String, rule: String) -> Result<u32, AppError> {
         Rule::check(&rule).map_err(|e| failed(format!("That rule doesn't compile: {e}")))?;
-        let rejected = self
-            .shared
-            .reconfigure(&parse_program(&id)?, |c| c.rule = rule, None)?;
+        let rejected =
+            self.shared
+                .reconfigure(&parse_program(&id)?, |c| c.rule = rule, Modules::new())?;
         Ok(rejected as u32)
     }
 
@@ -624,8 +756,11 @@ impl RibolitaApp {
                 .to_string(),
             name => name.to_string(),
         };
-        self.shared
-            .reconfigure(&ledger, |c| c.members.push(Member { key, name }), None)?;
+        self.shared.reconfigure(
+            &ledger,
+            |c| c.members.push(Member { key, name }),
+            Modules::new(),
+        )?;
         Ok(())
     }
 
@@ -640,7 +775,7 @@ impl RibolitaApp {
         self.shared.reconfigure(
             &parse_program(&id)?,
             |c| c.members.retain(|m| m.key != key),
-            None,
+            Modules::new(),
         )?;
         Ok(())
     }
@@ -654,7 +789,7 @@ impl RibolitaApp {
             return Err(failed("Only a member can lead it."));
         }
         self.shared
-            .reconfigure(&program.id, |c| c.leader = key, None)?;
+            .reconfigure(&program.id, |c| c.leader = key, Modules::new())?;
         Ok(())
     }
 
@@ -696,7 +831,7 @@ impl RibolitaApp {
                         name: name.clone(),
                     }),
                 },
-                None,
+                Modules::new(),
             )?;
         }
         Ok(())
@@ -731,24 +866,25 @@ impl RibolitaApp {
         Ok(())
     }
 
-    /// Drops a ledger, with its entries and state, here: they stay on the peers that have them.
-    pub fn remove_program(&self, id: String) -> Result<(), AppError> {
+    /// Drops a ledger, with its entries and states, here: they stay on the peers that have
+    /// them.
+    pub fn remove_ledger(&self, id: String) -> Result<(), AppError> {
         let id = parse_program(&id)?;
         let was_current = self.shared.current().is_some_and(|(p, _)| p.id == id);
         if was_current {
-            self.shared.select(None);
+            self.shared.select(None, None);
         }
         self.shared.library.remove(&id)?;
         if was_current {
             self.shared
-                .select(self.shared.library.list().into_iter().next());
+                .select(self.shared.library.list().into_iter().next(), None);
         }
         self.shared.cmd(net::Cmd::LedgersChanged)
     }
 
-    /// Joins a ledger a peer shares with this device. It shows up in [`Self::programs`] once
+    /// Joins a ledger a peer shares with this device. It shows up in [`Self::ledgers`] once
     /// it's here.
-    pub fn fetch_program(&self, peer: String, id: String) -> Result<(), AppError> {
+    pub fn fetch_ledger(&self, peer: String, id: String) -> Result<(), AppError> {
         self.shared.cmd(net::Cmd::Fetch {
             peer: parse_peer(&peer)?,
             ledger: parse_program(&id)?,
@@ -759,7 +895,8 @@ impl RibolitaApp {
 
     /// The newest `limit` entries, newest first, deleted ones included.
     pub fn entries(&self, limit: u32) -> Result<Vec<EntryView>, AppError> {
-        let program = self.shared.current_program()?;
+        let (program, run) = self.shared.current_run()?;
+        let config = program.config();
         let raw = program.env().raw_entries(Query::ByTime {
             since: None,
             until: None,
@@ -770,6 +907,17 @@ impl RibolitaApp {
             .rev()
             .map(|raw| {
                 let entry = raw.current.entry;
+                let failure = raw
+                    .failures
+                    .iter()
+                    .find(|(p, _)| *p == run)
+                    .map(|(_, why)| why.clone());
+                let rejected_by = raw
+                    .failures
+                    .iter()
+                    .filter(|(p, _)| *p != run)
+                    .filter_map(|(p, _)| config.program(p).map(|p| p.name.clone()))
+                    .collect();
                 EntryView {
                     id: entry.id.to_string(),
                     when: entry.when(),
@@ -779,7 +927,8 @@ impl RibolitaApp {
                     published_text: local_time(entry.version.secs()),
                     versions: raw.versions as u32,
                     deleted: entry.void,
-                    failure: raw.failure,
+                    failure,
+                    rejected_by,
                     author: entry.author.to_hex(),
                     author_name: self.shared.name_of_prefix(&entry.author),
                     author_is_me: entry.author == self.shared.me,
@@ -801,10 +950,10 @@ impl RibolitaApp {
             .collect())
     }
 
-    /// Changes an entry (by adding a version of it). `values` are JSON, as [`EntryView`] has
-    /// them. Fails if the program rejects the change.
+    /// Changes an entry (by adding a version of it), through the selected program. `values`
+    /// are JSON, as [`EntryView`] has them. Fails if the program rejects the change.
     pub fn edit_entry(&self, id: String, kind: String, values: String) -> Result<(), AppError> {
-        let program = self.shared.current_program()?;
+        let (program, run) = self.shared.current_run()?;
         let values: EntryValues = serde_json::from_str(if values.trim().is_empty() {
             "{}"
         } else {
@@ -817,7 +966,7 @@ impl RibolitaApp {
         }
         program
             .env()
-            .edit(parse_id(&id)?, kind, entry_values(&values))?;
+            .edit(&run, parse_id(&id)?, kind, entry_values(&values))?;
         self.shared.changed_entries(&program.id, true);
         Ok(())
     }
@@ -830,12 +979,13 @@ impl RibolitaApp {
         Ok(())
     }
 
-    /// Makes an older version the entry again (by adding a version with its contents).
+    /// Makes an older version the entry again (by adding a version with its contents),
+    /// through the selected program.
     pub fn revert_entry(&self, id: String, version: String) -> Result<(), AppError> {
-        let program = self.shared.current_program()?;
+        let (program, run) = self.shared.current_run()?;
         let key = ribolita_common::entry::from_hex(&version)
             .ok_or_else(|| failed("That's not a version."))?;
-        program.env().revert(parse_id(&id)?, &key)?;
+        program.env().revert(&run, parse_id(&id)?, &key)?;
         self.shared.changed_entries(&program.id, true);
         Ok(())
     }
@@ -1023,22 +1173,36 @@ impl RibolitaApp {
 }
 
 impl RibolitaApp {
-    fn program(&self, id: &str) -> Result<Arc<Program>, AppError> {
+    fn program(&self, id: &str) -> Result<Arc<Ledger>, AppError> {
         self.shared
             .library
             .get(&parse_program(id)?)
-            .ok_or_else(|| failed("That program isn't here anymore."))
+            .ok_or_else(|| failed("That ledger isn't here anymore."))
     }
 
-    fn program_view(&self, program: &Program, selected: bool) -> ProgramView {
-        let (has_ui, entries) = {
+    /// A ledger, and the program of it whose UI runs if it's selected.
+    fn ledger_view(&self, program: &Ledger, run: Option<ProgramId>) -> LedgerView {
+        let config = program.config();
+        let modules = program.modules();
+        let (programs, entries) = {
             let env = program.env();
+            let programs = config
+                .programs
+                .iter()
+                .map(|p| ProgramView {
+                    id: p.id.to_hex(),
+                    name: p.name.clone(),
+                    module: p.module.short(),
+                    size: modules.get(&p.module).map_or(0, |w| w.len() as u64),
+                    has_ui: env.has_ui(&p.id),
+                    selected: run == Some(p.id),
+                })
+                .collect();
             (
-                env.has_ui(),
+                programs,
                 env.entries(Query::ALL).map_or(0, |e| e.len() as u64),
             )
         };
-        let config = program.config();
         let me = self.shared.node.node_id;
         // the leader, even where the config doesn't list it as a member too
         let leader_too = config.name_of(&config.leader).is_none().then(|| Member {
@@ -1077,14 +1241,13 @@ impl RibolitaApp {
                 }
             })
             .unwrap_or_default();
-        ProgramView {
+        LedgerView {
             id: program.id.to_hex(),
             short: program.id.short(),
-            module: config.program.short(),
             name: program.name(),
-            size: program.wasm().len() as u64,
-            selected,
-            has_ui,
+            programs,
+            size: modules.values().map(|w| w.len() as u64).sum(),
+            selected: run.is_some(),
             entries,
             version: config.version,
             leads: config.leader == *me.as_bytes(),
@@ -1240,7 +1403,7 @@ fn handle_node_events(events: mpsc::Receiver<net::Event>, shared: &Arc<Shared>) 
                 match result {
                     Ok(()) => {
                         if shared.current().is_none() {
-                            shared.select(shared.library.get(&ledger));
+                            shared.select(shared.library.get(&ledger), None);
                         }
                         shared.set_status(format!("Got {name}."));
                     }
@@ -1271,6 +1434,10 @@ fn ledger_name(config: &ribolita::Config) -> String {
 }
 
 fn parse_program(id: &str) -> Result<LedgerId, AppError> {
+    id.parse().map_err(|_| failed("That's not a ledger."))
+}
+
+fn parse_program_id(id: &str) -> Result<ProgramId, AppError> {
     id.parse().map_err(|_| failed("That's not a program."))
 }
 

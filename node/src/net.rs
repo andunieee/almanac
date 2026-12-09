@@ -2,9 +2,10 @@
 //!
 //! One endpoint serves any number of ledgers, each known by its [`LedgerId`], and only to their
 //! members. A peer opens a bidirectional stream for each thing it wants (a [`Request`]): the
-//! ledgers this node offers it, a ledger's configs or program, or a sync session of a ledger's
-//! entries. When two peers connect, each asks for the other's catalog and syncs the ledgers they
-//! both have, following first the newer config of either, with the program it names; ledgers one
+//! ledgers this node offers it, a ledger's configs, the WASM of one of its programs' modules, or a
+//! sync session of a ledger's entries. When two peers connect, each asks for the other's catalog
+//! and syncs the ledgers they both have, following first the newer config of either, with the
+//! modules of its programs that aren't here (by their hash); ledgers one
 //! of them lacks can be joined ([`Cmd::Fetch`]). Ledgers are synced again when they change
 //! locally ([`Cmd::Sync`]) and every minute. Peers this node was asked to keep
 //! ([`Cmd::Connect`]), and the other members of the ledgers it holds, are redialed whenever
@@ -33,7 +34,7 @@ use iroh::{
     endpoint::{Connection, RecvStream, SendStream, presets},
 };
 use iroh_tickets::endpoint::EndpointTicket;
-use ribolita::{ApplyReport, Author, LedgerId, ModuleHash, SignedConfig, Store};
+use ribolita::{ApplyReport, Author, LedgerId, ModuleHash, Modules, SignedConfig, Store};
 use ribolita_common::entry::PeerPrefix;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -41,7 +42,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use crate::library::{Ledger, Library};
 use crate::session::{SharedEnv, SyncStats, read_frame, sync_session, write_frame};
 
-pub const ALPN: &[u8] = b"ribolita/sync/7";
+pub const ALPN: &[u8] = b"ribolita/sync/8";
 /// Tells a peer found on the local network that this node is around too: a [`Hello`] on a
 /// unidirectional stream, and the connection closes.
 pub const HELLO_ALPN: &[u8] = b"ribolita/hello/2";
@@ -64,9 +65,9 @@ pub struct LedgerInfo {
     pub name: String,
     /// the version of its config the node has
     pub version: u64,
-    /// the module that config names
-    pub program: ModuleHash,
-    /// bytes of WASM
+    /// the names of the programs that config names
+    pub programs: Vec<String>,
+    /// bytes of WASM of their modules
     pub size: u64,
 }
 
@@ -106,9 +107,12 @@ pub enum Request {
     Catalog,
     /// a ledger's configs; answered with a `Result<Vec<SignedConfig>, String>`
     Config { ledger: LedgerId },
-    /// the WASM of the program a ledger runs; answered with a
+    /// the WASM of a module one of a ledger's programs runs; answered with a
     /// `Result<serde_bytes::ByteBuf, String>`
-    Wasm { ledger: LedgerId },
+    Module {
+        ledger: LedgerId,
+        module: ModuleHash,
+    },
     /// a sync session of a ledger's entries; answered with a `Result<(), String>`, then the
     /// session's turns
     Sync { ledger: LedgerId },
@@ -511,14 +515,13 @@ impl<H: Host> Node<H> {
             .ok_or_else(|| anyhow::anyhow!("peer closed the stream"))
     }
 
-    /// Gets a ledger's configs from a peer, and the program the last one names if `have` isn't
-    /// it.
+    /// Gets a ledger's configs from a peer, and the modules of the programs the last one names
+    /// that aren't here.
     async fn ask_ledger(
         &self,
         conn: &Connection,
         ledger: LedgerId,
-        have: Option<ModuleHash>,
-    ) -> Result<(Vec<SignedConfig>, Option<Vec<u8>>), String> {
+    ) -> Result<(Vec<SignedConfig>, Modules), String> {
         let chain = self
             .ask::<Result<Vec<SignedConfig>, String>>(conn, &Request::Config { ledger })
             .await
@@ -527,32 +530,33 @@ impl<H: Host> Node<H> {
         if config.ledger != ledger {
             return Err("the peer sent another ledger's configs".into());
         }
-        let program = config.program;
-        if have == Some(program) {
-            return Ok((chain, None));
-        }
-        let wasm = self
-            .ask::<Result<serde_bytes::ByteBuf, String>>(conn, &Request::Wasm { ledger })
+        let config = config.clone();
+        let missing = self
+            .blocking(move |h| h.library().missing_modules(&ledger, &config))
             .await
-            .map_err(|e| format!("{e:#}"))??
-            .into_vec();
-        if ModuleHash::of(&wasm) != program {
-            return Err("the peer sent another program than the ledger's config names".into());
+            .map_err(|e| format!("{e:#}"))?;
+        let mut modules = Modules::new();
+        for module in missing {
+            let request = Request::Module { ledger, module };
+            let wasm = self
+                .ask::<Result<serde_bytes::ByteBuf, String>>(conn, &request)
+                .await
+                .map_err(|e| format!("{e:#}"))??
+                .into_vec();
+            if ModuleHash::of(&wasm) != module {
+                return Err("the peer sent another module than the one asked for".into());
+            }
+            modules.insert(module, wasm);
         }
-        Ok((chain, Some(wasm)))
+        Ok((chain, modules))
     }
 
     /// Follows a ledger's newer config from a connected peer.
     async fn follow(&self, conn: &Connection, ledger: LedgerId) {
         let peer = conn.remote_id();
-        let have = self
-            .host
-            .library()
-            .get(&ledger)
-            .map(|l| l.env().module_hash());
-        let result = match self.ask_ledger(conn, ledger, have).await {
-            Ok((chain, wasm)) => self
-                .blocking(move |h| h.library().follow(&ledger, chain, wasm))
+        let result = match self.ask_ledger(conn, ledger).await {
+            Ok((chain, modules)) => self
+                .blocking(move |h| h.library().follow(&ledger, chain, modules))
                 .await
                 .and_then(|r| r)
                 .map_err(|e| format!("{e:#}")),
@@ -600,11 +604,15 @@ impl<H: Host> Node<H> {
                     write_frame(&mut send, &chain).await?;
                     send.finish().ok();
                 }
-                Request::Wasm { ledger } => {
+                Request::Module { ledger, module } => {
                     let wasm = self
                         .blocking(move |h| {
-                            shared_with(h, &ledger, &peer)
-                                .map(|l| serde_bytes::ByteBuf::from(l.wasm().to_vec()))
+                            let ledger = shared_with(h, &ledger, &peer)?;
+                            let modules = ledger.modules();
+                            let wasm = modules
+                                .get(&module)
+                                .ok_or_else(|| "it runs no such module".to_string())?;
+                            Ok::<_, String>(serde_bytes::ByteBuf::from(wasm.clone()))
                         })
                         .await?;
                     write_frame(&mut send, &wasm).await?;
@@ -874,9 +882,8 @@ impl<H: Host> Node<H> {
         let conn = lock(&self.connections).get(&peer).cloned();
         let result = async {
             let conn = conn.ok_or("the peer isn't connected")?;
-            let (chain, wasm) = self.ask_ledger(&conn, ledger, None).await?;
-            let wasm = wasm.ok_or("the peer sent no program")?;
-            self.blocking(move |h| h.library().join(chain, wasm).map(|_| ()))
+            let (chain, modules) = self.ask_ledger(&conn, ledger).await?;
+            self.blocking(move |h| h.library().join(chain, modules).map(|_| ()))
                 .await
                 .and_then(|r| r)
                 .map_err(|e| format!("{e:#}"))?;
@@ -1419,9 +1426,13 @@ mod tests {
                         name: name.into(),
                     })
                 },
-                None,
+                Modules::new(),
             )
             .unwrap();
+    }
+
+    fn counter() -> Vec<(String, Vec<u8>)> {
+        vec![("Counter".into(), COUNTER_WAT.as_bytes().to_vec())]
     }
 
     async fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
@@ -1473,11 +1484,14 @@ mod tests {
         let ledger = leader
             .host
             .library()
-            .found("Counter", "", COUNTER_WAT.as_bytes().to_vec())
+            .found("Counter", "", counter())
             .unwrap();
-        let id = ledger.id;
+        let (id, program) = (ledger.id, ledger.config().programs[0].id);
         for i in 0..30 {
-            ledger.env().add("k".into(), vec![], Some(100 + i)).unwrap();
+            ledger
+                .env()
+                .add(&program, "k".into(), vec![], Some(100 + i))
+                .unwrap();
         }
 
         // the ledger isn't offered to whom isn't a member
@@ -1515,7 +1529,10 @@ mod tests {
         );
 
         // what it adds reaches the leader, which remembers who handed it over
-        let added = joined.env().add("k".into(), vec![], Some(1)).unwrap();
+        let added = joined
+            .env()
+            .add(&program, "k".into(), vec![], Some(1))
+            .unwrap();
         member.sync(Some(id)).await;
         wait_for("the leader to get the entry", || count(&leader, &id) == 31).await;
         let history = ledger.env().history(added.id).unwrap();
@@ -1523,13 +1540,17 @@ mod tests {
 
         // the leader's new program and rule reach the member, which runs and enforces them
         let strict = COUNTER_WAT.replace("(i32.const 100)", "(i32.const 1)");
+        let second = ribolita::Program::new("Strict", strict.as_bytes());
         leader
             .host
             .library()
             .reconfigure(
                 &id,
-                |c| c.rule = "author.leader".into(),
-                Some(strict.clone().into_bytes()),
+                |c| {
+                    c.rule = "author.leader".into();
+                    c.programs.push(second);
+                },
+                ribolita::testing::modules(strict.as_bytes()),
             )
             .unwrap();
         leader.ledgers_changed().await;
@@ -1538,10 +1559,17 @@ mod tests {
             _ => None,
         })
         .await;
+        // the strict program rejects the leader's 30, and the rule denies the member's
         assert_eq!(report.failed.len(), 31);
-        assert_eq!(joined.wasm().as_slice(), strict.as_bytes());
+        assert_eq!(joined.modules(), ledger.modules());
+        assert_eq!(joined.modules().len(), 2);
         assert_eq!(joined.config(), ledger.config());
-        assert!(joined.env().add("k".into(), vec![], None).is_err());
+        assert!(
+            joined
+                .env()
+                .add(&program, "k".into(), vec![], None)
+                .is_err()
+        );
 
         // whom isn't a member gets nothing, even asking for it
         tokio::spawn(outsider.clone().connect(ticket(&leader)));
@@ -1555,7 +1583,7 @@ mod tests {
             .get(&leader.endpoint.id())
             .cloned()
             .unwrap();
-        assert!(outsider.ask_ledger(&conn, id, None).await.is_err());
+        assert!(outsider.ask_ledger(&conn, id).await.is_err());
         let refused = outsider
             .ask::<Result<(), String>>(&conn, &Request::Sync { ledger: id })
             .await
@@ -1567,11 +1595,7 @@ mod tests {
     async fn finds_peers_on_the_local_network_by_ledger() {
         let (a, _a_events, _a) = node().await;
         let (b, b_events, _b) = node().await;
-        let ledger = a
-            .host
-            .library()
-            .found("Counter", "", COUNTER_WAT.as_bytes().to_vec())
-            .unwrap();
+        let ledger = a.host.library().found("Counter", "", counter()).unwrap();
         for node in [&a, &b] {
             watch_mdns(node).unwrap();
             node.advertise().await;
@@ -1595,11 +1619,7 @@ mod tests {
     async fn those_found_hear_hello() {
         let (a, _a_events, _a) = node().await;
         let (b, b_events, _b) = node().await;
-        let ledger = a
-            .host
-            .library()
-            .found("Counter", "", COUNTER_WAT.as_bytes().to_vec())
-            .unwrap();
+        let ledger = a.host.library().found("Counter", "", counter()).unwrap();
         // as if a heard b over mDNS, while b doesn't listen
         a.found(
             b.endpoint.id(),

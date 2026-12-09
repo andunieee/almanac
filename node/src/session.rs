@@ -123,7 +123,10 @@ pub async fn sync_session<S: Store + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ribolita::{Author, MemStore, Query, testing::COUNTER_WAT};
+    use ribolita::{
+        Author, MemStore, Query,
+        testing::{COUNTER_WAT, PROGRAM, modules},
+    };
     use ribolita_common::entry::Entry;
 
     fn author(peer: u8) -> Author {
@@ -139,7 +142,7 @@ mod tests {
         let ledger = ribolita::testing::ledger(&author(1), COUNTER_WAT.as_bytes());
         let mut env = RunEnvironment::join(
             std::path::Path::new(""),
-            COUNTER_WAT.as_bytes(),
+            &modules(COUNTER_WAT.as_bytes()),
             author(peer),
             ledger,
         )
@@ -167,7 +170,7 @@ mod tests {
     }
 
     fn state(env: &SharedEnv<MemStore>) -> String {
-        lock(env).state_json("").unwrap().to_string()
+        lock(env).state_json(&PROGRAM, "").unwrap().to_string()
     }
 
     #[tokio::test]
@@ -181,7 +184,7 @@ mod tests {
                 _ => (&c, "ccc"),
             };
             lock(target)
-                .add(kind.into(), vec![], Some(1000 + i))
+                .add(&PROGRAM, kind.into(), vec![], Some(1000 + i))
                 .unwrap();
         }
 
@@ -196,7 +199,7 @@ mod tests {
         assert_eq!(all(&b), all(&c));
         assert_eq!(state(&a), state(&b));
         assert_eq!(state(&b), state(&c));
-        assert_eq!(lock(&a).state_json("c").unwrap(), 700);
+        assert_eq!(lock(&a).state_json(&PROGRAM, "c").unwrap(), 700);
 
         // nothing left to exchange
         let (sa, sb) = sync(&a, &b).await;
@@ -206,13 +209,21 @@ mod tests {
     #[tokio::test]
     async fn edits_and_deletes_converge() {
         let (a, b, c) = (env(1), env(2), env(3));
-        let x = lock(&a).add("x".into(), vec![], Some(10)).unwrap();
-        let y = lock(&a).add("y".into(), vec![], Some(20)).unwrap();
+        let x = lock(&a)
+            .add(&PROGRAM, "x".into(), vec![], Some(10))
+            .unwrap();
+        let y = lock(&a)
+            .add(&PROGRAM, "y".into(), vec![], Some(20))
+            .unwrap();
         sync(&a, &b).await;
 
         // both edit `x` offline: the one published last wins on both. b also deletes `y`
-        let (from_a, _) = lock(&a).edit(x.id, "from-a".into(), vec![]).unwrap();
-        let (from_b, _) = lock(&b).edit(x.id, "from-b".into(), vec![]).unwrap();
+        let (from_a, _) = lock(&a)
+            .edit(&PROGRAM, x.id, "from-a".into(), vec![])
+            .unwrap();
+        let (from_b, _) = lock(&b)
+            .edit(&PROGRAM, x.id, "from-b".into(), vec![])
+            .unwrap();
         lock(&b).delete(y.id).unwrap();
         sync(&b, &a).await;
 

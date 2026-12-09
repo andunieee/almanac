@@ -3,7 +3,7 @@
 
 use crate::view::{Input, Renderer, UiView};
 use hypereffect::{Action, Map, ServerMessage};
-use ribolita::{RunEnvironment, Store, UiError, UiOutput, UiSession};
+use ribolita::{ProgramId, RunEnvironment, Store, UiError, UiOutput, UiSession};
 use ribolita_node::SharedEnv;
 use std::{
     sync::{Arc, Mutex, MutexGuard, Weak, mpsc},
@@ -20,6 +20,8 @@ type Callback = Box<dyn Fn() + Send + Sync>;
 
 pub struct Engine<S: Store + 'static> {
     env: SharedEnv<S>,
+    /// the ledger's program whose UI it is
+    program: ProgramId,
     inner: Mutex<Inner<S>>,
     /// wakes the thread that redraws for state changes
     refresh: mpsc::Sender<()>,
@@ -38,16 +40,18 @@ struct Inner<S: Store + 'static> {
 }
 
 impl<S: Store + Send + Sync + 'static> Engine<S> {
-    /// Starts the program's UI. The callbacks are called without any lock held, from whatever
-    /// thread is around.
+    /// Starts the UI of one of the ledger's programs. The callbacks are called without any lock
+    /// held, from whatever thread is around.
     pub fn start(
         env: SharedEnv<S>,
+        program: ProgramId,
         on_local_change: impl Fn() + Send + Sync + 'static,
         on_redraw: impl Fn() + Send + Sync + 'static,
     ) -> Arc<Self> {
         let (refresh, requests) = mpsc::channel();
         let engine = Arc::new(Engine {
             env,
+            program,
             inner: Mutex::new(Inner {
                 session: None,
                 renderer: Renderer::new(),
@@ -63,7 +67,7 @@ impl<S: Store + Send + Sync + 'static> Engine<S> {
             .name("ui-refresh".into())
             .spawn(move || refresh_loop(weak, requests))
             .expect("spawning the refresh thread");
-        engine.lock().open_session(&engine.env);
+        engine.lock().open_session();
         engine
     }
 
@@ -129,8 +133,13 @@ impl<S: Store + Send + Sync + 'static> Guard<'_, S> {
         self.inner.status = message;
     }
 
-    fn open_session(&mut self, env: &SharedEnv<S>) {
-        let session = env.lock().unwrap_or_else(|p| p.into_inner()).ui_session();
+    fn open_session(&mut self) {
+        let engine = self.engine;
+        let session = engine
+            .env
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .ui_session(&engine.program);
         match session {
             Ok(Some(session)) => {
                 self.inner.session = Some(session);
@@ -222,7 +231,6 @@ impl<S: Store + Send + Sync + 'static> Guard<'_, S> {
             return;
         }
         self.note(format!("The program's UI crashed and was restarted: {err}"));
-        let env = self.engine.env.clone();
-        self.open_session(&env);
+        self.open_session();
     }
 }

@@ -3,7 +3,7 @@
 use anyhow::{Context, anyhow, bail};
 use hypereffect::client::{Client, ResolvedTree};
 use hypereffect::{Component, Map, RendererMessage};
-use ribolita::{RunEnvironment, Store, UiOutput, UiSession};
+use ribolita::{ProgramId, RunEnvironment, Store, UiOutput, UiSession};
 use serde_json::Value;
 use std::io::{BufRead, Write};
 
@@ -15,9 +15,12 @@ const HELP: &str = "commands:
   dismiss <id>          close a dialog
   quit";
 
-pub fn run<S: Store + 'static>(env: &mut RunEnvironment<S>) -> anyhow::Result<()> {
+pub fn run<S: Store + 'static>(
+    env: &mut RunEnvironment<S>,
+    program: &ProgramId,
+) -> anyhow::Result<()> {
     let mut session = env
-        .ui_session()?
+        .ui_session(program)?
         .ok_or_else(|| anyhow!("the program has no UI"))?;
     let mut client = Client::new();
     client.hello();

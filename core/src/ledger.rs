@@ -3,12 +3,13 @@
 //! Each version of the config is signed by the leader of the one before it (the first, by the
 //! founder, whose key the ledger's id is made from), so a chain of them proves itself: anyone
 //! holding it can check that the config is the leader's, and follow it. The leader picks the
-//! program everybody runs, who the members are (only they sync the ledger) and what they're
-//! called, and the rule that says who may write what. Every peer enforces the rule on every version, so they all reach the
+//! programs everybody runs (each builds its own state from the same entries), who the members
+//! are (only they sync the ledger) and what they're called, and the rule that says who may
+//! write what. Every peer enforces the rule on every version, so they all reach the
 //! same state from the same log.
 
 use crate::author::signed_by;
-use crate::program::{LedgerId, ModuleHash};
+use crate::program::{LedgerId, ModuleHash, ProgramId};
 use ribolita_common::entry::{Entry, to_hex};
 use ribolita_common::rmp_json;
 use serde::{Deserialize, Serialize};
@@ -23,6 +24,27 @@ pub struct Member {
     pub name: String,
 }
 
+/// One of the programs a ledger's members run over its entries, each building its own state.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Program {
+    /// what its state is kept by, which stays as its module changes
+    pub id: ProgramId,
+    pub name: String,
+    /// the build it runs: its WASM is fetched from any member that has it
+    pub module: ModuleHash,
+}
+
+impl Program {
+    /// A new program, named `name`, running `wasm`.
+    pub fn new(name: &str, wasm: &[u8]) -> Program {
+        Program {
+            id: ProgramId::random(),
+            name: name.trim().to_string(),
+            module: ModuleHash::of(wasm),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Config {
     pub ledger: LedgerId,
@@ -35,8 +57,8 @@ pub struct Config {
     /// who signs the next version
     #[serde(with = "serde_bytes")]
     pub leader: [u8; 32],
-    /// the module everybody runs: its WASM is fetched from any peer that has it
-    pub program: ModuleHash,
+    /// what everybody runs over the entries, each building its own state from them
+    pub programs: Vec<Program>,
     /// who syncs the ledger, the leader among them, by the names the leader gave them
     pub members: Vec<Member>,
     /// a CEL expression: whether a version may be in effect (see [`Rule`])
@@ -45,7 +67,7 @@ pub struct Config {
 
 impl Config {
     /// The first config of a new ledger, which `founder` leads, its only member.
-    pub fn first(founder: Member, name: &str, program: ModuleHash) -> Config {
+    pub fn first(founder: Member, name: &str, programs: Vec<Program>) -> Config {
         let mut seed = [0; 16];
         getrandom::fill(&mut seed).expect("no randomness available");
         Config {
@@ -54,7 +76,7 @@ impl Config {
             version: 1,
             name: name.trim().to_string(),
             leader: founder.key,
-            program,
+            programs,
             members: vec![founder],
             rule: DEFAULT_RULE.into(),
         }
@@ -68,6 +90,26 @@ impl Config {
     /// Whether `key` syncs the ledger: it's the leader or a member.
     pub fn is_member(&self, key: &[u8; 32]) -> bool {
         self.leader == *key || self.members.iter().any(|m| m.key == *key)
+    }
+
+    pub fn program(&self, id: &ProgramId) -> Option<&Program> {
+        self.programs.iter().find(|p| p.id == *id)
+    }
+
+    /// Why the config can't be a ledger's next one, if it can't.
+    pub fn check(&self) -> Result<(), String> {
+        if self.programs.is_empty() {
+            return Err("a ledger runs at least one program".into());
+        }
+        for (i, program) in self.programs.iter().enumerate() {
+            if program.name.trim().is_empty() {
+                return Err("a program has no name".into());
+            }
+            if self.programs[..i].iter().any(|p| p.id == program.id) {
+                return Err(format!("{} is there twice", program.name));
+            }
+        }
+        Rule::check(&self.rule).map_err(|e| format!("the rule doesn't compile: {e}"))
     }
 
     /// The name the leader gave a member (or itself), if `key` is one.
@@ -243,7 +285,7 @@ mod tests {
             key: leader.public(),
             name: "Al".into(),
         };
-        vec![leader.sign_config(Config::first(founder, "L", ModuleHash([0; 32])))]
+        vec![leader.sign_config(Config::first(founder, "L", vec![]))]
     }
 
     fn next(chain: &[SignedConfig], by: &Author, f: impl FnOnce(&mut Config)) -> SignedConfig {

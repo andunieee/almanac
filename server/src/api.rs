@@ -12,7 +12,8 @@ use axum::{
 };
 use rand::{RngCore, rngs::OsRng};
 use ribolita::{
-    ApplyReport, LedgerId, MdbxStore, Member, Query as EntriesQuery, Rule, RunEnvironment, RunError,
+    ApplyReport, Config, LedgerId, MdbxStore, Member, Modules, ProgramId, Query as EntriesQuery,
+    Rule, RunEnvironment, RunError,
 };
 use ribolita_common::{
     entry::{EntryId, EntryOutput, entry_to_json, from_hex, to_hex},
@@ -121,14 +122,22 @@ pub struct LedgerOutput {
     id: String,
     name: String,
     version: u64,
-    /// the hash of the module it runs
-    program: String,
+    /// what it runs over its entries, each building its own state
+    programs: Vec<ProgramOutput>,
     /// the leader's key
     leader: String,
     /// whether the server leads it
     leads: bool,
     members: Vec<MemberOutput>,
     rule: String,
+}
+
+#[derive(Serialize)]
+pub struct ProgramOutput {
+    id: String,
+    name: String,
+    /// the hash of the module it runs
+    module: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -145,7 +154,15 @@ fn ledger_output(ledger: &Ledger<MdbxStore>) -> LedgerOutput {
         id: ledger.id.to_hex(),
         name,
         version: config.version,
-        program: config.program.to_hex(),
+        programs: config
+            .programs
+            .iter()
+            .map(|p| ProgramOutput {
+                id: p.id.to_hex(),
+                name: p.name.clone(),
+                module: p.module.to_hex(),
+            })
+            .collect(),
         leader: to_hex(&config.leader),
         leads: env.leads(),
         members: config
@@ -188,9 +205,25 @@ pub(crate) async fn ledgers(
     ))
 }
 
+/// One of a ledger's programs, by its id or its name; its first one if none is given.
+fn program_of(config: &Config, program: Option<&str>) -> Result<ProgramId, ApiError> {
+    let found = match program {
+        None => config.programs.first(),
+        Some(program) => config
+            .programs
+            .iter()
+            .find(|p| p.id.to_hex() == program || p.name == program),
+    };
+    found
+        .map(|p| p.id)
+        .ok_or_else(|| ApiError::not_found("the ledger has no such program"))
+}
+
 #[derive(Deserialize)]
 pub struct FoundQuery {
     name: Option<String>,
+    /// what its program is called; the ledger's name if it's not given
+    program: Option<String>,
 }
 
 /// Founds a ledger the server leads, running the program in the body.
@@ -203,8 +236,16 @@ pub(crate) async fn found(
     authorize(&headers, &state)?;
     let library = state.library.clone();
     let name = query.name.unwrap_or_default();
+    let program = query
+        .program
+        .filter(|p| !p.trim().is_empty())
+        .unwrap_or_else(|| match name.trim() {
+            "" => "Program".into(),
+            name => name.into(),
+        });
     let me = state.name.clone();
-    let ledger = tokio::task::spawn_blocking(move || library.found(&name, &me, wasm.to_vec()))
+    let programs = vec![(program, wasm.to_vec())];
+    let ledger = tokio::task::spawn_blocking(move || library.found(&name, &me, programs))
         .await
         .map_err(ApiError::internal_anyhow)?
         .map_err(library_error)?;
@@ -343,7 +384,7 @@ pub(crate) async fn configure(
                     });
                 }
             },
-            None,
+            Modules::new(),
         )
     })
     .await
@@ -357,28 +398,89 @@ pub(crate) async fn configure(
     }))
 }
 
-/// Runs the ledger with the program in the body, which only works if the server leads it:
-/// every member runs it from then on.
-pub(crate) async fn update_program(
+#[derive(Deserialize)]
+pub struct AddProgramQuery {
+    name: String,
+}
+
+#[derive(Serialize)]
+pub struct ProgramResponse {
+    /// the program's id
+    id: String,
+    /// the version of the config that runs it
+    version: u64,
+    /// entries it rejects
+    rejected: Vec<RejectedEntry>,
+}
+
+/// Adds the program in the body to a ledger the server leads: every member runs it from then
+/// on, and it builds its own state from the entries.
+pub(crate) async fn add_program(
     AxumState(state): AxumState<Arc<AppState>>,
     Path(ledger): Path<String>,
     headers: HeaderMap,
+    Query(query): Query<AddProgramQuery>,
     wasm: Bytes,
-) -> Result<Json<ConfigResponse>, ApiError> {
+) -> Result<Json<ProgramResponse>, ApiError> {
     authorize(&headers, &state)?;
     let id = state.ledger(&ledger)?.id;
     let library = state.library.clone();
-    let report =
-        tokio::task::spawn_blocking(move || library.reconfigure(&id, |_| {}, Some(wasm.to_vec())))
+    let (program, report) =
+        tokio::task::spawn_blocking(move || library.add_program(&id, &query.name, wasm.to_vec()))
             .await
             .map_err(ApiError::internal_anyhow)?
             .map_err(library_error)?;
     state.node.cmd_tx.send(net::Cmd::LedgersChanged).ok();
-    let version = state.ledger(&ledger)?.env().config().version;
-    Ok(Json(ConfigResponse {
-        version,
-        rejected: rejected(report),
+    Ok(Json(ProgramResponse {
+        id: program.to_hex(),
+        version: state.ledger(&ledger)?.env().config().version,
+        rejected: rejected_by(report, &program),
     }))
+}
+
+/// Runs another build of one of the ledger's programs (the body), which only works if the
+/// server leads it: every member runs it from then on.
+pub(crate) async fn update_program(
+    AxumState(state): AxumState<Arc<AppState>>,
+    Path((ledger, program)): Path<(String, String)>,
+    headers: HeaderMap,
+    wasm: Bytes,
+) -> Result<Json<ProgramResponse>, ApiError> {
+    authorize(&headers, &state)?;
+    let found = state.ledger(&ledger)?;
+    let (id, program) = (found.id, program_of(&found.config(), Some(&program))?);
+    let library = state.library.clone();
+    let report =
+        tokio::task::spawn_blocking(move || library.update_program(&id, &program, wasm.to_vec()))
+            .await
+            .map_err(ApiError::internal_anyhow)?
+            .map_err(library_error)?;
+    state.node.cmd_tx.send(net::Cmd::LedgersChanged).ok();
+    Ok(Json(ProgramResponse {
+        id: program.to_hex(),
+        version: state.ledger(&ledger)?.env().config().version,
+        rejected: rejected_by(report, &program),
+    }))
+}
+
+/// Takes one of the ledger's programs out, with its state, which only works if the server
+/// leads it.
+pub(crate) async fn remove_program(
+    AxumState(state): AxumState<Arc<AppState>>,
+    Path((ledger, program)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    authorize(&headers, &state)?;
+    let found = state.ledger(&ledger)?;
+    let (id, program) = (found.id, program_of(&found.config(), Some(&program))?);
+    let library = state.library.clone();
+    tokio::task::spawn_blocking(move || library.remove_program(&id, &program))
+        .await
+        .map_err(ApiError::internal_anyhow)?
+        .map_err(library_error)?;
+    state.node.cmd_tx.send(net::Cmd::LedgersChanged).ok();
+    let version = state.ledger(&ledger)?.env().config().version;
+    Ok(Json(serde_json::json!({ "version": version })))
 }
 
 #[derive(Deserialize)]
@@ -403,6 +505,22 @@ pub struct RejectedEntry {
     error: String,
 }
 
+/// The entries `program` rejects, of those in `report`.
+fn rejected_by(report: ApplyReport, program: &ProgramId) -> Vec<RejectedEntry> {
+    let mut rejected = Vec::new();
+    for (by, id) in &report.rejected {
+        if by == program
+            && let Some((_, error)) = report.failed.iter().find(|(failed, _)| failed == id)
+        {
+            rejected.push(RejectedEntry {
+                id: id.to_string(),
+                error: error.clone(),
+            });
+        }
+    }
+    rejected
+}
+
 fn rejected(report: ApplyReport) -> Vec<RejectedEntry> {
     report
         .failed
@@ -414,21 +532,33 @@ fn rejected(report: ApplyReport) -> Vec<RejectedEntry> {
         .collect()
 }
 
+#[derive(Deserialize)]
+pub struct ProgramQuery {
+    /// one of the ledger's programs, by id or name; its first one if it's not given
+    program: Option<String>,
+}
+
+/// Adds an entry through one of the ledger's programs, which must accept it.
 pub(crate) async fn entry(
     AxumState(state): AxumState<Arc<AppState>>,
     Path(ledger): Path<String>,
     headers: HeaderMap,
+    Query(query): Query<ProgramQuery>,
     Json(payload): Json<EntryRequest>,
 ) -> Result<Json<EntryResponse>, ApiError> {
     authorize(&headers, &state)?;
-    let id = state.ledger(&ledger)?.id;
+    let found = state.ledger(&ledger)?;
+    let (id, program) = (
+        found.id,
+        program_of(&found.config(), query.program.as_deref())?,
+    );
     let values = payload
         .data
         .into_iter()
         .map(|(k, v)| (k, rmp_json::json_value_to_rmp_value(&v)))
         .collect();
     let (entry, report) = with_env(state.clone(), ledger, move |env| {
-        env.add_with_report(payload.kind, values, payload.when)
+        env.add_with_report(&program, payload.kind, values, payload.when)
             .map_err(run_error)
     })
     .await?;
@@ -442,6 +572,8 @@ pub(crate) async fn entry(
 #[derive(Deserialize)]
 pub struct StateQuery {
     path: Option<String>,
+    /// one of the ledger's programs, by id or name; its first one if it's not given
+    program: Option<String>,
 }
 
 pub(crate) async fn state(
@@ -452,8 +584,10 @@ pub(crate) async fn state(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     authorize(&headers, &state)?;
     let path = query.path.unwrap_or_default();
+    let program = program_of(&state.ledger(&ledger)?.config(), query.program.as_deref())?;
     let json_value = with_env(state, ledger, move |env| {
-        env.state_json(&path).map_err(ApiError::internal_anyhow)
+        env.state_json(&program, &path)
+            .map_err(ApiError::internal_anyhow)
     })
     .await?;
     Ok(Json(json_value))

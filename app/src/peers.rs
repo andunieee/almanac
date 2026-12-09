@@ -393,7 +393,7 @@ impl Component for Peer {
                     .child(
                         Btn::new("Get it")
                             .text()
-                            .on_press(move |()| problem.set(model.fetch_program(&id, &program))),
+                            .on_press(move |()| problem.set(model.fetch_ledger(&id, &program))),
                     )
                     .into_element()
             }))

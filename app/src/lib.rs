@@ -20,7 +20,7 @@ use crate::{
     model::{Model, Snapshot, use_model},
     peers::PeersScreen,
     platform::use_insets,
-    programs::ProgramsScreen,
+    programs::LedgersScreen,
     theme::{use_init_palette, use_palette},
     widgets::*,
 };
@@ -89,7 +89,7 @@ pub fn app() -> impl IntoElement {
         .child(body)
 }
 
-const SECTIONS: [&str; 4] = ["Program", "Entries", "Peers", "Programs"];
+const SECTIONS: [&str; 4] = ["Program", "Entries", "Peers", "Ledgers"];
 
 #[derive(PartialEq)]
 struct Shell(Model);
@@ -113,14 +113,14 @@ impl Component for Shell {
             0 => ProgramScreen.into(),
             1 => EntriesScreen.into(),
             2 => PeersScreen.into(),
-            _ => ProgramsScreen.into(),
+            _ => LedgersScreen.into(),
         };
 
         rect()
             .expanded()
             .content(Content::flex())
             .on_global_key_down(on_key)
-            .child(ProgramPicker {
+            .child(LedgerPicker {
                 on_picked: EventHandler::new(move |()| section.set(0)),
             })
             .child(tab_bar(&p, &labels, section(), move |i| section.set(i)))
@@ -145,13 +145,13 @@ impl Component for Shell {
     }
 }
 
-/// The selected program's name, which opens a menu to switch to another.
+/// The selected ledger's name, which opens a menu to switch to another.
 #[derive(PartialEq)]
-struct ProgramPicker {
+struct LedgerPicker {
     on_picked: EventHandler<()>,
 }
 
-impl Component for ProgramPicker {
+impl Component for LedgerPicker {
     fn render(&self) -> impl IntoElement {
         let model = use_model();
         let snapshot = model.read();
@@ -160,9 +160,9 @@ impl Component for ProgramPicker {
         };
         let name = snapshot
             .view
-            .program
+            .ledger
             .clone()
-            .unwrap_or_else(|| "No program".into());
+            .unwrap_or_else(|| "No ledger".into());
         let current = label()
             .font_size(18.)
             .font_weight(FontWeight::SEMI_BOLD)
@@ -170,21 +170,21 @@ impl Component for ProgramPicker {
         rect()
             .width(Size::fill())
             .padding((8., 12.))
-            .child(if snapshot.programs.is_empty() {
+            .child(if snapshot.ledgers.is_empty() {
                 current.into_element()
             } else {
                 Select::new()
                     .selected_item(current)
-                    .children(snapshot.programs.iter().map(|program| {
+                    .children(snapshot.ledgers.iter().map(|ledger| {
                         let (model, id, on_picked) =
-                            (model.clone(), program.id.clone(), self.on_picked.clone());
+                            (model.clone(), ledger.id.clone(), self.on_picked.clone());
                         MenuItem::new()
-                            .selected(program.selected)
+                            .selected(ledger.selected)
                             .on_press(move |_| {
-                                model.select_program(&id);
+                                model.select_ledger(&id);
                                 on_picked.call(());
                             })
-                            .child(program.name.clone())
+                            .child(ledger.name.clone())
                             .into_element()
                     }))
                     .into_element()
@@ -192,7 +192,8 @@ impl Component for ProgramPicker {
     }
 }
 
-/// The selected program's own UI, and what went wrong with it lately.
+/// The UI of the selected ledger's program, which can be switched to its other programs, and
+/// what went wrong with it lately.
 #[derive(PartialEq)]
 struct ProgramScreen;
 
@@ -205,9 +206,24 @@ impl Component for ProgramScreen {
             return rect();
         };
         let view = &snapshot.view;
+        let switch = (view.programs.len() > 1).then(|| {
+            button_row().children(view.programs.iter().map(|program| {
+                let selected = view.program_id.as_ref() == Some(&program.id);
+                let (model, ledger, id) = (
+                    model.clone(),
+                    view.ledger_id.clone().unwrap_or_default(),
+                    program.id.clone(),
+                );
+                let button = Btn::new(program.name.clone()).on_press(move |()| {
+                    model.select_program(&ledger, &id);
+                });
+                if selected { button } else { button.outline() }.into_element()
+            }))
+        });
         rect()
             .width(Size::fill())
             .spacing(16.)
+            .maybe_child(switch)
             .child(ui_content(&view.ui, &model, p))
             .maybe(!view.status.is_empty(), |el| {
                 el.child(small(view.status.clone(), p.text_muted))

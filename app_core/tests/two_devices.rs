@@ -1,10 +1,10 @@
 //! Two apps on this machine, through the interface the UI uses: one adds the other by its
 //! ticket, the leader of a ledger makes the other a member, which joins it, entries and their
-//! versions sync both ways, and the member follows the leader's program and rule; the members a
-//! leader adds, by the names it gives them, reach every member; and they find each other on the
-//! local network (`just test-ui`, with the counter built in).
+//! versions sync both ways, and the member follows the leader's programs and rule; the members
+//! a leader adds, by the names it gives them, reach every member; and they find each other on
+//! the local network (`just test-ui`).
 
-use app_core::{AppListener, Input, PROGRAM_NAME, RibolitaApp, Widget};
+use app_core::{AppListener, Input, LedgerView, RibolitaApp, Widget, testing::example};
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -19,6 +19,18 @@ impl AppListener for Quiet {
 fn open(dir: &std::path::Path, name: &str) -> Arc<RibolitaApp> {
     let dir = Some(dir.to_string_lossy().into());
     RibolitaApp::open(dir, name.into(), false, Arc::new(Quiet)).unwrap()
+}
+
+/// Founds a ledger running the counter example, which `app` leads.
+fn found_counter(app: &RibolitaApp) -> LedgerView {
+    let id = app
+        .found_ledger("Counter".into(), example("counter"))
+        .unwrap();
+    ledger(app, &id).unwrap()
+}
+
+fn ledger(app: &RibolitaApp, id: &str) -> Option<LedgerView> {
+    app.ledgers().into_iter().find(|l| l.id == id)
 }
 
 /// Waits until `app` can be added by its ticket: it knows its own addresses.
@@ -56,21 +68,24 @@ fn press(app: &RibolitaApp, label: &str) {
 
 #[test]
 fn two_devices_sync() {
-    if PROGRAM_NAME != "Counter" {
-        eprintln!("skipped: this build has {PROGRAM_NAME} in it, not the counter");
-        return;
-    }
     let (dir_a, dir_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (a, b) = (
         open(dir_a.path(), "Al's laptop"),
         open(dir_b.path(), "phone"),
     );
-    // each founds a ledger of its own the first time, as its only member
-    let counter = a.programs().remove(0);
-    assert!(counter.leads && counter.name == "Counter");
+    // there's nothing to run until a ledger is founded, or joined
+    assert!(a.ledgers().is_empty() && a.view().ledger.is_none());
+    assert!(a.found_ledger("Bad".into(), b"not wasm".to_vec()).is_err());
+    // each founds a ledger of its own, as its only member, and its UI runs
+    let counter = found_counter(&a);
+    assert!(counter.leads && counter.name == "Counter" && counter.selected);
+    assert_eq!(counter.programs.len(), 1);
+    assert_eq!(counter.programs[0].name, "Counter");
+    assert!(counter.programs[0].has_ui && counter.programs[0].selected);
     assert_eq!(counter.leader, "Al's laptop");
     assert_eq!(counter.members.len(), 1);
-    assert_ne!(counter.id, b.programs()[0].id);
+    assert_ne!(counter.id, found_counter(&b).id);
+    assert_eq!(a.view().program.as_deref(), Some("Counter"));
 
     press(&a, "+ 1");
     wait_for("the entry", || a.entries(10).unwrap().len() == 1);
@@ -109,16 +124,11 @@ fn two_devices_sync() {
         a.add_member(counter.id.clone(), b_id.clone(), "".into())
             .is_err()
     );
-    wait_for("b to join it", || {
-        b.programs().iter().any(|p| p.id == counter.id)
-    });
-    b.select_program(counter.id.clone()).unwrap();
+    wait_for("b to join it", || ledger(&b, &counter.id).is_some());
+    b.select_ledger(counter.id.clone()).unwrap();
     wait_for("b to get a's entry", || b.entries(10).unwrap().len() == 1);
-    let joined = b
-        .programs()
-        .into_iter()
-        .find(|p| p.id == counter.id)
-        .unwrap();
+    let joined = ledger(&b, &counter.id).unwrap();
+    assert_eq!(joined.programs, counter.programs);
     assert!(!joined.leads);
     assert_eq!(joined.members[1].name, "Bea's phone");
     assert!(joined.members[1].is_me && joined.members[0].leader);
@@ -128,14 +138,12 @@ fn two_devices_sync() {
     assert!(a.peers().known[0].nameable);
     a.name_peer(b_id.clone(), "Bea".into()).unwrap();
     wait_for("b to see its name", || {
-        b.programs()
-            .iter()
-            .any(|p| p.id == counter.id && p.members[1].name == "Bea")
+        ledger(&b, &counter.id).unwrap().members[1].name == "Bea"
     });
     assert_eq!(a.peers().known[0].name, "Bea");
     assert_eq!(a.peers().known[0].calls_itself, "Bea's phone");
     // only the leader changes it
-    assert!(b.rename_program(counter.id.clone(), "Mine".into()).is_err());
+    assert!(b.rename_ledger(counter.id.clone(), "Mine".into()).is_err());
 
     // an edit on b is a new version, which a gets
     let entry = &b.entries(10).unwrap()[0];
@@ -175,30 +183,60 @@ fn two_devices_sync() {
     });
     assert_eq!(b.entries(10).unwrap()[0].values, original.values);
 
-    // a runs another program: b follows, keeping the entries
-    let newer = format!("{};; newer", ribolita::testing::COUNTER_WAT).into_bytes();
-    assert_eq!(a.update_program(counter.id.clone(), newer).unwrap(), 0);
-    let updated = a
-        .programs()
-        .into_iter()
-        .find(|p| p.id == counter.id)
+    // a adds a second program, which rejects every entry: b gets it, and sees what it rejects
+    let strict = ribolita::testing::COUNTER_WAT.replace("(i32.const 100)", "(i32.const 1)");
+    let added = a
+        .add_program(counter.id.clone(), "Strict".into(), strict.into_bytes())
         .unwrap();
-    assert_ne!(updated.module, counter.module);
+    assert_eq!(added, 1);
+    wait_for("b to get it", || {
+        ledger(&b, &counter.id).unwrap().programs.len() == 2
+    });
+    wait_for("b to see what it rejects", || {
+        b.entries(10).unwrap()[0].rejected_by == ["Strict"]
+    });
+    let strict = ledger(&b, &counter.id).unwrap().programs[1].clone();
+    assert!(!strict.has_ui);
+    b.select_program(counter.id.clone(), strict.id.clone())
+        .unwrap();
+    let view = b.view();
+    assert_eq!(view.program.as_deref(), Some("Strict"));
+    assert_eq!(view.programs.len(), 2);
+    assert!(b.entries(10).unwrap()[0].failure.is_some());
+    b.select_ledger(counter.id.clone()).unwrap();
+
+    // a runs another build of the first one: b follows, keeping the entries
+    let program = counter.programs[0].id.clone();
+    let newer = format!("{};; newer", ribolita::testing::COUNTER_WAT).into_bytes();
+    assert_eq!(
+        a.update_program(counter.id.clone(), program.clone(), newer)
+            .unwrap(),
+        0
+    );
+    let updated = ledger(&a, &counter.id).unwrap().programs[0].clone();
+    assert_ne!(updated.module, counter.programs[0].module);
     wait_for("b to follow", || {
-        b.programs()
-            .iter()
-            .any(|p| p.id == counter.id && p.module == updated.module)
+        ledger(&b, &counter.id).unwrap().programs[0].module == updated.module
     });
     assert_eq!(b.entries(10).unwrap().len(), 1);
+    // and a takes the strict one out, which b follows too
+    assert!(
+        b.remove_program(counter.id.clone(), strict.id.clone())
+            .is_err()
+    );
+    a.remove_program(counter.id.clone(), strict.id.clone())
+        .unwrap();
+    assert!(a.remove_program(counter.id.clone(), program).is_err());
+    wait_for("b to drop it", || {
+        ledger(&b, &counter.id).unwrap().programs.len() == 1
+    });
 
     // and its rule: only the leader writes now
     a.set_rule(counter.id.clone(), "author.leader".into())
         .unwrap();
     assert!(a.set_rule(counter.id.clone(), "author.".into()).is_err());
     wait_for("b to follow the rule", || {
-        b.programs()
-            .iter()
-            .any(|p| p.id == counter.id && p.rule == "author.leader")
+        ledger(&b, &counter.id).unwrap().rule == "author.leader"
     });
     let entry = &b.entries(10).unwrap()[0];
     assert!(b.delete_entry(entry.id.clone()).is_err());
@@ -209,14 +247,8 @@ fn two_devices_sync() {
             .is_err()
     );
     a.hand_over(counter.id.clone(), b_id).unwrap();
-    wait_for("b to lead it", || {
-        b.programs().iter().any(|p| p.id == counter.id && p.leads)
-    });
-    let led = b
-        .programs()
-        .into_iter()
-        .find(|p| p.id == counter.id)
-        .unwrap();
+    wait_for("b to lead it", || ledger(&b, &counter.id).unwrap().leads);
+    let led = ledger(&b, &counter.id).unwrap();
     assert_eq!((led.leader.as_str(), led.members.len()), ("Bea", 2));
     b.delete_entry(entry.id.clone()).unwrap();
     wait_for("a to get the delete", || a.entries(10).unwrap()[0].deleted);
@@ -232,11 +264,11 @@ fn members_reach_every_member() {
         open(dirs[1].path(), "b"),
         open(dirs[2].path(), "c"),
     );
-    let counter = a.programs().remove(0).id;
+    let counter = found_counter(&a).id;
     let id = |app: &RibolitaApp| app.peers().node_id;
     a.add_member(counter.clone(), id(&b), "".into()).unwrap();
     b.add_peer(ticket(&a)).unwrap();
-    wait_for("b to join", || b.programs().iter().any(|p| p.id == counter));
+    wait_for("b to join", || ledger(&b, &counter).is_some());
 
     c.add_peer(ticket(&a)).unwrap();
     wait_for("a to know c", || a.peers().known.len() == 2);
@@ -248,7 +280,7 @@ fn members_reach_every_member() {
             .any(|p| p.id == id(&c) && p.name == "Cy" && p.kept)
     });
     // c joins from a, then b and c find each other through the network
-    wait_for("c to join", || c.programs().iter().any(|p| p.id == counter));
+    wait_for("c to join", || ledger(&c, &counter).is_some());
     wait_for("b and c to connect", || {
         b.peers()
             .known
@@ -262,10 +294,14 @@ fn finds_devices_on_the_local_network() {
     let (dir_a, dir_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (a, b) = (open(dir_a.path(), "a"), open(dir_b.path(), "b"));
     let a_id = a.peers().node_id;
+    found_counter(&a);
 
-    // b is told about a, and what a has, without being given anything
-    wait_for("b to find a", || {
-        b.peers().nearby.iter().any(|n| n.id == a_id)
+    // b is told about a, and what a has (as it changes), without being given anything
+    wait_for("b to find a, with its ledger", || {
+        b.peers()
+            .nearby
+            .iter()
+            .any(|n| n.id == a_id && n.others == 1)
     });
     let peers = b.peers();
     let found = peers.nearby.iter().find(|n| n.id == a_id).unwrap();

@@ -1,9 +1,12 @@
-//! The whole loop with the counter example built in (`just test-ui`): the program sends its
+//! The whole loop with the counter example (`just test-ui`): the program sends its
 //! elements, buttons fire actions that become entries, and the program redraws for the state
 //! they changed.
 
-use app_core::{Engine, Input, PROGRAM_NAME, WASM, Widget};
-use ribolita::{Author, MemStore, RunEnvironment};
+use app_core::{Engine, Input, Widget, testing::example};
+use ribolita::{
+    Author, MemStore, RunEnvironment,
+    testing::{PROGRAM, ledger, modules},
+};
 use std::{
     sync::{
         Arc, Mutex,
@@ -60,22 +63,19 @@ fn wait_for(engine: &Engine<MemStore>, text: &str) -> bool {
 
 #[test]
 fn counter_round_trip() {
-    if PROGRAM_NAME != "Counter" {
-        eprintln!("skipped: this build has {PROGRAM_NAME} in it, not the counter");
-        return;
-    }
-    let env = RunEnvironment::<MemStore>::new(
-        std::path::Path::new(""),
-        WASM,
-        Author::from_secret([1; 32]),
-    )
-    .unwrap();
+    let wasm = example("counter");
+    let author = Author::from_secret([1; 32]);
+    let chain = ledger(&author, &wasm);
+    let env =
+        RunEnvironment::<MemStore>::join(std::path::Path::new(""), &modules(&wasm), author, chain)
+            .unwrap();
     let env = Arc::new(Mutex::new(env));
     let local_changes = Arc::new(AtomicUsize::new(0));
     let redraws = Arc::new(AtomicUsize::new(0));
     let (counted, redrawn) = (local_changes.clone(), redraws.clone());
     let engine = Engine::start(
         env.clone(),
+        PROGRAM,
         move || {
             counted.fetch_add(1, Ordering::SeqCst);
         },
@@ -123,6 +123,6 @@ fn counter_round_trip() {
         Widget::Button { enabled: false, .. }
     ));
 
-    let state = env.lock().unwrap().state_json("").unwrap();
+    let state = env.lock().unwrap().state_json(&PROGRAM, "").unwrap();
     assert_eq!(state, serde_json::json!({ "counter": 6 }));
 }

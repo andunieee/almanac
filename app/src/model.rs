@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use app_core::{
-    AppError, AppView, EntryView, Input, PeersView, ProgramView, RibolitaApp, VersionView,
+    AppError, AppView, EntryView, Input, LedgerView, PeersView, RibolitaApp, VersionView,
 };
 use freya::prelude::*;
 use futures_channel::mpsc;
@@ -16,7 +16,7 @@ const ENTRY_LIMIT: u32 = 300;
 #[derive(Clone, PartialEq)]
 pub struct Snapshot {
     pub view: AppView,
-    pub programs: Vec<ProgramView>,
+    pub ledgers: Vec<LedgerView>,
     pub peers: PeersView,
     pub entries: Vec<EntryView>,
     /// bumped on every refresh, so what's fetched on demand (histories) is fetched again
@@ -80,7 +80,7 @@ impl Model {
             .map_or(0, |s| s.generation + 1);
         let snapshot = Snapshot {
             view: app.view(),
-            programs: app.programs(),
+            ledgers: app.ledgers(),
             peers: app.peers(),
             entries: app.entries(ENTRY_LIMIT).unwrap_or_default(),
             generation,
@@ -127,21 +127,40 @@ impl Model {
         self.attempt(|a| a.revert_entry(id.into(), version.into()))
     }
 
-    pub fn select_program(&self, id: &str) -> Option<String> {
-        self.attempt(|a| a.select_program(id.into()))
+    pub fn select_ledger(&self, id: &str) -> Option<String> {
+        self.attempt(|a| a.select_ledger(id.into()))
     }
 
-    pub fn import_program(&self, name: String, wasm: Vec<u8>) -> Option<String> {
-        self.attempt(|a| a.import_program(name, wasm).map(|_| ()))
+    pub fn select_program(&self, ledger: &str, program: &str) -> Option<String> {
+        self.attempt(|a| a.select_program(ledger.into(), program.into()))
     }
 
-    pub fn found_builtin(&self) -> Option<String> {
-        self.attempt(|a| a.found_builtin(String::new()).map(|_| ()))
+    /// Founds a ledger running a program, both called `name`.
+    pub fn found_ledger(&self, name: String, wasm: Vec<u8>) -> Option<String> {
+        self.attempt(|a| a.found_ledger(name, wasm).map(|_| ()))
     }
 
-    /// Fails if the new module rejects entries too, saying how many.
-    pub fn update_program(&self, id: &str, wasm: Vec<u8>) -> Option<String> {
-        self.attempt(|a| rejected(a.update_program(id.into(), wasm)?, "Updated"))
+    /// Fails if the program rejects entries, saying how many.
+    pub fn add_program(&self, id: &str, name: String, wasm: Vec<u8>) -> Option<String> {
+        self.attempt(|a| rejected(a.add_program(id.into(), name, wasm)?, "Added"))
+    }
+
+    /// Fails if the new build rejects entries, saying how many.
+    pub fn update_program(&self, id: &str, program: &str, wasm: Vec<u8>) -> Option<String> {
+        self.attempt(|a| {
+            rejected(
+                a.update_program(id.into(), program.into(), wasm)?,
+                "Updated",
+            )
+        })
+    }
+
+    pub fn rename_program(&self, id: &str, program: &str, name: &str) -> Option<String> {
+        self.attempt(|a| a.rename_program(id.into(), program.into(), name.into()))
+    }
+
+    pub fn remove_program(&self, id: &str, program: &str) -> Option<String> {
+        self.attempt(|a| a.remove_program(id.into(), program.into()))
     }
 
     /// Fails if entries aren't in effect under the new rule, saying how many.
@@ -161,16 +180,16 @@ impl Model {
         self.attempt(|a| a.hand_over(id.into(), peer.into()))
     }
 
-    pub fn rename_program(&self, id: &str, name: &str) -> Option<String> {
-        self.attempt(|a| a.rename_program(id.into(), name.into()))
+    pub fn rename_ledger(&self, id: &str, name: &str) -> Option<String> {
+        self.attempt(|a| a.rename_ledger(id.into(), name.into()))
     }
 
-    pub fn remove_program(&self, id: &str) -> Option<String> {
-        self.attempt(|a| a.remove_program(id.into()))
+    pub fn remove_ledger(&self, id: &str) -> Option<String> {
+        self.attempt(|a| a.remove_ledger(id.into()))
     }
 
-    pub fn fetch_program(&self, peer: &str, id: &str) -> Option<String> {
-        self.attempt(|a| a.fetch_program(peer.into(), id.into()))
+    pub fn fetch_ledger(&self, peer: &str, id: &str) -> Option<String> {
+        self.attempt(|a| a.fetch_ledger(peer.into(), id.into()))
     }
 
     pub fn add_peer(&self, address: &str) -> Option<String> {
@@ -200,7 +219,8 @@ impl Model {
     }
 }
 
-/// A change went through, but `rejected` entries aren't in effect under it.
+/// A change went through, but `rejected` entries aren't in effect under it (for the program it
+/// was about).
 fn rejected(rejected: u32, done: &str) -> Result<(), AppError> {
     match rejected {
         0 => Ok(()),

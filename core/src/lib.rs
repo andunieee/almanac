@@ -14,12 +14,12 @@ mod store_redb;
 
 pub use author::{Author, InvalidVersion, verify};
 pub use ledger::{
-    Config, DEFAULT_RULE, InvalidConfig, Member, Rule, SignedConfig, extends, verify_chain,
+    Config, DEFAULT_RULE, InvalidConfig, Member, Program, Rule, SignedConfig, extends, verify_chain,
 };
-pub use program::{LedgerId, ModuleHash, ParseHexError};
+pub use program::{LedgerId, ModuleHash, ParseHexError, ProgramId};
 pub use run::{
     ApplyReport, DEFAULT_FUEL_PER_ENTRY, DEFAULT_MAX_MEMORY, DEFAULT_MAX_SNAPSHOTS,
-    DEFAULT_SNAPSHOT_INTERVAL, Query, RawEntry, RunEnvironment, RunError, now_secs,
+    DEFAULT_SNAPSHOT_INTERVAL, Modules, Query, RawEntry, RunEnvironment, RunError, now_secs,
 };
 pub use store::{ReadTxn, Row, Store, Table, WriteTxn};
 pub use store_mem::MemStore;
@@ -32,10 +32,18 @@ pub use store_redb::RedbStore;
 
 #[doc(hidden)]
 pub mod testing {
-    use crate::{Author, Config, LedgerId, Member, ModuleHash, SignedConfig};
+    use crate::{Author, Config, LedgerId, Member, ModuleHash, Program, ProgramId, SignedConfig};
 
-    /// The first config of a ledger `founder` leads, running `wasm`: the same one every time,
-    /// so tests can put several stores in it.
+    /// The program of [`ledger`].
+    pub const PROGRAM: ProgramId = ProgramId([1; 16]);
+
+    /// The modules of `wasm`.
+    pub fn modules(wasm: &[u8]) -> crate::Modules {
+        crate::Modules::from([(ModuleHash::of(wasm), wasm.to_vec())])
+    }
+
+    /// The first config of a ledger `founder` leads, running `wasm` as [`PROGRAM`]: the same
+    /// one every time, so tests can put several stores in it.
     pub fn ledger(founder: &Author, wasm: &[u8]) -> Vec<SignedConfig> {
         let seed = [0; 16];
         let config = Config {
@@ -47,7 +55,11 @@ pub mod testing {
                     name: String::new(),
                 },
                 "Test",
-                ModuleHash::of(wasm),
+                vec![Program {
+                    id: PROGRAM,
+                    name: "Test".into(),
+                    module: ModuleHash::of(wasm),
+                }],
             )
         };
         vec![founder.sign_config(config)]

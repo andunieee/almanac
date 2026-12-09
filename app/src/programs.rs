@@ -1,59 +1,54 @@
-//! The ledgers this device holds: programs' logs, which their members share. Each has its own
-//! entries, synced with its other members, and a leader who picks the program everybody runs,
-//! who the members are (and what they're called), and the rule that says who may write what.
-//! Only the leader changes those; everyone else follows.
+//! The ledgers this device holds, which their members share. Each has its own entries, synced
+//! with its other members, and a leader who picks the programs everybody runs over them (each
+//! builds its own state), who the members are (and what they're called), and the rule that says
+//! who may write what. Only the leader changes those; everyone else follows.
 
-use app_core::{PeerView, ProgramView};
+use app_core::{LedgerView, PeerView, ProgramView};
 use freya::prelude::*;
 
 use crate::{model::use_model, platform, theme::use_palette, widgets::*};
 
 #[derive(PartialEq)]
-pub struct ProgramsScreen;
+pub struct LedgersScreen;
 
-impl Component for ProgramsScreen {
+impl Component for LedgersScreen {
     fn render(&self) -> impl IntoElement {
         let p = use_palette();
         let model = use_model();
         let mut problem = use_state(|| None::<String>);
-        let (programs, peers) = model
+        let (ledgers, peers) = model
             .read()
             .as_ref()
-            .map(|s| (s.programs.clone(), s.peers.known.clone()))
+            .map(|s| (s.ledgers.clone(), s.peers.known.clone()))
             .unwrap_or_default();
-        let import = {
+        let found = move |()| {
             let model = model.clone();
-            move |()| {
-                let model = model.clone();
-                spawn(async move {
-                    if let Some((name, wasm)) = platform::pick_program().await {
-                        problem.set(model.import_program(name, wasm));
-                    }
-                });
-            }
+            spawn(async move {
+                if let Some((name, wasm)) = platform::pick_program().await {
+                    problem.set(model.found_ledger(name, wasm));
+                }
+            });
         };
-        let found = move |()| problem.set(model.found_builtin());
 
         rect()
             .width(Size::fill())
             .spacing(12.)
             .children(
-                programs
+                ledgers
                     .iter()
-                    .map(|program| ProgramCard(program.clone(), peers.clone()).into_element()),
+                    .map(|ledger| LedgerCard(ledger.clone(), peers.clone()).into_element()),
             )
-            .maybe(programs.is_empty(), |el| {
+            .maybe(ledgers.is_empty(), |el| {
                 el.child(text(
-                    "No ledgers yet. Start one, or get one a peer shares with this device.",
+                    "No ledgers yet. Start one with a program (a .wasm file), or get one a \
+                     peer shares with this device.",
                 ))
             })
-            .child(
-                button_row()
-                    .child(Btn::new("New ledger").on_press(found))
-                    .child(Btn::new("New with a program…").outline().on_press(import)),
-            )
+            .child(button_row().child(Btn::new("New ledger…").on_press(found)))
             .child(small(
-                "Ledgers peers share with this device are offered on the Peers tab.",
+                "A new ledger runs the program picked; its leader can add others, which build \
+                 their own state from the same entries. Ledgers peers share with this device \
+                 are offered on the Peers tab.",
                 p.text_muted,
             ))
             .maybe_child(failure(&p, problem.read().clone()))
@@ -71,18 +66,18 @@ enum Editing {
 }
 
 #[derive(PartialEq)]
-struct ProgramCard(ProgramView, Vec<PeerView>);
+struct LedgerCard(LedgerView, Vec<PeerView>);
 
-impl Component for ProgramCard {
+impl Component for LedgerCard {
     fn render(&self) -> impl IntoElement {
         let p = use_palette();
         let model = use_model();
-        let program = &self.0;
+        let ledger = &self.0;
         let mut editing = use_state(|| Editing::Nothing);
-        let mut name = use_state(|| program.name.clone());
-        let mut rule = use_state(|| program.rule.clone());
+        let mut name = use_state(|| ledger.name.clone());
+        let mut rule = use_state(|| ledger.rule.clone());
         let mut problem = use_state(|| None::<String>);
-        let id = program.id.clone();
+        let id = ledger.id.clone();
         let close = move |()| editing.set(Editing::Nothing);
 
         let actions = match editing() {
@@ -90,7 +85,7 @@ impl Component for ProgramCard {
                 let (model, id) = (model.clone(), id.clone());
                 button_row()
                     .child(Btn::new("Save").text().on_press(move |()| {
-                        let failed = model.rename_program(&id, &name.peek());
+                        let failed = model.rename_ledger(&id, &name.peek());
                         if failed.is_none() {
                             editing.set(Editing::Nothing);
                         }
@@ -117,33 +112,33 @@ impl Component for ProgramCard {
                     .child(
                         Btn::new("Remove")
                             .text()
-                            .on_press(move |()| problem.set(model.remove_program(&id))),
+                            .on_press(move |()| problem.set(model.remove_ledger(&id))),
                     )
                     .child(Btn::new("Keep").text().on_press(close))
             }
             Editing::Nothing => {
-                let current = (program.name.clone(), program.rule.clone());
-                let update = {
+                let current = (ledger.name.clone(), ledger.rule.clone());
+                let add = {
                     let (model, id) = (model.clone(), id.clone());
                     move |()| {
                         let (model, id) = (model.clone(), id.clone());
                         spawn(async move {
-                            if let Some((_, wasm)) = platform::pick_program().await {
-                                problem.set(model.update_program(&id, wasm));
+                            if let Some((name, wasm)) = platform::pick_program().await {
+                                problem.set(model.add_program(&id, name, wasm));
                             }
                         });
                     }
                 };
                 button_row()
-                    .maybe(!program.selected, |el| {
+                    .maybe(!ledger.selected, |el| {
                         let (model, id) = (model.clone(), id.clone());
                         el.child(
                             Btn::new("Open")
                                 .text()
-                                .on_press(move |()| problem.set(model.select_program(&id))),
+                                .on_press(move |()| problem.set(model.select_ledger(&id))),
                         )
                     })
-                    .maybe(program.leads, |el| {
+                    .maybe(ledger.leads, |el| {
                         let (current_name, current_rule) = current.clone();
                         el.child(Btn::new("Rename").text().on_press(move |()| {
                             name.set(current_name.clone());
@@ -158,7 +153,7 @@ impl Component for ProgramCard {
                                 .text()
                                 .on_press(move |()| editing.set(Editing::Members)),
                         )
-                        .child(Btn::new("Change program…").text().on_press(update))
+                        .child(Btn::new("Add a program…").text().on_press(add))
                     })
                     .child(
                         Btn::new("Remove…")
@@ -168,7 +163,7 @@ impl Component for ProgramCard {
             }
         };
 
-        let members = program
+        let members = ledger
             .members
             .iter()
             .filter(|m| !m.leader)
@@ -180,27 +175,23 @@ impl Component for ProgramCard {
                 }
             })
             .collect::<Vec<_>>();
+        let removable = ledger.programs.len() > 1;
         card(&p)
-            .maybe(program.selected, |el| el.border(Border::new().fill(p.accent).width(1.5)))
+            .maybe(ledger.selected, |el| el.border(Border::new().fill(p.accent).width(1.5)))
             .child(title(format!(
                 "{}{}",
-                program.name,
-                if program.selected { " (open)" } else { "" }
+                ledger.name,
+                if ledger.selected { " (open)" } else { "" }
             )))
             .child(small(
-                format!(
-                    "{} entries · {} KiB{}",
-                    program.entries,
-                    program.size / 1024,
-                    if program.has_ui { "" } else { " · no UI" }
-                ),
+                format!("{} entries · {} KiB", ledger.entries, ledger.size / 1024),
                 p.text_muted,
             ))
             .child(small(
-                if program.leads {
-                    format!("This device ({}) leads it.", program.leader)
+                if ledger.leads {
+                    format!("This device ({}) leads it.", ledger.leader)
                 } else {
-                    format!("Led by {}.", program.leader)
+                    format!("Led by {}.", ledger.leader)
                 },
                 p.text_muted,
             ))
@@ -212,12 +203,18 @@ impl Component for ProgramCard {
                 },
                 p.text_muted,
             ))
-            .child(code(format!("rule: {}", program.rule), p.text_muted))
+            .children(ledger.programs.iter().map(|program| {
+                ProgramRow {
+                    ledger: ledger.id.clone(),
+                    program: program.clone(),
+                    leads: ledger.leads,
+                    removable,
+                }
+                .into_element()
+            }))
+            .child(code(format!("rule: {}", ledger.rule), p.text_muted))
             .child(code(
-                format!(
-                    "{} · config {} · build {}",
-                    program.short, program.version, program.module
-                ),
+                format!("{} · config {}", ledger.short, ledger.version),
                 p.text_muted,
             ))
             .maybe(editing() == Editing::Name, |el| {
@@ -234,13 +231,13 @@ impl Component for ProgramCard {
                     ))
             })
             .maybe(editing() == Editing::Members, |el| {
-                el.child(Members(program.clone(), self.1.clone()))
+                el.child(Members(ledger.clone(), self.1.clone()))
             })
             .maybe(editing() == Editing::Removing, |el| {
                 el.child(small(
                     format!(
                         "Remove {} and its entries from this device? Its other members keep theirs.",
-                        program.name
+                        ledger.name
                     ),
                     p.error,
                 ))
@@ -254,29 +251,137 @@ impl Component for ProgramCard {
     }
 }
 
+/// One of a ledger's programs: it can be opened, and its leader updates, renames or removes
+/// it.
+#[derive(PartialEq)]
+struct ProgramRow {
+    ledger: String,
+    program: ProgramView,
+    leads: bool,
+    /// it isn't the ledger's only program
+    removable: bool,
+}
+
+impl Component for ProgramRow {
+    fn render(&self) -> impl IntoElement {
+        let p = use_palette();
+        let model = use_model();
+        let program = &self.program;
+        let mut renaming = use_state(|| false);
+        let mut name = use_state(|| program.name.clone());
+        let mut problem = use_state(|| None::<String>);
+        let (ledger, id) = (self.ledger.clone(), program.id.clone());
+
+        let actions = if renaming() {
+            let (model, ledger, id) = (model.clone(), ledger.clone(), id.clone());
+            button_row()
+                .child(Btn::new("Save").text().on_press(move |()| {
+                    let failed = model.rename_program(&ledger, &id, &name.peek());
+                    renaming.set(failed.is_some());
+                    problem.set(failed);
+                }))
+                .child(
+                    Btn::new("Cancel")
+                        .text()
+                        .on_press(move |()| renaming.set(false)),
+                )
+        } else {
+            let update = {
+                let (model, ledger, id) = (model.clone(), ledger.clone(), id.clone());
+                move |()| {
+                    let (model, ledger, id) = (model.clone(), ledger.clone(), id.clone());
+                    spawn(async move {
+                        if let Some((_, wasm)) = platform::pick_program().await {
+                            problem.set(model.update_program(&ledger, &id, wasm));
+                        }
+                    });
+                }
+            };
+            let current = program.name.clone();
+            button_row()
+                .maybe(!program.selected, |el| {
+                    let (model, ledger, id) = (model.clone(), ledger.clone(), id.clone());
+                    el.child(
+                        Btn::new("Open")
+                            .text()
+                            .on_press(move |()| problem.set(model.select_program(&ledger, &id))),
+                    )
+                })
+                .maybe(self.leads, |el| {
+                    el.child(Btn::new("Rename").text().on_press(move |()| {
+                        name.set(current.clone());
+                        renaming.set(true);
+                    }))
+                    .child(Btn::new("Update…").text().on_press(update))
+                })
+                .maybe(self.leads && self.removable, |el| {
+                    let (model, ledger, id) = (model.clone(), ledger.clone(), id.clone());
+                    el.child(
+                        Btn::new("Take out")
+                            .text()
+                            .on_press(move |()| problem.set(model.remove_program(&ledger, &id))),
+                    )
+                })
+        };
+
+        rect()
+            .width(Size::fill())
+            .padding((8., 0.))
+            .spacing(4.)
+            .child(
+                label()
+                    .font_size(15.)
+                    .font_weight(FontWeight::SEMI_BOLD)
+                    .text(format!(
+                        "{}{}",
+                        program.name,
+                        if program.selected { " (open)" } else { "" }
+                    )),
+            )
+            .child(code(
+                format!(
+                    "build {} · {} KiB{}",
+                    program.module,
+                    program.size / 1024,
+                    if program.has_ui { "" } else { " · no UI" }
+                ),
+                p.text_muted,
+            ))
+            .maybe(renaming(), |el| {
+                el.child(Field::new(name).label("Name".to_string()))
+            })
+            .maybe_child(failure(&p, problem.read().clone()))
+            .child(actions)
+    }
+
+    fn render_key(&self) -> DiffKey {
+        DiffKey::from(&self.program.id)
+    }
+}
+
 /// A ledger's members, as its leader sees them: they can be taken out or made the leader, and
 /// the known peers that aren't members yet added.
 #[derive(PartialEq)]
-struct Members(ProgramView, Vec<PeerView>);
+struct Members(LedgerView, Vec<PeerView>);
 
 impl Component for Members {
     fn render(&self) -> impl IntoElement {
         let p = use_palette();
         let model = use_model();
         let mut problem = use_state(|| None::<String>);
-        let program = &self.0;
+        let ledger = &self.0;
         let others: Vec<PeerView> = self
             .1
             .iter()
-            .filter(|peer| !peer.blocked && program.members.iter().all(|m| m.id != peer.id))
+            .filter(|peer| !peer.blocked && ledger.members.iter().all(|m| m.id != peer.id))
             .cloned()
             .collect();
 
         rect()
             .width(Size::fill())
             .spacing(6.)
-            .children(program.members.iter().filter(|m| !m.leader).map(|member| {
-                let (model, id, peer) = (model.clone(), program.id.clone(), member.id.clone());
+            .children(ledger.members.iter().filter(|m| !m.leader).map(|member| {
+                let (model, id, peer) = (model.clone(), ledger.id.clone(), member.id.clone());
                 let (lead_model, lead_id, lead_peer) = (model.clone(), id.clone(), peer.clone());
                 button_row()
                     .child(
@@ -306,7 +411,7 @@ impl Component for Members {
                 ))
             })
             .children(others.iter().map(|peer| {
-                let (model, id, key) = (model.clone(), program.id.clone(), peer.id.clone());
+                let (model, id, key) = (model.clone(), ledger.id.clone(), peer.id.clone());
                 let name = peer.name.clone();
                 button_row()
                     .child(

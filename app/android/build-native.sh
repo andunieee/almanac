@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
 # Builds the app's Rust library (the Freya UI and app_core, crate app/) for Android with cargo-ndk
-# into app/src/main/jniLibs, with an example program built in, and copies blew's Kotlin Bluetooth
-# layer (it ships inside the crate) next to the app. Run by Gradle; usable by hand too:
-#   ./build-native.sh [example] [debug|release] [abi ...]      (default: counter release arm64-v8a)
+# into app/src/main/jniLibs, and copies blew's Kotlin Bluetooth layer (it ships inside the crate)
+# next to the app. Run by Gradle; usable by hand too:
+#   ./build-native.sh [debug|release] [abi ...]      (default: release arm64-v8a)
 set -euo pipefail
 cd "$(dirname "$0")"
-example=${1:-counter}; shift || true
 profile=${1:-release}; shift || true
 abis=("${@:-arm64-v8a}")
 export ANDROID_HOME=${ANDROID_HOME:-/opt/android-sdk}
@@ -19,12 +18,6 @@ if ! command -v cargo-ndk >/dev/null; then
 fi
 
 repo=$(cd ../.. && pwd)
-target_dir=$(cd "$repo" && cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
-
-# the program built in
-(cd "$repo" && cargo build --release -p "example_$example" --target wasm32-unknown-unknown)
-export PROGRAM=$target_dir/wasm32-unknown-unknown/release/example_$example.wasm
-export PROGRAM_METADATA=$repo/examples/$example/metadata.json
 
 out=app/src/main/jniLibs
 targets=(); for abi in "${abis[@]}"; do targets+=(-t "$abi"); done

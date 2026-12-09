@@ -19,8 +19,9 @@
 //! processed in, so the program can keep view state (a cart, the selected tab) in its memory
 //! between calls.
 
-use crate::run::{RunEnvironment, RunError, give_rows, guest_bytes};
-use crate::store::{ReadTxn, Store, Table};
+use crate::program::ProgramId;
+use crate::run::{RunEnvironment, RunError, give_rows, guest_bytes, stored_state};
+use crate::store::Store;
 use hypereffect::{Action, LineBuffer, Map, ServerMessage, Value};
 use ribolita_common::rmp_json;
 use ribolita_common::ui::{EntryOutcome, EntryRequest, EntryResult, EntryValues};
@@ -34,6 +35,8 @@ pub const ENTRY_EXPORT: &str = "ui_entry";
 
 /// A running instance of a program's UI handlers.
 pub struct UiSession<S: Store + 'static> {
+    /// the program it's of, which the entries it asks for are added through
+    pub program: ProgramId,
     store: wasmtime::Store<UiData<S>>,
     instance: Instance,
     pub fuel_per_call: u64,
@@ -43,6 +46,8 @@ pub struct UiSession<S: Store + 'static> {
 
 struct UiData<S> {
     db: Arc<S>,
+    /// the program whose state it reads
+    program: ProgramId,
     output: UiOutput,
     /// set when a host function failed for reasons that aren't the program's fault
     host_error: Option<String>,
@@ -75,21 +80,28 @@ pub enum UiError {
 }
 
 impl<S: Store + 'static> RunEnvironment<S> {
-    /// Whether the program has a UI.
-    pub fn has_ui(&self) -> bool {
-        self.module.exports().any(|e| e.name() == HELLO_EXPORT)
+    /// Whether one of the ledger's programs has a UI.
+    pub fn has_ui(&self, program: &ProgramId) -> bool {
+        self.programs
+            .iter()
+            .find(|r| r.program.id == *program)
+            .is_some_and(|r| r.module.exports().any(|e| e.name() == HELLO_EXPORT))
     }
 
-    /// Starts an instance of the program's UI handlers. `None` if the program has no UI. Say
+    /// Starts an instance of a program's UI handlers. `None` if the program has no UI. Say
     /// [`UiSession::hello`] to it next.
-    pub fn ui_session(&self) -> Result<Option<UiSession<S>>, RunError> {
-        if !self.has_ui() {
+    pub fn ui_session(&self, program: &ProgramId) -> Result<Option<UiSession<S>>, RunError> {
+        let Some(runner) = self.programs.iter().find(|r| r.program.id == *program) else {
+            return Err(RunError::NoProgram(*program));
+        };
+        if !self.has_ui(program) {
             return Ok(None);
         }
         let mut store = wasmtime::Store::new(
             &self.engine,
             UiData {
                 db: self.db.clone(),
+                program: *program,
                 output: UiOutput::default(),
                 host_error: None,
                 limits: StoreLimitsBuilder::new()
@@ -103,13 +115,14 @@ impl<S: Store + 'static> RunEnvironment<S> {
             .map_err(RunError::Wasm)?;
         let linker = ui_linker::<S>(&self.engine)?;
         let instance = linker
-            .instantiate(&mut store, &self.module)
+            .instantiate(&mut store, &runner.module)
             .map_err(RunError::Wasm)?;
         instance
             .get_typed_func::<(), ()>(&mut store, "init")
             .and_then(|init| init.call(&mut store, ()))
             .map_err(RunError::Wasm)?;
         Ok(Some(UiSession {
+            program: *program,
             store,
             instance,
             fuel_per_call: self.fuel_per_entry,
@@ -117,10 +130,15 @@ impl<S: Store + 'static> RunEnvironment<S> {
         }))
     }
 
-    /// Adds an entry the UI asked for. Rejections by the program are an outcome, not an error.
-    pub fn add_requested(&mut self, request: &EntryRequest) -> Result<EntryOutcome, RunError> {
+    /// Adds an entry a program's UI asked for, through it. Rejections by the program are an
+    /// outcome, not an error.
+    pub fn add_requested(
+        &mut self,
+        program: &ProgramId,
+        request: &EntryRequest,
+    ) -> Result<EntryOutcome, RunError> {
         let values = entry_values(&request.values);
-        match self.add_with_report(request.kind.clone(), values, request.when) {
+        match self.add_with_report(program, request.kind.clone(), values, request.when) {
             Ok((entry, _)) => Ok(EntryOutcome::Id(entry.id.to_string())),
             Err(RunError::Rejected(reason)) => Ok(EntryOutcome::Error(reason)),
             Err(err) => Err(err),
@@ -187,7 +205,7 @@ impl<S: Store + 'static> UiSession<S> {
             }
             let mut next = UiOutput::default();
             for request in output.entries {
-                let outcome = env.add_requested(&request)?;
+                let outcome = env.add_requested(&self.program, &request)?;
                 added |= matches!(outcome, EntryOutcome::Id(_));
                 let answer = self.entry(&EntryResult {
                     kind: request.kind,
@@ -274,7 +292,8 @@ fn ui_linker<S: Store + 'static>(engine: &wasmtime::Engine) -> Result<Linker<UiD
             |mut caller: Caller<'_, UiData<S>>, ptr: i32, len: i32| -> wasmtime::Result<i32> {
                 let prefix = guest_bytes(&mut caller, ptr, len)?;
                 let rows = (|| {
-                    let rows = caller.data().db.read()?.scan(Table::State, &prefix)?;
+                    let data = caller.data();
+                    let rows = stored_state(&data.db.read()?, &data.program, &prefix)?;
                     Ok::<_, anyhow::Error>(
                         rows.into_iter()
                             .map(|(mut key, value)| {
@@ -375,7 +394,7 @@ fn ui_linker<S: Store + 'static>(engine: &wasmtime::Engine) -> Result<Linker<UiD
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{MemStore, RunError};
+    use crate::{MemStore, RunError, testing::PROGRAM};
 
     /// A program whose UI handlers send a fixed message; whose hello asks for an entry; whose
     /// action handler echoes the action back (which isn't a valid message), reports an error,
@@ -415,13 +434,15 @@ mod tests {
       (then (drop (call $modify (i32.const 64) (i32.const 2) (i32.const 80) (i32.const 11) (i32.const 7)))))))
 "#;
 
+    fn env_running(wat: &str) -> RunEnvironment<MemStore> {
+        let author = crate::Author::from_secret([1; 32]);
+        let modules = crate::Modules::from([(crate::ModuleHash::of(wat.as_bytes()), wat.into())]);
+        let chain = crate::testing::ledger(&author, wat.as_bytes());
+        RunEnvironment::join(std::path::Path::new(""), &modules, author, chain).unwrap()
+    }
+
     fn env() -> RunEnvironment<MemStore> {
-        RunEnvironment::new(
-            std::path::Path::new(""),
-            UI_WAT.as_bytes(),
-            crate::Author::from_secret([1; 32]),
-        )
-        .unwrap()
+        env_running(UI_WAT)
     }
 
     fn action(name: &str) -> Action {
@@ -435,8 +456,8 @@ mod tests {
     #[test]
     fn handlers_send_messages_and_report_errors() {
         let env = env();
-        assert!(env.has_ui());
-        let mut ui = env.ui_session().unwrap().unwrap();
+        assert!(env.has_ui(&PROGRAM));
+        let mut ui = env.ui_session(&PROGRAM).unwrap().unwrap();
         let output = ui.state_changed().unwrap();
         assert_eq!(output.messages, vec![ServerMessage::remove("s")]);
         assert!(output.errors.is_empty());
@@ -453,7 +474,7 @@ mod tests {
     #[test]
     fn entries_are_added_and_reported_back() {
         let mut env = env();
-        let mut ui = env.ui_session().unwrap().unwrap();
+        let mut ui = env.ui_session(&PROGRAM).unwrap().unwrap();
         let output = ui.hello(&Map::new()).unwrap();
         assert_eq!(
             output.entries,
@@ -476,30 +497,28 @@ mod tests {
     #[test]
     fn handlers_cant_change_the_state() {
         let env = env();
-        let mut ui = env.ui_session().unwrap().unwrap();
+        let mut ui = env.ui_session(&PROGRAM).unwrap().unwrap();
         let err = ui.action(&action(&"x".repeat(300))).unwrap_err();
         assert!(matches!(err, UiError::Crashed(_)), "{err}");
         assert!(matches!(ui.state_changed(), Err(UiError::Dead)));
-        assert_eq!(env.state_json("").unwrap(), serde_json::Value::Null);
+        assert_eq!(
+            env.state_json(&PROGRAM, "").unwrap(),
+            serde_json::Value::Null
+        );
     }
 
     #[test]
     fn process_cant_send_messages() {
         let mut env = env();
-        let err = env.add("k".into(), vec![], None).unwrap_err();
+        let err = env.add(&PROGRAM, "k".into(), vec![], None).unwrap_err();
         assert!(matches!(err, RunError::Rejected(_)), "{err}");
     }
 
     #[test]
     fn programs_without_ui_have_no_session() {
-        let env = RunEnvironment::<MemStore>::new(
-            std::path::Path::new(""),
-            crate::testing::COUNTER_WAT.as_bytes(),
-            crate::Author::from_secret([1; 32]),
-        )
-        .unwrap();
-        assert!(!env.has_ui());
-        assert!(env.ui_session().unwrap().is_none());
+        let env = env_running(crate::testing::COUNTER_WAT);
+        assert!(!env.has_ui(&PROGRAM));
+        assert!(env.ui_session(&PROGRAM).unwrap().is_none());
     }
 
     #[test]

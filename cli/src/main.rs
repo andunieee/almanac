@@ -1,7 +1,9 @@
 use anyhow::anyhow;
 use clap::{Parser, Subcommand};
 use mimalloc::MiMalloc;
-use ribolita::{ApplyReport, LedgerId, MdbxStore, Member, ModuleHash, Query, Rule};
+use ribolita::{
+    ApplyReport, Config, LedgerId, MdbxStore, Member, ModuleHash, Modules, ProgramId, Query, Rule,
+};
 use ribolita_common::{
     entry::{EntryId, from_hex, to_hex, values_to_json},
     rmp_json,
@@ -31,9 +33,15 @@ struct Cli {
     #[arg(long)]
     ledger: Option<LedgerId>,
 
-    /// a program (.wasm): founds a ledger running it if there's none yet, and if the ledger
-    /// runs another one and this peer leads it, it runs this one from then on (the state is
-    /// rebuilt with it)
+    /// which of the ledger's programs to act through, and read the state of, by id or name;
+    /// its first one if it's not given
+    #[arg(long)]
+    program: Option<String>,
+
+    /// a program (.wasm): founds a ledger running it if there's none yet. As the ledger's
+    /// leader, adds it to the ledger if it has no program `--program` names (under that name),
+    /// and if that program runs another build, runs this one from then on (its state is rebuilt
+    /// with it)
     #[arg(long)]
     filename: Option<String>,
 
@@ -100,12 +108,14 @@ enum Commands {
     /// run the program's UI in the terminal: its elements are printed, and commands read from
     /// stdin act on them
     Ui,
-    /// rebuild the state from scratch by running every entry through the program again
+    /// rebuild the states from scratch by running every entry through the programs again
     Replay,
     /// print the ledger's id, which its members sync it by, and this peer's
     Id,
-    /// print the ledger's config: its leader, members, rule and program
+    /// print the ledger's config: its leader, members, rule and programs
     Config,
+    /// as the ledger's leader: take the program `--program` names out, with its state
+    RemoveProgram,
     /// as the ledger's leader: change the CEL expression that says who may write what
     Rule { rule: String },
     /// as the ledger's leader: make a peer (by its node id) a member, which syncs it
@@ -147,31 +157,62 @@ fn load(cli: &Cli) -> anyhow::Result<(std::sync::Arc<Lib>, iroh::SecretKey)> {
         writeln!(std::io::stderr(), "{problem}")?;
     }
     let wasm = cli.filename.as_ref().map(std::fs::read).transpose()?;
-    if let Some(wasm) = &wasm
-        && library.list().is_empty()
-        && !matches!(cli.command, Commands::Join { .. })
-    {
-        // named after the program's file, e.g. `counter` for `example_counter.wasm`
+    // named after the program's file, e.g. `counter` for `example_counter.wasm`
+    let file_name = || {
         let name = cli
             .filename
             .as_deref()
             .and_then(|f| std::path::Path::new(f).file_stem())
-            .map(|stem| stem.to_string_lossy())
+            .map(|stem| stem.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let name = name.strip_prefix("example_").unwrap_or(&name);
-        let ledger = library.found(name, &cli.name(), wasm.clone())?;
+        name.strip_prefix("example_").unwrap_or(&name).to_string()
+    };
+    if let Some(wasm) = &wasm
+        && library.list().is_empty()
+        && !matches!(cli.command, Commands::Join { .. })
+    {
+        let program = cli.program.clone().unwrap_or_else(file_name);
+        let programs = vec![(program.clone(), wasm.clone())];
+        let ledger = library.found(&file_name(), &cli.name(), programs)?;
         writeln!(std::io::stderr(), "founded ledger {}", ledger.id)?;
     } else if let Some(wasm) = wasm
         && let Ok(ledger) = pick(cli, &library)
-        && ledger.env().module_hash() != ModuleHash::of(&wasm)
     {
-        anyhow::ensure!(
-            ledger.env().leads(),
-            "the ledger runs another program, which only its leader changes"
-        );
-        print_report(&library.reconfigure(&ledger.id, |_| {}, Some(wasm))?)?;
+        let config = ledger.config();
+        let leads = ledger.env().leads();
+        match program_of(&config, cli.program.as_deref()) {
+            Ok(program) if config.program(&program).unwrap().module != ModuleHash::of(&wasm) => {
+                anyhow::ensure!(
+                    leads,
+                    "the program runs another build, which only the ledger's leader changes"
+                );
+                print_report(&library.update_program(&ledger.id, &program, wasm)?)?;
+            }
+            Ok(_) => {}
+            Err(_) => {
+                anyhow::ensure!(leads, "only the ledger's leader adds programs");
+                let name = cli.program.clone().unwrap_or_else(file_name);
+                let (program, report) = library.add_program(&ledger.id, &name, wasm)?;
+                writeln!(std::io::stderr(), "added program {name} ({program})")?;
+                print_report(&report)?;
+            }
+        }
     }
     Ok((std::sync::Arc::new(library), secret))
+}
+
+/// One of a ledger's programs, by its id or its name; its first one if none is given.
+fn program_of(config: &Config, program: Option<&str>) -> anyhow::Result<ProgramId> {
+    let found = match program {
+        None => config.programs.first(),
+        Some(program) => config
+            .programs
+            .iter()
+            .find(|p| p.id.to_hex() == program || p.name == program),
+    };
+    found
+        .map(|p| p.id)
+        .ok_or_else(|| anyhow!("the ledger has no such program"))
 }
 
 /// The ledger asked for, or the only one.
@@ -341,34 +382,46 @@ fn main() -> anyhow::Result<()> {
     match cli.command {
         Commands::Rule { rule } => {
             Rule::check(&rule).map_err(|e| anyhow!("the rule doesn't compile: {e}"))?;
-            print_report(&library.reconfigure(&ledger.id, |c| c.rule = rule, None)?)?;
+            print_report(&library.reconfigure(&ledger.id, |c| c.rule = rule, Modules::new())?)?;
             return Ok(());
         }
         Commands::Member { key, name } => {
             let key: iroh::PublicKey = key.parse()?;
             let key = *key.as_bytes();
-            library.reconfigure(&ledger.id, |c| c.members.push(Member { key, name }), None)?;
+            let add = |c: &mut Config| c.members.push(Member { key, name });
+            library.reconfigure(&ledger.id, add, Modules::new())?;
+            return Ok(());
+        }
+        Commands::RemoveProgram => {
+            let program = cli
+                .program
+                .as_deref()
+                .ok_or_else(|| anyhow!("which program? name it with --program"))?;
+            let program = program_of(&ledger.config(), Some(program))?;
+            library.remove_program(&ledger.id, &program)?;
             return Ok(());
         }
         _ => {}
     }
+    let program = program_of(&ledger.config(), cli.program.as_deref())?;
     let mut env = ledger.env();
 
     match cli.command {
         Commands::Entry { when, kind, data } => {
-            let (entry, report) = env.add_with_report(kind, data, when)?;
+            let (entry, report) = env.add_with_report(&program, kind, data, when)?;
             writeln!(std::io::stderr(), "added entry:{}", entry.id)?;
             for (id, err) in &report.failed {
                 writeln!(std::io::stderr(), "  entry {id} is now rejected: {err}")?;
             }
         }
         Commands::CatchUp => print_report(&env.catch_up()?)?,
-        Commands::Ui => ui::run(&mut env)?,
+        Commands::Ui => ui::run(&mut env, &program)?,
         Commands::Id
         | Commands::Sync { .. }
         | Commands::Join { .. }
         | Commands::Rule { .. }
-        | Commands::Member { .. } => unreachable!(),
+        | Commands::Member { .. }
+        | Commands::RemoveProgram => unreachable!(),
         Commands::History { id } => {
             let versions: Vec<serde_json::Value> = env
                 .history(id)?
@@ -391,14 +444,15 @@ fn main() -> anyhow::Result<()> {
             if versions.is_empty() {
                 return Err(anyhow!("entry {id} not found"));
             }
-            if let Some(failure) = env.failure(id)? {
-                writeln!(std::io::stderr(), "it isn't in effect: {failure}")?;
+            for (by, failure) in env.failures(id)? {
+                let name = env.config().program(&by).map_or("", |p| p.name.as_str());
+                writeln!(std::io::stderr(), "{name} rejects it: {failure}")?;
             }
             writeln!(std::io::stdout(), "{}", serde_yaml::to_string(&versions)?)?;
         }
         Commands::Revert { id, key } => {
             let key = from_hex(&key).ok_or_else(|| anyhow!("invalid version key"))?;
-            let (entry, report) = env.revert(id, &key)?;
+            let (entry, report) = env.revert(&program, id, &key)?;
             print_report(&report)?;
             writeln!(
                 std::io::stderr(),
@@ -415,7 +469,11 @@ fn main() -> anyhow::Result<()> {
                 "version": config.version,
                 "name": config.name,
                 "leader": key(&config.leader),
-                "program": config.program.to_hex(),
+                "programs": config.programs.iter().map(|p| serde_json::json!({
+                    "id": p.id.to_hex(),
+                    "name": p.name,
+                    "module": p.module.to_hex(),
+                })).collect::<Vec<_>>(),
                 "members": config.members.iter().map(|m| serde_json::json!({
                     "key": key(&m.key),
                     "name": m.name,
@@ -425,7 +483,7 @@ fn main() -> anyhow::Result<()> {
             writeln!(std::io::stdout(), "{}", serde_yaml::to_string(&config)?)?;
         }
         Commands::State { path } => {
-            let json_value = env.state_json(path.as_deref().unwrap_or(""))?;
+            let json_value = env.state_json(&program, path.as_deref().unwrap_or(""))?;
             writeln!(
                 std::io::stdout(),
                 "{}",
@@ -481,7 +539,7 @@ fn main() -> anyhow::Result<()> {
                         changed.is_atomic = orig.is_atomic.clone();
                         let (when, kind, values) = changed.to_parts();
                         if when == orig.when {
-                            let (edit, report) = env.edit(id, kind, values)?;
+                            let (edit, report) = env.edit(&program, id, kind, values)?;
                             print_report(&report)?;
                             writeln!(
                                 std::io::stderr(),
@@ -491,7 +549,7 @@ fn main() -> anyhow::Result<()> {
                         } else {
                             // the id says when it happened: another time is another entry
                             let (replacement, report) =
-                                env.add_with_report(kind, values, Some(when))?;
+                                env.add_with_report(&program, kind, values, Some(when))?;
                             print_report(&report)?;
                             print_report(&env.delete(id)?)?;
                             writeln!(
