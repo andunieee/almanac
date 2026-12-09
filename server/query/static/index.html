@@ -54,10 +54,22 @@ main.wide { max-width: 78rem; }
 .chat button { align-self: flex-end; }
 .chat button:disabled { opacity: .5; cursor: default; }
 </style>
-<link rel="stylesheet" href="/query/hypereffect-vanilla.css">
+<!-- the canvas of the ask view is drawn by hypereffect-vanilla, pinned to its release -->
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/hypereffect/hypereffect-vanilla-js@v0.1.0/css/base.css"
+  integrity="sha384-u7baZMEWQlNrTooTm0r3zts2PdDnK3d+otA4cJQbqxHCDXHZT+14jCDTwp/vWqQg" crossorigin="anonymous">
+<script type="importmap">
+{
+  "imports": {
+    "hypereffect-vanilla": "https://cdn.jsdelivr.net/gh/hypereffect/hypereffect-vanilla-js@v0.1.0/dist/hypereffect-vanilla.js"
+  },
+  "integrity": {
+    "https://cdn.jsdelivr.net/gh/hypereffect/hypereffect-vanilla-js@v0.1.0/dist/hypereffect-vanilla.js": "sha384-PpgWymJcdbd89eMbVdJdI29djfi+IsOcbxQdLTZkThs8h+876SRM2gBu9e09gKjG"
+  }
+}
+</script>
 <script type="module">
-  // the canvas of the ask view is drawn by hypereffect-vanilla, which the app calls by this name
-  import * as hypereffectVanilla from "/query/hypereffect-vanilla.js";
+  // the app calls it by this name
+  import * as hypereffectVanilla from "hypereffect-vanilla";
   window.hypereffectVanilla = hypereffectVanilla;
   const { default: init } = await import("/query/pkg/ribolita_query.js");
   init({ module_or_path: "/query/pkg/ribolita_query_bg.wasm" });

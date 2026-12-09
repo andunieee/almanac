@@ -75,8 +75,6 @@ android-logs:
 
 # where hyperb's sources are, for its web renderer
 hyperb := "../hyperb"
-# where hypereffect-vanilla is, which draws the ask view's canvas
-vanilla := "../hypereffect-vanilla-js"
 
 # Build the server's pages into server/web, which the server embeds when it's built next: the
 # query view's app, and hyperb's web renderer, for the dashboard at /admin
@@ -104,9 +102,6 @@ server-web:
   cargo build --release --manifest-path server/query/Cargo.toml --target {{wasm_target}}
   $(bindgen server/query/Cargo.lock) --target web --no-typescript --out-dir "$out/query/pkg" "$(target_of server/query/Cargo.toml)/{{wasm_target}}/release/ribolita_query.wasm"
   cp server/query/static/index.html "$out/query/"
-  # the renderer of the ask view's canvas
-  (cd {{vanilla}} && npm run --silent build)
-  cp {{vanilla}}/dist/hypereffect-vanilla.js {{vanilla}}/dist/hypereffect-vanilla.css "$out/query/"
 
   # hyperb's web renderer, as its GitHub Pages build does: the wasm bundle, then the page its
   # server renders, served under /admin
