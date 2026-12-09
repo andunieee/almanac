@@ -3,8 +3,10 @@ use std::alloc::{Layout, alloc, dealloc};
 
 pub mod logger;
 pub mod ui;
+pub mod view;
 
 pub use hypereffect;
+pub use log;
 
 use ribolita_common::{
     Opcode, ROW_COUNT_BYTES,

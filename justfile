@@ -31,6 +31,11 @@ examples:
   cargo build --release --target {{wasm_target}} $(ls examples | sed 's/^/-p example_/')
   @ls {{target_dir}}/{{wasm_target}}/{{wasm_profile}}/example_*.wasm
 
+# Build every example view, to publish on a server from its dashboard
+views:
+  cargo build --release --target {{wasm_target}} $(ls views | sed 's/^/-p view_/')
+  @ls {{target_dir}}/{{wasm_target}}/{{wasm_profile}}/view_*.wasm
+
 # Run the desktop app (its data under DATA_DIR, if set)
 run-app:
   cargo run -p ribolita_app
@@ -67,3 +72,51 @@ run-android: build-android
 # Follow the Android app's log
 android-logs:
   adb logcat -v color --pid=`adb shell pidof -s com.ribolita.app`
+
+# where hyperb's sources are, for its web renderer
+hyperb := "../hyperb"
+
+# Build the server's pages into server/web, which the server embeds when it's built next: the
+# query view's app, and hyperb's web renderer, for the dashboard at /admin
+server-web:
+  #!/usr/bin/env bash
+  set -euo pipefail
+  target={{target_dir}}
+  out=server/web
+  rm -rf "$out" && mkdir -p "$out/query/pkg" "$out/admin/pkg"
+  # a wasm-bindgen CLI of the version a lockfile has, installed under target/ if it's not the one on the PATH
+  bindgen() {
+    local version=$(grep -A1 '^name = "wasm-bindgen"$' "$1" | sed -n 's/version = "\(.*\)"/\1/p')
+    if [ "$(wasm-bindgen --version 2>/dev/null | cut -d' ' -f2)" = "$version" ]; then
+      echo wasm-bindgen
+    else
+      [ -x "$target/tools/wasm-bindgen-$version/bin/wasm-bindgen" ] || cargo install --quiet wasm-bindgen-cli --version "$version" --locked --root "$target/tools/wasm-bindgen-$version" >&2
+      echo "$target/tools/wasm-bindgen-$version/bin/wasm-bindgen"
+    fi
+  }
+
+  # where a workspace builds to
+  target_of() { cargo metadata --format-version 1 --no-deps --manifest-path "$1" | sed -E 's/.*"target_directory":"([^"]*)".*/\1/'; }
+
+  # the query view
+  cargo build --release --manifest-path server/query/Cargo.toml --target {{wasm_target}}
+  $(bindgen server/query/Cargo.lock) --target web --no-typescript --out-dir "$out/query/pkg" "$(target_of server/query/Cargo.toml)/{{wasm_target}}/release/ribolita_query.wasm"
+  cp server/query/static/index.html "$out/query/"
+
+  # hyperb's web renderer, as its GitHub Pages build does: the wasm bundle, then the page its
+  # server renders, served under /admin
+  web={{hyperb}}/crates/web
+  hyperb_target=$(target_of "$web/Cargo.toml")
+  cargo build --locked --release --manifest-path "$web/Cargo.toml" --lib --no-default-features --features hydrate --target {{wasm_target}}
+  $(bindgen {{hyperb}}/Cargo.lock) --target web --no-typescript --out-dir "$out/admin/pkg" --out-name hyperb-web "$hyperb_target/{{wasm_target}}/release/hyperb_web.wasm"
+  cp "$web/style/main.css" "$out/admin/pkg/hyperb-web.css"
+  cp {{hyperb}}/assets/icon.svg "$out/admin/"
+  cargo build --locked --release --manifest-path "$web/Cargo.toml" --bin hyperb-web
+  LEPTOS_SITE_ADDR=127.0.0.1:3917 LEPTOS_RELOAD_PORT=3918 "$hyperb_target/release/hyperb-web" >/dev/null 2>&1 &
+  server=$!
+  trap 'kill $server 2>/dev/null' EXIT
+  for _ in $(seq 1 30); do curl -sf http://127.0.0.1:3917/ > "$out/admin/index.html" && break; sleep 1; done
+  test -s "$out/admin/index.html"
+  sed -i -e 's#"/pkg/#"/admin/pkg/#g' -e 's#"/icon.svg#"/admin/icon.svg#g' \
+    -e 's#("", "pkg", "hyperb-web", "hyperb-web_bg")#("/admin", "pkg", "hyperb-web", "hyperb-web_bg")#' "$out/admin/index.html"
+  ls -R "$out" | head -20

@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Query</title>
+<style>
+:root { --bg: #f6f6f4; --card: #fff; --text: #1c1c1a; --muted: #6b6b66; --line: #e2e2dc; --accent: #2e7d32; --error: #b3261e; --key: #6a3fa0; --string: #2e6b8a; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #151514; --card: #1f1f1d; --text: #e8e8e4; --muted: #9a9a94; --line: #33332f; --accent: #81c784; --error: #f2b8b5; --key: #c9a6f2; --string: #8ccbe8; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, sans-serif; }
+main { max-width: 56rem; margin: 0 auto; padding: 1.5rem 1rem 4rem; }
+h1 { margin: 0 0 1rem; font-size: 1.6rem; }
+label { display: flex; flex-direction: column; gap: .25rem; font-size: .8rem; color: var(--muted); }
+input, select, button { font: inherit; color: var(--text); background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: .45rem .6rem; }
+button { cursor: pointer; background: var(--accent); color: var(--bg); border: none; font-weight: 600; padding: .5rem 1rem; }
+.pickers, .query { display: flex; flex-wrap: wrap; gap: .75rem; align-items: end; margin-bottom: 1rem; }
+.grow { flex: 1 1 14rem; }
+.short { width: 6rem; }
+.tabs { display: flex; gap: .25rem; border-bottom: 1px solid var(--line); margin-bottom: 1rem; }
+.tabs button { background: none; color: var(--muted); border-radius: 0; border-bottom: 3px solid transparent; }
+.tabs button.on { color: var(--accent); border-color: var(--accent); }
+.result { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: .75rem 1rem; overflow-x: auto; }
+.entry { border-bottom: 1px solid var(--line); padding: .6rem 0; }
+.entry:last-child { border: none; }
+.entry header { display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
+.entry footer { font-size: .75rem; margin-top: .25rem; }
+ul { list-style: none; margin: 0; padding-left: 1.1rem; border-left: 1px solid var(--line); }
+details > summary { cursor: pointer; }
+.key { color: var(--key); }
+.string { color: var(--string); }
+.string::before, .string::after { content: '"'; color: var(--muted); }
+.scalar { font-family: ui-monospace, monospace; }
+.muted { color: var(--muted); }
+.mono { font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
+.error { color: var(--error); white-space: pre-wrap; }
+</style>
+<script type="module">
+  import init from "/query/pkg/ribolita_query.js";
+  init({ module_or_path: "/query/pkg/ribolita_query_bg.wasm" });
+</script>
+</head>
+<body></body>
+</html>

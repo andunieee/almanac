@@ -1,0 +1,27 @@
+[package]
+name = "ribolita_query"
+version = "0.1.0"
+edition = "2024"
+description = "The server's built-in query view: a page to browse the ledgers' states and entries, built to wasm by `just server-web`"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+leptos = { version = "0.8", features = ["csr"] }
+gloo-net = { version = "0.6", default-features = false, features = ["http", "json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+console_error_panic_hook = "0.1"
+js-sys = "0.3"
+# must be the version of the wasm-bindgen CLI that builds it
+wasm-bindgen = "=0.2.130"
+web-sys = { version = "0.3", features = ["Window", "Location"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+
+# its own workspace: built to wasm on its own, by `just server-web`
+[workspace]

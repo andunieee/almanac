@@ -6,6 +6,7 @@ mod store;
 mod store_mem;
 pub mod sync;
 mod ui;
+mod view;
 
 #[cfg(feature = "backend-libmdbx")]
 mod store_mdbx;
@@ -24,6 +25,7 @@ pub use run::{
 pub use store::{ReadTxn, Row, Store, Table, WriteTxn};
 pub use store_mem::MemStore;
 pub use ui::{UiError, UiOutput, UiSession, entry_values};
+pub use view::{DEFAULT_VIEW_FUEL, ViewError, ViewHost, ViewModule, ViewSource};
 
 #[cfg(feature = "backend-libmdbx")]
 pub use store_mdbx::MdbxStore;

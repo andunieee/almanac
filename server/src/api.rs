@@ -1,16 +1,19 @@
-//! The HTTP API, for what has no UI to go through: every request carries the server's API key
-//! (`<data dir>/api.key`) as `Authorization: Bearer <key>`. It acts as the server's peer does:
+//! The HTTP API, for what has no UI to go through: every request carries one of the API keys
+//! the dashboard makes as `Authorization: Bearer <key>`, which reaches every ledger or one, and
+//! may only read or write too. It acts as the server's peer does:
 //! entries made through it are the server's, signed with its key, and only the ledgers it leads
 //! can have their configs changed.
 
-use crate::errors::ApiError;
+use crate::{
+    errors::ApiError,
+    settings::{self, ApiKey},
+};
 use axum::{
     Json,
     body::Bytes,
     extract::{Path, Query, State as AxumState},
     http::{HeaderMap, header::AUTHORIZATION},
 };
-use rand::{RngCore, rngs::OsRng};
 use ribolita::{
     ApplyReport, Config, LedgerId, MdbxStore, Member, Modules, ProgramId, Query as EntriesQuery,
     Rule, RunEnvironment, RunError,
@@ -21,17 +24,16 @@ use ribolita_common::{
 };
 use ribolita_node::{Ledger, Library, net};
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::BTreeMap,
-    path::{Path as FsPath, PathBuf},
-    sync::Arc,
-};
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
 type Env = RunEnvironment<MdbxStore>;
 
 pub(crate) struct AppState {
     pub(crate) data_dir: PathBuf,
-    pub(crate) api_key: String,
+    pub(crate) settings: Arc<settings::Store>,
+    pub(crate) views: crate::views::Views,
+    /// where the dashboard answers over HTTP, on the same host
+    pub(crate) admin_port: u16,
     /// what the server goes by among peers
     pub(crate) name: String,
     pub(crate) library: Arc<Library<MdbxStore>>,
@@ -65,22 +67,6 @@ impl AppState {
             .get(&id)
             .ok_or_else(|| ApiError::not_found("ledger not found"))
     }
-}
-
-/// The server's API key, made up the first time.
-pub(crate) fn load_or_create_api_key(data_dir: &FsPath) -> anyhow::Result<String> {
-    let path = data_dir.join("api.key");
-    if let Ok(key) = std::fs::read_to_string(&path)
-        && !key.trim().is_empty()
-    {
-        return Ok(key.trim().to_string());
-    }
-    let mut bytes = [0u8; 32];
-    OsRng.fill_bytes(&mut bytes);
-    let key = to_hex(&bytes);
-    std::fs::write(&path, &key)?;
-    println!("made an API key, in {}", path.display());
-    Ok(key)
 }
 
 /// Runs blocking work (wasm, database access) on a ledger's environment off the async runtime.
@@ -182,7 +168,7 @@ pub(crate) async fn node(
     AxumState(state): AxumState<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    authorize(&headers, &state)?;
+    authorize(&headers, &state, None, false)?;
     Ok(Json(serde_json::json!({
         "id": state.node.node_id.to_string(),
         "name": state.name,
@@ -194,12 +180,16 @@ pub(crate) async fn ledgers(
     AxumState(state): AxumState<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<LedgerOutput>>, ApiError> {
-    authorize(&headers, &state)?;
+    let key = authorize(&headers, &state, None, false)?;
     Ok(Json(
         state
             .library
             .list()
             .iter()
+            .filter(|l| {
+                let id = l.id.to_hex();
+                key.ledgers.as_ref().is_none_or(|ls| ls.contains(&id))
+            })
             .map(|l| ledger_output(l))
             .collect(),
     ))
@@ -233,7 +223,7 @@ pub(crate) async fn found(
     Query(query): Query<FoundQuery>,
     wasm: Bytes,
 ) -> Result<Json<LedgerOutput>, ApiError> {
-    authorize(&headers, &state)?;
+    authorize(&headers, &state, None, true)?;
     let library = state.library.clone();
     let name = query.name.unwrap_or_default();
     let program = query
@@ -265,7 +255,7 @@ pub(crate) async fn add_peer(
     headers: HeaderMap,
     Json(request): Json<PeerRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    authorize(&headers, &state)?;
+    authorize(&headers, &state, None, true)?;
     let peer = request.peer.trim().to_string();
     net::parse_addr(&peer).map_err(|e| ApiError::bad_request(e.to_string()))?;
     let mut peers = state.saved_peers();
@@ -291,7 +281,7 @@ pub(crate) async fn join(
     headers: HeaderMap,
     Json(request): Json<JoinRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    authorize(&headers, &state)?;
+    authorize(&headers, &state, None, true)?;
     let ledger: LedgerId = ledger
         .parse()
         .map_err(|_| ApiError::bad_request("not a ledger id"))?;
@@ -338,7 +328,7 @@ pub(crate) async fn configure(
     headers: HeaderMap,
     Json(request): Json<ConfigRequest>,
 ) -> Result<Json<ConfigResponse>, ApiError> {
-    authorize(&headers, &state)?;
+    authorize(&headers, &state, Some(&ledger), true)?;
     if let Some(rule) = &request.rule {
         Rule::check(rule).map_err(|e| ApiError::bad_request(format!("the rule: {e}")))?;
     }
@@ -422,7 +412,7 @@ pub(crate) async fn add_program(
     Query(query): Query<AddProgramQuery>,
     wasm: Bytes,
 ) -> Result<Json<ProgramResponse>, ApiError> {
-    authorize(&headers, &state)?;
+    authorize(&headers, &state, Some(&ledger), true)?;
     let id = state.ledger(&ledger)?.id;
     let library = state.library.clone();
     let (program, report) =
@@ -446,7 +436,7 @@ pub(crate) async fn update_program(
     headers: HeaderMap,
     wasm: Bytes,
 ) -> Result<Json<ProgramResponse>, ApiError> {
-    authorize(&headers, &state)?;
+    authorize(&headers, &state, Some(&ledger), true)?;
     let found = state.ledger(&ledger)?;
     let (id, program) = (found.id, program_of(&found.config(), Some(&program))?);
     let library = state.library.clone();
@@ -470,7 +460,7 @@ pub(crate) async fn remove_program(
     Path((ledger, program)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    authorize(&headers, &state)?;
+    authorize(&headers, &state, Some(&ledger), true)?;
     let found = state.ledger(&ledger)?;
     let (id, program) = (found.id, program_of(&found.config(), Some(&program))?);
     let library = state.library.clone();
@@ -546,7 +536,7 @@ pub(crate) async fn entry(
     Query(query): Query<ProgramQuery>,
     Json(payload): Json<EntryRequest>,
 ) -> Result<Json<EntryResponse>, ApiError> {
-    authorize(&headers, &state)?;
+    authorize(&headers, &state, Some(&ledger), true)?;
     let found = state.ledger(&ledger)?;
     let (id, program) = (
         found.id,
@@ -582,7 +572,7 @@ pub(crate) async fn state(
     headers: HeaderMap,
     Query(query): Query<StateQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    authorize(&headers, &state)?;
+    authorize(&headers, &state, Some(&ledger), false)?;
     let path = query.path.unwrap_or_default();
     let program = program_of(&state.ledger(&ledger)?.config(), query.program.as_deref())?;
     let json_value = with_env(state, ledger, move |env| {
@@ -608,7 +598,7 @@ pub(crate) async fn entries(
     headers: HeaderMap,
     Query(query): Query<EntriesQueryParams>,
 ) -> Result<Json<Vec<EntryOutput>>, ApiError> {
-    authorize(&headers, &state)?;
+    authorize(&headers, &state, Some(&ledger), false)?;
     let query = if let Some(ids) = query.id {
         let ids = ids
             .split(',')
@@ -630,13 +620,36 @@ pub(crate) async fn entries(
     Ok(Json(entries.into_iter().map(entry_to_json).collect()))
 }
 
-fn authorize(headers: &HeaderMap, state: &AppState) -> Result<(), ApiError> {
+/// Checks the request's API key reaches `ledger` (every ledger when it's `None` and `write`,
+/// any when it's `None` otherwise), and may change things if it's to `write`.
+fn authorize(
+    headers: &HeaderMap,
+    state: &AppState,
+    ledger: Option<&str>,
+    write: bool,
+) -> Result<ApiKey, ApiError> {
     let token = bearer_token(headers)
         .ok_or_else(|| ApiError::unauthorized("missing Authorization header"))?;
-    if !constant_time_eq(token.as_bytes(), state.api_key.as_bytes()) {
-        return Err(ApiError::unauthorized("invalid api key"));
+    let key = state
+        .settings
+        .read()
+        .api_keys
+        .iter()
+        .find(|k| constant_time_eq(token.as_bytes(), k.key.as_bytes()))
+        .cloned()
+        .ok_or_else(|| ApiError::unauthorized("invalid api key"))?;
+    if write && !key.write {
+        return Err(ApiError::forbidden("this API key can only read"));
     }
-    Ok(())
+    let reaches = match (ledger, &key.ledgers) {
+        (_, None) => true,
+        (None, Some(_)) => !write,
+        (Some(ledger), Some(ledgers)) => ledgers.iter().any(|l| l == ledger),
+    };
+    if !reaches {
+        return Err(ApiError::forbidden("this API key doesn't reach that"));
+    }
+    Ok(key)
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {

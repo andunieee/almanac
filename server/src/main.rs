@@ -1,11 +1,16 @@
 //! A Ribolita peer that runs as a server: the same as the apps' (it holds ledgers, founds them or
-//! joins them, and syncs them with their other members over iroh), without a UI, and with an
-//! HTTP API on top (see `api`).
+//! joins them, and syncs them with their other members over iroh), without their UI. On top:
+//!
+//! - an HTTP API (see `api`), for programs, with the API keys its admins make;
+//! - views (see `views`): pages at `/v/<view>` that publish what the ledgers hold, open to
+//!   anyone or to some users, built in or wasm modules;
+//! - a dashboard (see `dashboard`), a hyperb app where its admins set all that up, kept in
+//!   `<data dir>/server.json` (see `settings`).
 
 use axum::{
     Router,
     extract::DefaultBodyLimit,
-    routing::{get, post, put},
+    routing::{any, get, post, put},
 };
 use ribolita::MdbxStore;
 use ribolita_node::{Library, net};
@@ -13,7 +18,11 @@ use serde::Deserialize;
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
 mod api;
+mod assets;
+mod dashboard;
 mod errors;
+mod settings;
+mod views;
 mod web;
 
 const MAX_WASM_SIZE: usize = 64 * 1024 * 1024;
@@ -32,6 +41,26 @@ struct Settings {
     /// what the server goes by among peers; the host's name if it's not given
     #[serde(default = "default_name")]
     name: String,
+    /// where the dashboard answers over HTTP, on the same host
+    #[serde(default = "default_admin_port")]
+    admin_port: u16,
+    /// serve the dashboard over iroh too
+    #[serde(default = "default_admin_iroh")]
+    admin_iroh: bool,
+    /// keys let in to the dashboard on top of its admins, comma-separated
+    #[serde(default)]
+    admins: String,
+    /// where the server is reached from outside, for the links it shows
+    #[serde(default)]
+    public_url: Option<String>,
+}
+
+fn default_admin_port() -> u16 {
+    7334
+}
+
+fn default_admin_iroh() -> bool {
+    true
 }
 
 fn default_data_dir() -> PathBuf {
@@ -56,7 +85,8 @@ fn default_name() -> String {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    // reads RIBOLITA_DATA_DIR, RIBOLITA_HOST, RIBOLITA_PORT, RIBOLITA_MDNS and RIBOLITA_NAME
+    // reads RIBOLITA_DATA_DIR, RIBOLITA_HOST, RIBOLITA_PORT, RIBOLITA_MDNS, RIBOLITA_NAME,
+    // RIBOLITA_ADMIN_PORT, RIBOLITA_ADMIN_IROH, RIBOLITA_ADMINS and RIBOLITA_PUBLIC_URL
     let settings: Settings = envy::prefixed("RIBOLITA_").from_env()?;
     let data_dir = settings.data_dir;
     std::fs::create_dir_all(&data_dir)?;
@@ -81,13 +111,63 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let state = Arc::new(api::AppState {
-        api_key: api::load_or_create_api_key(&data_dir)?,
+        settings: Arc::new(settings::Store::open(&data_dir)?),
+        views: views::Views::new(&data_dir)?,
+        admin_port: settings.admin_port,
         name: settings.name,
         peers_path: data_dir.join("peers"),
         data_dir,
         library,
         node,
     });
+    let settings_store = state.settings.clone();
+    for key in settings
+        .admins
+        .split(',')
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+    {
+        key.parse::<hyperserve::PublicKey>()
+            .map_err(|e| anyhow::anyhow!("RIBOLITA_ADMINS: {key}: {e}"))?;
+        settings_store
+            .change(|s| {
+                if !s.admins.iter().any(|a| a.key == key) {
+                    s.admins.push(settings::Admin {
+                        key: key.to_string(),
+                        name: String::new(),
+                    });
+                }
+                Ok(())
+            })
+            .map_err(anyhow::Error::msg)?;
+    }
+    let pairing = dashboard::Pairing::default();
+    if settings_store.read().admins.is_empty() {
+        let code = settings::random_hex(4).to_uppercase();
+        println!("no admins yet: open the dashboard and enter the setup code {code}");
+        *pairing.setup.lock().unwrap() = Some(code);
+    }
+    let admin_addr: SocketAddr = format!("{}:{}", settings.host, settings.admin_port).parse()?;
+    let identity = dashboard::identity(&state.data_dir)?;
+    let shared = Arc::new(dashboard::Shared {
+        state: state.clone(),
+        pairing,
+        http: format!("hyperb://{admin_addr}"),
+        iroh: settings
+            .admin_iroh
+            .then(|| format!("hyperb://{}", identity.public())),
+        public: settings
+            .public_url
+            .clone()
+            .map(|u| u.trim_end_matches('/').to_string())
+            .unwrap_or_else(|| format!("http://{addr}")),
+    });
+    let listener = std::net::TcpListener::bind(admin_addr)?;
+    tokio::spawn(dashboard::serve_http(listener, shared.clone()));
+    if settings.admin_iroh {
+        tokio::spawn(dashboard::serve_iroh(identity, shared.clone()));
+    }
+
     for peer in state.saved_peers() {
         state.node.cmd_tx.send(net::Cmd::Connect { peer }).ok();
     }
@@ -95,6 +175,9 @@ async fn main() -> anyhow::Result<()> {
 
     let app = Router::new()
         .route("/", get(web::index))
+        .route("/admin", get(web::admin))
+        .route("/admin/", get(web::admin))
+        .route("/admin/{*path}", get(web::admin_asset))
         .route(
             "/api/ledgers",
             get(api::ledgers)
@@ -103,21 +186,33 @@ async fn main() -> anyhow::Result<()> {
         )
         .route("/api/node", get(api::node))
         .route("/api/peers", post(api::add_peer))
-        .route("/api/:ledger/join", post(api::join))
-        .route("/api/:ledger/config", put(api::configure))
+        .route("/api/{ledger}/join", post(api::join))
+        .route("/api/{ledger}/config", put(api::configure))
         .route(
-            "/api/:ledger/programs",
+            "/api/{ledger}/programs",
             post(api::add_program).layer(DefaultBodyLimit::max(MAX_WASM_SIZE)),
         )
         .route(
-            "/api/:ledger/programs/:program",
+            "/api/{ledger}/programs/{program}",
             put(api::update_program)
                 .delete(api::remove_program)
                 .layer(DefaultBodyLimit::max(MAX_WASM_SIZE)),
         )
-        .route("/api/:ledger/entry", post(api::entry))
-        .route("/api/:ledger/state", get(api::state))
-        .route("/api/:ledger/entries", get(api::entries))
+        .route("/api/{ledger}/entry", post(api::entry))
+        .route("/api/{ledger}/state", get(api::state))
+        .route("/api/{ledger}/entries", get(api::entries))
+        .route(
+            "/v/{id}",
+            any(views::root).layer(DefaultBodyLimit::max(views::MAX_BODY)),
+        )
+        .route(
+            "/v/{id}/",
+            any(views::root).layer(DefaultBodyLimit::max(views::MAX_BODY)),
+        )
+        .route(
+            "/v/{id}/{*path}",
+            any(views::under).layer(DefaultBodyLimit::max(views::MAX_BODY)),
+        )
         .with_state(state);
 
     let listener = tokio::net::TcpListener::bind(addr).await?;

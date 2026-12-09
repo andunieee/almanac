@@ -5,6 +5,7 @@ pub mod rmp_json;
 pub mod state;
 pub mod ui;
 pub mod value;
+pub mod view;
 
 pub const ROW_COUNT_BYTES: usize = 4;
 pub const KEY_LEN_BYTES: usize = 2;

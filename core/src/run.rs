@@ -1006,6 +1006,16 @@ impl<S: Store + 'static> RunEnvironment<S> {
         found
     }
 
+    /// The rows of a program's state under the encoded key `prefix`, with keys relative to it:
+    /// what a program reading it there gets.
+    pub fn state_rows(&self, program: &ProgramId, prefix: &[u8]) -> anyhow::Result<Vec<Row>> {
+        self.runner(program)?;
+        Ok(stored_state(&self.db().read()?, program, prefix)?
+            .into_iter()
+            .map(|(k, v)| (k[prefix.len()..].to_vec(), v))
+            .collect())
+    }
+
     /// Reads a program's state under a dotted path (like `"items.3"`) as JSON. Missing paths
     /// are `null`.
     pub fn state_json(&self, program: &ProgramId, path: &str) -> anyhow::Result<serde_json::Value> {

@@ -1,7 +1,11 @@
 //! The server's page: a few lines of text saying what it is and where to go from here.
 
-use crate::{api::AppState, errors::ApiError};
-use axum::{extract::State as AxumState, response::Html};
+use crate::{api::AppState, assets, errors::ApiError};
+use axum::{
+    extract::{Path, RawQuery, State as AxumState},
+    http::{HeaderMap, header},
+    response::{Html, IntoResponse, Redirect, Response},
+};
 use maud::{DOCTYPE, html};
 use ribolita_common::entry::to_hex;
 use std::sync::Arc;
@@ -43,7 +47,8 @@ pub(crate) async fn index(
                     }
                 }
                 p { "This server is a peer like the Ribolita apps: add it in the app by its ticket, and a ledger's leader makes it a member to have it sync the ledger." }
-                p { "HTTP API, with the header " code { "Authorization: Bearer <key in " (data_dir) "/api.key>" } ":" }
+                p { "Its admins set it up in its dashboard: at " a href="/admin" { "/admin" } " in a web browser, or in any hyperb renderer at " code { "hyperb://<this host>:" (state.admin_port) } ". The views they publish are at " code { "/v/<view>" } "." }
+                p { "HTTP API, with the header " code { "Authorization: Bearer <an API key>" } " (the dashboard makes them, and " (data_dir) "/server.json keeps them):" }
                 ul {
                     li { code { "GET /api/node" } ": its id and ticket" }
                     li { code { "GET /api/ledgers" } }
@@ -61,4 +66,33 @@ pub(crate) async fn index(
         }
     };
     Ok(Html(markup.into_string()))
+}
+
+/// `/admin`: the dashboard, in a hyperb web renderer for browsers. It opens the dashboard on the
+/// host the page came from, unless it's asked for another address.
+pub(crate) async fn admin(
+    AxumState(state): AxumState<Arc<AppState>>,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+) -> Response {
+    if query
+        .as_deref()
+        .is_some_and(|q| q.contains("url=") || q.contains("link="))
+    {
+        return assets::serve("admin", "", "/admin");
+    }
+    let host = headers
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or("127.0.0.1");
+    // the host without its port; an IPv6 one keeps its brackets
+    let host = match host.rsplit_once(':') {
+        Some((name, port)) if !name.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => name,
+        _ => host,
+    };
+    Redirect::to(&format!("/admin/?url=hyperb://{host}:{}", state.admin_port)).into_response()
+}
+
+pub(crate) async fn admin_asset(Path(path): Path<String>) -> Response {
+    assets::serve("admin", &path, "/admin")
 }
