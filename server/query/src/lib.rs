@@ -8,6 +8,8 @@ use serde::Deserialize;
 use serde_json::Value;
 use wasm_bindgen::prelude::wasm_bindgen;
 
+mod ask;
+
 #[wasm_bindgen(start)]
 pub fn start() {
     console_error_panic_hook::set_once();
@@ -17,13 +19,16 @@ pub fn start() {
 #[derive(Clone, Debug, Default, Deserialize)]
 struct Catalog {
     title: String,
+    /// which built-in view this is: `query` or `ask`
+    #[serde(default)]
+    kind: String,
     ledgers: Vec<LedgerInfo>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
-struct LedgerInfo {
-    id: String,
-    name: String,
+pub(crate) struct LedgerInfo {
+    pub(crate) id: String,
+    pub(crate) name: String,
     programs: Vec<ProgramInfo>,
 }
 
@@ -34,7 +39,7 @@ struct ProgramInfo {
 }
 
 /// Where the view is served, `/v/<id>`, which its API is under.
-fn base() -> String {
+pub(crate) fn base() -> String {
     let path = web_sys::window()
         .and_then(|w| w.location().pathname().ok())
         .unwrap_or_default();
@@ -105,14 +110,24 @@ fn App() -> impl IntoView {
         }
     });
 
+    let asking = move || {
+        catalog
+            .get()
+            .and_then(Result::ok)
+            .is_some_and(|c| c.kind == "ask")
+    };
+
     view! {
-        <main>
+        <main class:wide=asking>
             <h1>{title}</h1>
             {move || match catalog.get() {
                 None => view! { <p class="muted">"Loading…"</p> }.into_any(),
                 Some(Err(err)) => view! { <p class="error">{err}</p> }.into_any(),
                 Some(Ok(catalog)) if catalog.ledgers.is_empty() => {
                     view! { <p class="muted">"There are no ledgers to query here."</p> }.into_any()
+                }
+                Some(Ok(catalog)) if catalog.kind == "ask" => {
+                    view! { <ask::Ask ledgers=catalog.ledgers/> }.into_any()
                 }
                 Some(Ok(_)) => view! {
                     <div class="pickers">

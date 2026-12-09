@@ -20,10 +20,16 @@ use std::{
 };
 
 /// The built-in views, which can be turned off but not deleted: their ids, and what they are.
-pub const BUILTIN_VIEWS: &[(&str, &str)] = &[(
-    "query",
-    "Browse the ledgers' states and entries, and query them",
-)];
+pub const BUILTIN_VIEWS: &[(&str, &str)] = &[
+    (
+        "query",
+        "Browse the ledgers' states and entries, and query them",
+    ),
+    (
+        "ask",
+        "Ask a model about a ledger: it answers in a chat, and draws on a canvas beside it",
+    ),
+];
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Settings {
@@ -143,6 +149,7 @@ impl View {
         match (self.title.trim().is_empty(), self.builtin()) {
             (false, _) => &self.title,
             (true, Some("query")) => "Ledgers",
+            (true, Some("ask")) => "Ask about the ledger",
             (true, _) => &self.id,
         }
     }
@@ -202,10 +209,11 @@ impl Store {
         if settings.secret.is_empty() {
             settings.secret = random_hex(32);
         }
-        for (id, _) in BUILTIN_VIEWS {
+        for (at, (id, _)) in BUILTIN_VIEWS.iter().enumerate() {
             if !settings.views.iter().any(|v| v.builtin() == Some(id)) {
+                // first, in their order
                 settings.views.insert(
-                    0,
+                    at.min(settings.views.len()),
                     View {
                         id: id.to_string(),
                         kind: ViewKind::Builtin(id.to_string()),
@@ -214,7 +222,8 @@ impl Store {
                         ledger: None,
                         program: None,
                         params: BTreeMap::new(),
-                        users: None,
+                        // asking spends on a model: nobody may until the admin says who
+                        users: (*id == "ask").then(Vec::new),
                         session_days: default_session_days(),
                     },
                 );
@@ -315,6 +324,9 @@ mod tests {
         assert_eq!(reopened.secret, settings.secret);
         assert!(verify_password(&reopened.users[0].password, "pw"));
         assert!(!verify_password(&reopened.users[0].password, "nope"));
-        assert_eq!(reopened.views.len(), 1);
+        assert_eq!(reopened.views.len(), BUILTIN_VIEWS.len());
+        // asking spends on a model: nobody may until the admin says who
+        assert_eq!(reopened.views[1].builtin(), Some("ask"));
+        assert_eq!(reopened.views[1].users, Some(Vec::new()));
     }
 }

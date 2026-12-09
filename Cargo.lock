@@ -6926,6 +6926,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "envy",
+ "futures-util",
  "gethostname",
  "hmac",
  "hypereffect 0.8.0",

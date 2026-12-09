@@ -19,6 +19,7 @@ use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
 mod ai;
 mod api;
+mod ask;
 mod assets;
 mod compile;
 mod dashboard;
@@ -125,6 +126,8 @@ async fn main() -> anyhow::Result<()> {
     let state = Arc::new(api::AppState {
         settings: Arc::new(settings::Store::open(&data_dir)?),
         views: views::Views::new(&data_dir)?,
+        asks: ask::Asks::default(),
+        llm: Arc::new(ai::llm::Client::new()),
         admin_port: settings.admin_port,
         name: settings.name,
         peers_path: data_dir.join("peers"),
@@ -173,7 +176,7 @@ async fn main() -> anyhow::Result<()> {
             .clone()
             .map(|u| u.trim_end_matches('/').to_string())
             .unwrap_or_else(|| format!("http://{addr}")),
-        llm: Arc::new(ai::llm::Client::new()),
+        llm: state.llm.clone(),
         sdk: settings.view_sdk.clone(),
     });
     let listener = std::net::TcpListener::bind(admin_addr)?;

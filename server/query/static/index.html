@@ -36,9 +36,30 @@ details > summary { cursor: pointer; }
 .muted { color: var(--muted); }
 .mono { font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
 .error { color: var(--error); white-space: pre-wrap; }
+/* the ask view: the canvas, and the chat beside it (below it on narrow screens) */
+main.wide { max-width: 78rem; }
+.ask { display: grid; grid-template-columns: minmax(0, 1fr) 22rem; gap: 1rem; align-items: start; }
+@media (max-width: 52rem) { .ask { grid-template-columns: minmax(0, 1fr); } }
+.canvas { min-width: 0; }
+.canvas .hint { padding: 2rem 0; text-align: center; }
+.canvas .he-root { --he-bg: var(--bg); --he-surface: var(--card); --he-text: var(--text); --he-muted: var(--muted); --he-line: var(--line); --he-accent: var(--accent); --he-on-accent: var(--bg); }
+.chat { position: sticky; top: 1rem; display: flex; flex-direction: column; gap: .5rem; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: .75rem; }
+.chat .said { max-height: 60vh; overflow-y: auto; display: flex; flex-direction: column; gap: .5rem; }
+.chat p.said { margin: 0; padding: .5rem .7rem; border-radius: 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.chat p.user { align-self: flex-end; background: var(--accent); color: var(--bg); max-width: 85%; }
+.chat p.assistant { background: var(--bg); max-width: 95%; }
+.chat p.error { color: var(--error); background: none; padding-inline: 0; }
+.chat form { display: flex; flex-direction: column; gap: .5rem; }
+.chat textarea { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: .5rem; resize: vertical; }
+.chat button { align-self: flex-end; }
+.chat button:disabled { opacity: .5; cursor: default; }
 </style>
+<link rel="stylesheet" href="/query/hypereffect-vanilla.css">
 <script type="module">
-  import init from "/query/pkg/ribolita_query.js";
+  // the canvas of the ask view is drawn by hypereffect-vanilla, which the app calls by this name
+  import * as hypereffectVanilla from "/query/hypereffect-vanilla.js";
+  window.hypereffectVanilla = hypereffectVanilla;
+  const { default: init } = await import("/query/pkg/ribolita_query.js");
   init({ module_or_path: "/query/pkg/ribolita_query_bg.wasm" });
 </script>
 </head>

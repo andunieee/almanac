@@ -233,7 +233,15 @@ async fn serve(
     let base = format!("/v/{}", view.id);
     let mut response = match view.kind.clone() {
         ViewKind::Builtin(builtin) => match builtin.as_str() {
-            "query" => query_view(&state, &view, &base, &path, uri.query()).await,
+            "query" | "ask" => {
+                let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+                match parts.as_slice() {
+                    ["api", "ask", rest @ ..] if builtin == "ask" => {
+                        crate::ask::serve(&state, &view, &user, rest, &method, &body).await
+                    }
+                    _ => query_view(&state, &view, &base, &path, uri.query()).await,
+                }
+            }
             _ => (StatusCode::NOT_FOUND, "No such view").into_response(),
         },
         ViewKind::Wasm(hash) => {
@@ -486,8 +494,12 @@ async fn query_view(
                     })
                 })
                 .collect();
-            axum::Json(serde_json::json!({ "title": view.title(), "ledgers": ledgers }))
-                .into_response()
+            axum::Json(serde_json::json!({
+                "title": view.title(),
+                "kind": view.builtin().unwrap_or("query"),
+                "ledgers": ledgers,
+            }))
+            .into_response()
         }
         ["api", ledger, what @ ("state" | "entries")] if allowed(ledger) => {
             let Some(ledger) = ledger_of(state, ledger) else {

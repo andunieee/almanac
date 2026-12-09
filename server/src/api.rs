@@ -32,6 +32,10 @@ pub(crate) struct AppState {
     pub(crate) data_dir: PathBuf,
     pub(crate) settings: Arc<settings::Store>,
     pub(crate) views: crate::views::Views,
+    /// the conversations of the `ask` views
+    pub(crate) asks: crate::ask::Asks,
+    /// talks to the providers of models
+    pub(crate) llm: Arc<crate::ai::llm::Client>,
     /// where the dashboard answers over HTTP, on the same host
     pub(crate) admin_port: u16,
     /// what the server goes by among peers

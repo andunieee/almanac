@@ -601,6 +601,21 @@ impl Dashboard {
                     .bind(format!("{at}.params")),
             );
         }
+        if view.builtin() == Some("ask") {
+            children.push(
+                vtree::select(el("model"))
+                    .label("The model that answers")
+                    .options(self.model_options(settings))
+                    .bind(format!("{at}.model")),
+            );
+            children.push(
+                vtree::input(el("about"))
+                    .label("What it should know about the ledger")
+                    .variant("multiline")
+                    .placeholder("What the entries mean, how amounts are written…")
+                    .bind(format!("{at}.about")),
+            );
+        }
         children.push(
             vtree::checkbox(el("anyone"))
                 .label("Anyone may open it")
@@ -798,6 +813,13 @@ impl Dashboard {
                 if view.enabled && view.ledger.is_none() {
                     return Err("Pick its ledger before publishing it.".to_string());
                 }
+            }
+            if view.builtin() == Some("ask") {
+                view.params = [("model", field("model")), ("about", field("about"))]
+                    .into_iter()
+                    .filter(|(_, value)| !value.is_empty())
+                    .map(|(name, value)| (name.to_string(), value))
+                    .collect();
             }
             view.users = (!flag(action, &format!("{at}.anyone"))).then_some(users);
             view.session_days = field("days").parse().unwrap_or(7).clamp(1, 366);
@@ -1250,6 +1272,8 @@ fn view_fields(view: &View, users: &[User]) -> Value {
         "anyone": view.users.is_none(),
         "users": checked,
         "days": view.session_days,
+        "model": view.params.get("model").cloned().unwrap_or_default(),
+        "about": view.params.get("about").cloned().unwrap_or_default(),
         "module": [],
         "confirm": false,
     })
@@ -1699,6 +1723,20 @@ impl Dashboard {
                 vtree::list("writer-log").children(log),
                 notice("writer-result", "writer.result"),
             ])
+    }
+
+    /// Every model of every provider, for a view to answer with: `<provider URL> <model>`.
+    fn model_options(&self, settings: &settings::Settings) -> Value {
+        let mut options = vec![json!({ "value": "", "label": "The one the dashboard uses" })];
+        for provider in &settings.ai.providers {
+            for model in provider.choices() {
+                options.push(json!({
+                    "value": format!("{} {model}", provider.base_url),
+                    "label": format!("{} › {model}", provider.name()),
+                }));
+            }
+        }
+        Value::Array(options)
     }
 
     fn write_view(&mut self, out: &mut Outbox, action: &Action) {
