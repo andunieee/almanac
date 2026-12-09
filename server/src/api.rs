@@ -31,6 +31,8 @@ type Env = RunEnvironment<MdbxStore>;
 pub(crate) struct AppState {
     pub(crate) data_dir: PathBuf,
     pub(crate) api_key: String,
+    /// what the server goes by among peers
+    pub(crate) name: String,
     pub(crate) library: Arc<Library<MdbxStore>>,
     pub(crate) node: net::Handle,
     /// the peers to keep connected to, one ticket or node id per line
@@ -166,6 +168,7 @@ pub(crate) async fn node(
     authorize(&headers, &state)?;
     Ok(Json(serde_json::json!({
         "id": state.node.node_id.to_string(),
+        "name": state.name,
         "ticket": state.node.ticket(),
     })))
 }
@@ -200,7 +203,8 @@ pub(crate) async fn found(
     authorize(&headers, &state)?;
     let library = state.library.clone();
     let name = query.name.unwrap_or_default();
-    let ledger = tokio::task::spawn_blocking(move || library.found(&name, wasm.to_vec()))
+    let me = state.name.clone();
+    let ledger = tokio::task::spawn_blocking(move || library.found(&name, &me, wasm.to_vec()))
         .await
         .map_err(ApiError::internal_anyhow)?
         .map_err(library_error)?;
@@ -329,13 +333,14 @@ pub(crate) async fn configure(
                 }
                 if let Some(leader) = leader {
                     // the leader steps down to a member
-                    let old = c.leader;
-                    c.members.retain(|m| m.key != leader && m.key != old);
+                    c.leader = leader;
+                }
+                // the leader is always a member
+                if !c.members.iter().any(|m| m.key == c.leader) {
                     c.members.push(Member {
-                        key: old,
+                        key: c.leader,
                         name: String::new(),
                     });
-                    c.leader = leader;
                 }
             },
             None,

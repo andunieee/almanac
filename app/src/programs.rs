@@ -1,7 +1,7 @@
 //! The ledgers this device holds: programs' logs, which their members share. Each has its own
 //! entries, synced with its other members, and a leader who picks the program everybody runs,
-//! who the members are, and the rule that says who may write what. Only the leader changes
-//! those; everyone else follows.
+//! who the members are (and what they're called), and the rule that says who may write what.
+//! Only the leader changes those; everyone else follows.
 
 use app_core::{PeerView, ProgramView};
 use freya::prelude::*;
@@ -171,6 +171,7 @@ impl Component for ProgramCard {
         let members = program
             .members
             .iter()
+            .filter(|m| !m.leader)
             .map(|m| {
                 if m.name.is_empty() {
                     m.short.clone()
@@ -197,7 +198,7 @@ impl Component for ProgramCard {
             ))
             .child(small(
                 if program.leads {
-                    "This device leads it.".to_string()
+                    format!("This device ({}) leads it.", program.leader)
                 } else {
                     format!("Led by {}.", program.leader)
                 },
@@ -274,7 +275,7 @@ impl Component for Members {
         rect()
             .width(Size::fill())
             .spacing(6.)
-            .children(program.members.iter().map(|member| {
+            .children(program.members.iter().filter(|m| !m.leader).map(|member| {
                 let (model, id, peer) = (model.clone(), program.id.clone(), member.id.clone());
                 let (lead_model, lead_id, lead_peer) = (model.clone(), id.clone(), peer.clone());
                 button_row()
@@ -306,7 +307,7 @@ impl Component for Members {
             })
             .children(others.iter().map(|peer| {
                 let (model, id, key) = (model.clone(), program.id.clone(), peer.id.clone());
-                let name = peer.label.clone();
+                let name = peer.name.clone();
                 button_row()
                     .child(
                         label()
@@ -321,7 +322,7 @@ impl Component for Members {
                     .child(
                         Btn::new("Add")
                             .text()
-                            .on_press(move |()| problem.set(model.add_member(&id, &key, &name))),
+                            .on_press(move |()| problem.set(model.add_member(&id, &key, ""))),
                     )
                     .into_element()
             }))

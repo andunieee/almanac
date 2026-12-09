@@ -1,10 +1,14 @@
-//! What differs between the desktop and Android: where data lives, the system bars, Bluetooth's
-//! permissions, picking files, scanning codes, the clipboard, the Back key.
+//! What differs between the desktop and Android: where data lives, what the device is called,
+//! the system bars, Bluetooth's permissions, VPNs, picking files, the camera, the clipboard, the
+//! Back key.
 
 use freya::prelude::*;
 
 #[cfg(target_os = "android")]
 pub mod android;
+#[cfg(target_os = "android")]
+pub mod camera;
+pub mod qr;
 
 /// Room taken by the system bars and the keyboard, in logical pixels. Zero on the desktop.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -37,6 +41,33 @@ pub fn data_dir() -> Option<String> {
     return Some(android::files_dir().to_string_lossy().into_owned());
     #[cfg(not(target_os = "android"))]
     None
+}
+
+/// What the device is called, which it goes by among peers until it's renamed: its name in the
+/// system's settings on Android, the host's name elsewhere.
+pub async fn device_name() -> String {
+    #[cfg(target_os = "android")]
+    {
+        android::request("device_name", &[])
+            .await
+            .map(|name| String::from_utf8_lossy(&name).into_owned())
+            .unwrap_or_default()
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        gethostname::gethostname().to_string_lossy().into_owned()
+    }
+}
+
+/// Whether a VPN carries this device's traffic: peers on the local network can't be found nor
+/// reached then, unless the VPN lets the app's traffic out (on Android; never elsewhere).
+pub async fn vpn() -> bool {
+    #[cfg(target_os = "android")]
+    {
+        matches!(android::request("vpn", &[]).await.as_deref(), Ok([1]))
+    }
+    #[cfg(not(target_os = "android"))]
+    false
 }
 
 /// Whether to reach peers nearby over Bluetooth: on Android, once the user granted it (and the
@@ -84,21 +115,9 @@ pub async fn pick_program() -> Option<(String, Vec<u8>)> {
     }
 }
 
-/// Whether [`scan_code`] can do anything here.
+/// Whether there's a camera to scan codes with (see `crate::scan`).
 pub fn can_scan() -> bool {
     cfg!(target_os = "android")
-}
-
-/// Scans a QR code with the camera: what it says, or why not ("cancelled" if the user
-/// backed out).
-pub async fn scan_code() -> Result<String, String> {
-    #[cfg(target_os = "android")]
-    {
-        let data = android::request("scan", &[]).await?;
-        Ok(String::from_utf8_lossy(&data).into_owned())
-    }
-    #[cfg(not(target_os = "android"))]
-    Err("there's no camera to scan with here".into())
 }
 
 pub fn copy(text: String) {

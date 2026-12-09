@@ -39,18 +39,19 @@ impl PartialEq for Model {
 /// Fetched again after each of these, which the app reports from its own threads.
 pub type Changes = mpsc::UnboundedReceiver<()>;
 
-/// Opens the app's data under `data_dir` (or the platform's place for it). The receiver hears
-/// when the views changed on their own.
+/// Opens the app's data under `data_dir` (or the platform's place for it); the device goes by
+/// `device_name` until it's renamed. The receiver hears when the views changed on their own.
 pub fn open(
     data_dir: Option<String>,
+    device_name: String,
     bluetooth: bool,
 ) -> Result<(Arc<RibolitaApp>, Changes), String> {
     let (tx, rx) = mpsc::unbounded();
     let listener = move || {
         let _ = tx.unbounded_send(());
     };
-    let app =
-        RibolitaApp::open(data_dir, bluetooth, Arc::new(listener)).map_err(|e| e.to_string())?;
+    let app = RibolitaApp::open(data_dir, device_name, bluetooth, Arc::new(listener))
+        .map_err(|e| e.to_string())?;
     Ok((app, rx))
 }
 
@@ -172,12 +173,18 @@ impl Model {
         self.attempt(|a| a.fetch_program(peer.into(), id.into()))
     }
 
-    pub fn add_peer(&self, address: &str, label: &str) -> Option<String> {
-        self.attempt(|a| a.add_peer(address.into(), label.into()))
+    pub fn add_peer(&self, address: &str) -> Option<String> {
+        self.attempt(|a| a.add_peer(address.into()))
     }
 
-    pub fn rename_peer(&self, id: &str, label: &str) -> Option<String> {
-        self.attempt(|a| a.rename_peer(id.into(), label.into()))
+    /// Renames this device.
+    pub fn rename(&self, name: &str) -> Option<String> {
+        self.attempt(|a| a.rename(name.into()))
+    }
+
+    /// Names a peer in the ledgers this device leads.
+    pub fn name_peer(&self, id: &str, name: &str) -> Option<String> {
+        self.attempt(|a| a.name_peer(id.into(), name.into()))
     }
 
     pub fn forget_peer(&self, id: &str) -> Option<String> {

@@ -1,6 +1,6 @@
 package ribolita.android;
 
-/** The native side (app/src/platform/android.rs). */
+/** The native side (app/src/platform/android.rs and camera.rs). */
 public final class Native {
     private Native() {}
 
@@ -9,4 +9,10 @@ public final class Native {
 
     /** Room taken by the system bars and the keyboard, in logical pixels. */
     static native void insets(float left, float top, float right, float bottom);
+
+    /** A camera frame: RGBA8888, `rowStride` bytes a row, to be turned `rotation` degrees. */
+    static native void cameraFrame(java.nio.ByteBuffer buffer, int width, int height, int rowStride, int rotation);
+
+    /** Why the camera can't be used. */
+    static native void cameraError(String message);
 }

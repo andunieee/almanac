@@ -26,6 +26,7 @@ use ribolita_node::{
 pub type Library = ribolita_node::Library<RedbStore>;
 pub type Program = ribolita_node::Ledger<RedbStore>;
 use std::{
+    collections::HashSet,
     path::PathBuf,
     sync::{Arc, Mutex, mpsc},
     thread,
@@ -102,11 +103,11 @@ pub struct ProgramView {
     pub version: u64,
     /// this device leads it: it changes its config
     pub leads: bool,
-    /// who does, as a member's name or a few characters of its id
+    /// who does, by name or a few characters of its id
     pub leader: String,
     /// the CEL expression that says who may write what
     pub rule: String,
-    /// who syncs it, besides the leader
+    /// who syncs it, the leader first
     pub members: Vec<MemberView>,
 }
 
@@ -114,7 +115,9 @@ pub struct ProgramView {
 pub struct MemberView {
     pub id: String,
     pub short: String,
+    /// the name the leader gave it, or else what it calls itself; empty if neither is known
     pub name: String,
+    pub leader: bool,
     pub is_me: bool,
 }
 
@@ -136,8 +139,10 @@ pub struct EntryView {
     pub deleted: bool,
     /// why the program rejected it, in which case it has no effect
     pub failure: Option<String>,
-    /// who made the newest version (a peer's key prefix), and whether that's this device
+    /// who made the newest version (a peer's key prefix), its name if it's known, and whether
+    /// that's this device
     pub author: String,
+    pub author_name: String,
     pub author_is_me: bool,
 }
 
@@ -154,9 +159,11 @@ pub struct VersionView {
     pub values: String,
     pub deleted: bool,
     pub author: String,
+    pub author_name: String,
     pub author_is_me: bool,
     /// the peer it was received from (this device for the versions made here)
     pub from: String,
+    pub from_name: String,
     pub from_is_me: bool,
     pub stored_text: String,
     /// it's the entry (the newest version)
@@ -166,6 +173,8 @@ pub struct VersionView {
 /// The peers screen.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PeersView {
+    /// what this device goes by
+    pub name: String,
     /// this device's id, and a ticket with its addresses too, which others can connect to
     pub node_id: String,
     pub ticket: String,
@@ -192,22 +201,36 @@ pub struct PeerView {
     pub id: String,
     /// a few characters of the id
     pub short: String,
-    pub label: String,
+    /// the name a leader gave it (in the open ledger first), or else what it calls itself;
+    /// empty if neither is known
+    pub name: String,
+    /// what it calls itself, if it said
+    pub calls_itself: String,
+    /// this device leads a ledger it's a member of, so it names it for every member
+    pub nameable: bool,
     pub connected: bool,
     /// how the connection goes: "direct", "relay", "bluetooth", or "" when unknown
     pub via: String,
     /// where it was seen around: "local network", "bluetooth"
     pub around: Vec<String>,
-    /// the names of the programs it has too, which sync
+    /// the names of the ledgers here it's a member of, which it syncs
     pub shared: Vec<String>,
+    /// the ledgers this device leads that it isn't a member of, which it could be added to
+    pub addable: Vec<LedgerRef>,
     /// the ledgers it shares with this device that this device doesn't have yet
     pub offers: Vec<OfferView>,
-    /// kept connected (the user added it)
+    /// kept connected (the user added it, or it's a member of a ledger here)
     pub kept: bool,
     pub blocked: bool,
     pub last_sync: String,
     /// why it couldn't be reached, last time it wasn't
     pub problem: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LedgerRef {
+    pub id: String,
+    pub name: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -221,6 +244,8 @@ pub struct OfferView {
 pub struct NearbyView {
     pub id: String,
     pub short: String,
+    /// what it calls itself, if it said
+    pub name: String,
     pub around: Vec<String>,
     /// the names of the programs it advertises that this device has too
     pub shared: Vec<String>,
@@ -258,9 +283,13 @@ struct Shared {
     book: Arc<Mutex<PeerBook>>,
     node: net::Handle,
     me: PeerPrefix,
+    /// what this device goes by
+    name: Mutex<String>,
     bluetooth: bool,
     current: Mutex<Option<Current>>,
     status: Mutex<String>,
+    /// the ledgers being joined, so each is asked for once
+    joining: Mutex<HashSet<LedgerId>>,
     listener: Arc<dyn AppListener>,
 }
 
@@ -326,7 +355,8 @@ impl Shared {
     /// Founds a ledger running `wasm`, which this device leads.
     fn found(self: &Arc<Self>, name: &str, wasm: Vec<u8>) -> Result<Arc<Program>, AppError> {
         let had_any = !self.library.list().is_empty();
-        let program = self.library.found(name, wasm)?;
+        let me = lock(&self.name).clone();
+        let program = self.library.found(name, &me, wasm)?;
         self.cmd(net::Cmd::LedgersChanged).ok();
         if !had_any {
             self.select(Some(program.clone()));
@@ -348,6 +378,39 @@ impl Shared {
         Ok(report.failed.len())
     }
 
+    /// What `peer` goes by here: the name a leader gave it (in the open ledger first), or
+    /// else what it calls itself.
+    fn name_of_peer(&self, peer: &PublicKey) -> Option<String> {
+        let key = peer.as_bytes();
+        let current = self.current().map(|(p, _)| p);
+        let given = current
+            .into_iter()
+            .chain(self.library.list())
+            .find_map(|l| l.config().name_of(key).map(str::to_string))
+            .filter(|name| !name.is_empty());
+        given.or_else(|| lock(&self.book).name_of(peer).map(str::to_string))
+    }
+
+    /// The name of whom a version records (by its key prefix), if it's known.
+    fn name_of_prefix(&self, prefix: &PeerPrefix) -> String {
+        if *prefix == self.me {
+            return lock(&self.name).clone();
+        }
+        let keys = self
+            .library
+            .list()
+            .iter()
+            .flat_map(|l| l.config().members)
+            .map(|m| m.key)
+            .chain(lock(&self.book).saved.iter().map(|p| *p.id.as_bytes()))
+            .collect::<Vec<_>>();
+        keys.into_iter()
+            .find(|key| PeerPrefix::of(key) == *prefix)
+            .and_then(|key| PublicKey::from_bytes(&key).ok())
+            .and_then(|key| self.name_of_peer(&key))
+            .unwrap_or_default()
+    }
+
     /// A ledger's config changed: its UI may run another module, or another rule.
     fn reconfigured(self: &Arc<Self>, id: &LedgerId) {
         if let Some((current, _)) = self.current()
@@ -365,16 +428,22 @@ pub struct RibolitaApp {
 impl RibolitaApp {
     /// Opens the app's data (under `data_dir`, or the platform's place for it), and starts the
     /// selected ledger's UI and the sync node. The first time, it founds a ledger running the
-    /// program built in.
+    /// program built in. The device goes by `device_name` until it's renamed.
     /// With `bluetooth`, peers nearby are reached over Bluetooth too, when the build has it
     /// (on Android, blew must have the JVM, with the permissions granted).
     pub fn open(
         data_dir: Option<String>,
+        device_name: String,
         bluetooth: bool,
         listener: Arc<dyn AppListener>,
     ) -> Result<Arc<Self>, AppError> {
         let data_dir = data_dir.map(PathBuf::from).unwrap_or_else(default_data_dir);
         let secret = net::load_or_create_secret(&data_dir)?;
+        let name = std::fs::read_to_string(data_dir.join("name"))
+            .map(|n| n.trim().to_string())
+            .ok()
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| device_name.trim().to_string());
         let me = net::prefix_of(&secret.public());
         let ledgers = data_dir.join("ledgers");
         let first_time = !ledgers.exists();
@@ -385,11 +454,12 @@ impl RibolitaApp {
             lock(&book).note(problem);
         }
         if first_time {
-            library.found(PROGRAM_NAME, WASM.to_vec())?;
+            library.found(PROGRAM_NAME, &name, WASM.to_vec())?;
         }
 
         let bluetooth = bluetooth && cfg!(feature = "ble");
         let options = net::Options {
+            name: name.clone(),
             mdns: true,
             ble: bluetooth,
         };
@@ -404,6 +474,8 @@ impl RibolitaApp {
             book: book.clone(),
             node,
             me,
+            name: Mutex::new(name),
+            joining: Mutex::default(),
             bluetooth,
             current: Mutex::new(None),
             status: Mutex::new(String::new()),
@@ -536,15 +608,22 @@ impl RibolitaApp {
         Ok(rejected as u32)
     }
 
-    /// Makes a peer a member of a ledger, as its leader: it syncs it from then on. `name` is
-    /// what rules know it by.
+    /// Makes a peer a member of a ledger, as its leader: it syncs it from then on. It's known
+    /// by `name`, or else by what it calls itself, to rules and every member.
     pub fn add_member(&self, id: String, peer: String, name: String) -> Result<(), AppError> {
-        let key = *parse_peer(&peer)?.as_bytes();
+        let peer = parse_peer(&peer)?;
+        let key = *peer.as_bytes();
         let ledger = parse_program(&id)?;
         if self.program(&id)?.config().is_member(&key) {
             return Err(failed("It's a member already."));
         }
-        let name = name.trim().to_string();
+        let name = match name.trim() {
+            "" => lock(&self.shared.book)
+                .name_of(&peer)
+                .unwrap_or_default()
+                .to_string(),
+            name => name.to_string(),
+        };
         self.shared
             .reconfigure(&ledger, |c| c.members.push(Member { key, name }), None)?;
         Ok(())
@@ -553,6 +632,11 @@ impl RibolitaApp {
     /// Takes a member out of a ledger, as its leader: it doesn't sync it anymore.
     pub fn remove_member(&self, id: String, peer: String) -> Result<(), AppError> {
         let key = *parse_peer(&peer)?.as_bytes();
+        if self.program(&id)?.config().leader == key {
+            return Err(failed(
+                "The leader can't be taken out: make another member leader first.",
+            ));
+        }
         self.shared.reconfigure(
             &parse_program(&id)?,
             |c| c.members.retain(|m| m.key != key),
@@ -561,28 +645,89 @@ impl RibolitaApp {
         Ok(())
     }
 
-    /// Hands a ledger to one of its members, who leads it from then on; this device becomes a
+    /// Hands a ledger to one of its members, who leads it from then on; this device stays a
     /// member.
     pub fn hand_over(&self, id: String, peer: String) -> Result<(), AppError> {
         let key = *parse_peer(&peer)?.as_bytes();
         let program = self.program(&id)?;
-        let config = program.config();
-        if config.name_of(&key).is_none() {
+        if program.config().name_of(&key).is_none() {
             return Err(failed("Only a member can lead it."));
         }
-        let me = config.leader;
-        self.shared.reconfigure(
-            &program.id,
-            |c| {
-                c.members.retain(|m| m.key != key);
-                c.members.push(Member {
-                    key: me,
-                    name: String::new(),
-                });
-                c.leader = key;
-            },
-            None,
-        )?;
+        self.shared
+            .reconfigure(&program.id, |c| c.leader = key, None)?;
+        Ok(())
+    }
+
+    /// Names a peer in every ledger this device leads that it's a member of: every member sees
+    /// it by that name.
+    pub fn name_peer(&self, peer: String, name: String) -> Result<(), AppError> {
+        let key = *parse_peer(&peer)?.as_bytes();
+        let name = name.trim().to_string();
+        if name.is_empty() {
+            return Err(failed("The name can't be empty."));
+        }
+        let me = *self.shared.node.node_id.as_bytes();
+        let led = self
+            .shared
+            .library
+            .list()
+            .into_iter()
+            .filter(|l| {
+                let config = l.config();
+                config.leader == me && config.is_member(&key)
+            })
+            .collect::<Vec<_>>();
+        if led.is_empty() {
+            return Err(failed(
+                "Only the leader of a ledger it's a member of names it.",
+            ));
+        }
+        for ledger in led {
+            if ledger.config().name_of(&key) == Some(name.as_str()) {
+                continue;
+            }
+            self.shared.reconfigure(
+                &ledger.id,
+                |c| match c.members.iter_mut().find(|m| m.key == key) {
+                    Some(member) => member.name = name.clone(),
+                    // the leader, where the config doesn't list it as a member too
+                    None => c.members.push(Member {
+                        key,
+                        name: name.clone(),
+                    }),
+                },
+                None,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// What this device goes by.
+    pub fn name(&self) -> String {
+        lock(&self.shared.name).clone()
+    }
+
+    /// Renames this device: peers see it by the new name, unless a leader named it otherwise.
+    /// In the ledgers it leads, it's named so too.
+    pub fn rename(&self, name: String) -> Result<(), AppError> {
+        let name = name.trim().to_string();
+        if name.is_empty() {
+            return Err(failed("The name can't be empty."));
+        }
+        std::fs::write(self.shared.data_dir.join("name"), &name)
+            .map_err(|e| failed(format!("Couldn't save the name: {e}")))?;
+        *lock(&self.shared.name) = name.clone();
+        self.shared.cmd(net::Cmd::Rename { name: name.clone() })?;
+        let me = self.shared.node.node_id.to_string();
+        if self
+            .shared
+            .library
+            .list()
+            .iter()
+            .any(|l| l.config().leader == *self.shared.node.node_id.as_bytes())
+        {
+            self.name_peer(me, name)?;
+        }
         Ok(())
     }
 
@@ -636,6 +781,7 @@ impl RibolitaApp {
                     deleted: entry.void,
                     failure: raw.failure,
                     author: entry.author.to_hex(),
+                    author_name: self.shared.name_of_prefix(&entry.author),
                     author_is_me: entry.author == self.shared.me,
                 }
             })
@@ -728,22 +874,43 @@ impl RibolitaApp {
             around
         };
 
-        let mut known: Vec<PeerView> = book
-            .saved
-            .iter()
-            .map(|peer| {
-                let via = connected.get(&peer.id);
-                let shared_programs: Vec<String> = book
-                    .catalogs
-                    .get(&peer.id)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|p| shared.library.get(&p.id).map(|p| p.name()))
-                    .collect();
+        // those added or met, and the members of the ledgers here, connected or not
+        let me = shared.node.node_id;
+        let programs = shared.library.list();
+        let configs: Vec<ribolita::Config> = programs.iter().map(|p| p.config()).collect();
+        let mut ids: Vec<PublicKey> = book.saved.iter().map(|p| p.id).collect();
+        for config in &configs {
+            for member in &config.members {
+                if let Ok(key) = PublicKey::from_bytes(&member.key)
+                    && key != me
+                    && !ids.contains(&key)
+                {
+                    ids.push(key);
+                }
+            }
+        }
+        let calls_itself = |id: &PublicKey| book.name_of(id).unwrap_or_default().to_string();
+        let current = shared.current().map(|(p, _)| p.id);
+        let mut known: Vec<PeerView> = ids
+            .into_iter()
+            .map(|id| {
+                let saved = book.get(&id);
+                let key = id.as_bytes();
+                let via = connected.get(&id);
+                let member_of: Vec<&ribolita::Config> =
+                    configs.iter().filter(|c| c.is_member(key)).collect();
+                // the open ledger's leader names it first
+                let given = member_of
+                    .iter()
+                    .filter(|c| Some(c.ledger) == current)
+                    .chain(member_of.iter())
+                    .find_map(|c| c.name_of(key).filter(|n| !n.is_empty()));
                 PeerView {
-                    id: peer.id.to_string(),
-                    short: peer.id.fmt_short().to_string(),
-                    label: peer.label.clone(),
+                    id: id.to_string(),
+                    short: id.fmt_short().to_string(),
+                    name: given.map_or_else(|| calls_itself(&id), str::to_string),
+                    calls_itself: calls_itself(&id),
+                    nameable: member_of.iter().any(|c| c.leader == *me.as_bytes()),
                     connected: via.is_some(),
                     via: match via {
                         Some(Some(net::Via::Direct)) => "direct",
@@ -752,10 +919,18 @@ impl RibolitaApp {
                         _ => "",
                     }
                     .into(),
-                    around: around(&peer.id),
-                    shared: shared_programs,
+                    around: around(&id),
+                    shared: member_of.iter().map(|c| ledger_name(c)).collect(),
+                    addable: configs
+                        .iter()
+                        .filter(|c| c.leader == *me.as_bytes() && !c.is_member(key))
+                        .map(|c| LedgerRef {
+                            id: c.ledger.to_hex(),
+                            name: ledger_name(c),
+                        })
+                        .collect(),
                     offers: book
-                        .offers(&peer.id, |offer| shared.library.contains(&offer.id))
+                        .offers(&id, |offer| shared.library.contains(&offer.id))
                         .into_iter()
                         .map(|p| OfferView {
                             id: p.id.to_hex(),
@@ -763,18 +938,18 @@ impl RibolitaApp {
                             size: p.size,
                         })
                         .collect(),
-                    kept: peer.dial,
-                    blocked: peer.blocked,
+                    kept: saved.is_some_and(|p| p.dial) || !member_of.is_empty(),
+                    blocked: saved.is_some_and(|p| p.blocked),
                     last_sync: book
                         .last_sync
-                        .get(&peer.id)
+                        .get(&id)
                         .map(|t| local_time(*t))
                         .unwrap_or_default(),
-                    problem: book.problems.get(&peer.id).cloned().unwrap_or_default(),
+                    problem: book.problems.get(&id).cloned().unwrap_or_default(),
                 }
             })
             .collect();
-        known.sort_by_key(|p| (!p.connected, p.blocked, p.label.is_empty(), p.label.clone()));
+        known.sort_by_key(|p| (!p.connected, p.blocked, p.name.is_empty(), p.name.clone()));
 
         let mut nearby: Vec<NearbyView> = book
             .nearby
@@ -785,6 +960,7 @@ impl RibolitaApp {
                 NearbyView {
                     id: id.to_string(),
                     short: id.fmt_short().to_string(),
+                    name: found.name.clone(),
                     around: around(id),
                     shared: shared_names,
                     others,
@@ -794,6 +970,7 @@ impl RibolitaApp {
         nearby.sort_by_key(|n| (n.shared.is_empty(), n.id.clone()));
 
         PeersView {
+            name: lock(&shared.name).clone(),
             node_id: shared.node.node_id.to_string(),
             qr: qr(&ticket),
             ticket,
@@ -806,7 +983,7 @@ impl RibolitaApp {
 
     /// Adds a peer by its ticket or node id (or one found around), and keeps it connected,
     /// syncing the ledgers both are members of.
-    pub fn add_peer(&self, address: String, label: String) -> Result<(), AppError> {
+    pub fn add_peer(&self, address: String) -> Result<(), AppError> {
         let address = address.trim().to_string();
         if address.is_empty() {
             return Err(failed("Which peer? Enter its ticket or node id."));
@@ -816,12 +993,8 @@ impl RibolitaApp {
             return Err(failed("That's this device."));
         }
         let ticket = (address != addr.id.to_string()).then_some(address.clone());
-        lock(&self.shared.book).add(addr.id, ticket, &label)?;
+        lock(&self.shared.book).add(addr.id, ticket)?;
         self.shared.cmd(net::Cmd::Connect { peer: address })
-    }
-
-    pub fn rename_peer(&self, id: String, label: String) -> Result<(), AppError> {
-        Ok(lock(&self.shared.book).rename(&parse_peer(&id)?, &label)?)
     }
 
     /// Forgets a peer and drops the connection to it. It can connect again (block it to keep
@@ -867,8 +1040,42 @@ impl RibolitaApp {
         };
         let config = program.config();
         let me = self.shared.node.node_id;
-        let leader = PublicKey::from_bytes(&config.leader)
-            .map(|k| k.fmt_short().to_string())
+        // the leader, even where the config doesn't list it as a member too
+        let leader_too = config.name_of(&config.leader).is_none().then(|| Member {
+            key: config.leader,
+            name: String::new(),
+        });
+        let mut members: Vec<MemberView> = config
+            .members
+            .iter()
+            .chain(leader_too.as_ref())
+            .filter_map(|m| {
+                let key = PublicKey::from_bytes(&m.key).ok()?;
+                let name = match m.name.as_str() {
+                    "" if key == me => self.name(),
+                    "" => self.shared.name_of_peer(&key).unwrap_or_default(),
+                    name => name.to_string(),
+                };
+                Some(MemberView {
+                    id: key.to_string(),
+                    short: key.fmt_short().to_string(),
+                    name,
+                    leader: m.key == config.leader,
+                    is_me: key == me,
+                })
+            })
+            .collect();
+        members.sort_by_key(|m| !m.leader);
+        let leader = members
+            .iter()
+            .find(|m| m.leader)
+            .map(|m| {
+                if m.name.is_empty() {
+                    m.short.clone()
+                } else {
+                    m.name.clone()
+                }
+            })
             .unwrap_or_default();
         ProgramView {
             id: program.id.to_hex(),
@@ -883,19 +1090,7 @@ impl RibolitaApp {
             leads: config.leader == *me.as_bytes(),
             leader,
             rule: config.rule.clone(),
-            members: config
-                .members
-                .iter()
-                .filter_map(|m| {
-                    let key = PublicKey::from_bytes(&m.key).ok()?;
-                    Some(MemberView {
-                        id: key.to_string(),
-                        short: key.fmt_short().to_string(),
-                        name: m.name.clone(),
-                        is_me: key == me,
-                    })
-                })
-                .collect(),
+            members,
         }
     }
 
@@ -914,8 +1109,10 @@ impl RibolitaApp {
             kind: entry.kind,
             deleted: entry.void,
             author: entry.author.to_hex(),
+            author_name: self.shared.name_of_prefix(&entry.author),
             author_is_me: entry.author == me,
             from: from.to_hex(),
+            from_name: self.shared.name_of_prefix(&from),
             from_is_me: from == me,
             stored_text: local_time(stored_at),
             current,
@@ -968,12 +1165,29 @@ fn handle_node_events(events: mpsc::Receiver<net::Event>, shared: &Arc<Shared>) 
             net::Event::Unreachable { peer, error } => {
                 book().problems.insert(peer, error);
             }
-            net::Event::Catalog { peer, ledgers } => {
-                book().catalogs.insert(peer, ledgers);
+            net::Event::Catalog { peer, catalog } => {
+                // a peer lists the ledgers this device is a member of: those a leader made it a
+                // member of are joined right away
+                for ledger in &catalog.ledgers {
+                    if !shared.library.contains(&ledger.id)
+                        && lock(&shared.joining).insert(ledger.id)
+                    {
+                        let ledger = ledger.id;
+                        if let Err(err) = shared.cmd(net::Cmd::Fetch { peer, ledger }) {
+                            book().note(err.to_string());
+                        }
+                    }
+                }
+                let mut book = book();
+                book.catalogs.insert(peer, catalog.ledgers);
+                if let Err(err) = book.named(peer, &catalog.name) {
+                    book.note(format!("couldn't save peers: {err:#}"));
+                }
             }
             net::Event::Discovered {
                 peer,
                 source,
+                name,
                 ledgers: programs,
             } => {
                 let mut book = book();
@@ -981,6 +1195,9 @@ fn handle_node_events(events: mpsc::Receiver<net::Event>, shared: &Arc<Shared>) 
                 found.sources.insert(source.into());
                 if source == net::Source::Mdns {
                     found.programs = programs;
+                }
+                if let Err(err) = book.named(peer, &name) {
+                    book.note(format!("couldn't save peers: {err:#}"));
                 }
             }
             net::Event::Lost { peer, source } => {
@@ -1019,6 +1236,7 @@ fn handle_node_events(events: mpsc::Receiver<net::Event>, shared: &Arc<Shared>) 
                     .and_then(|c| c.iter().find(|l| l.id == ledger))
                     .map(|l| l.name.clone())
                     .unwrap_or_else(|| ledger.short());
+                lock(&shared.joining).remove(&ledger);
                 match result {
                     Ok(()) => {
                         if shared.current().is_none() {
@@ -1041,6 +1259,15 @@ fn name_of(shared: &Shared, program: &LedgerId) -> String {
         .get(program)
         .map(|p| p.name())
         .unwrap_or_else(|| program.short())
+}
+
+/// What a ledger is called, or a few characters of its id if it has no name.
+fn ledger_name(config: &ribolita::Config) -> String {
+    if config.name.trim().is_empty() {
+        config.ledger.short()
+    } else {
+        config.name.clone()
+    }
 }
 
 fn parse_program(id: &str) -> Result<LedgerId, AppError> {

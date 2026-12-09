@@ -32,7 +32,7 @@ pub use store_redb::RedbStore;
 
 #[doc(hidden)]
 pub mod testing {
-    use crate::{Author, Config, LedgerId, ModuleHash, SignedConfig};
+    use crate::{Author, Config, LedgerId, Member, ModuleHash, SignedConfig};
 
     /// The first config of a ledger `founder` leads, running `wasm`: the same one every time,
     /// so tests can put several stores in it.
@@ -41,7 +41,14 @@ pub mod testing {
         let config = Config {
             ledger: LedgerId::founded(&founder.public(), &seed),
             seed,
-            ..Config::first(founder.public(), "Test", ModuleHash::of(wasm))
+            ..Config::first(
+                Member {
+                    key: founder.public(),
+                    name: String::new(),
+                },
+                "Test",
+                ModuleHash::of(wasm),
+            )
         };
         vec![founder.sign_config(config)]
     }

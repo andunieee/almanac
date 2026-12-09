@@ -1,11 +1,13 @@
 //! Who this device syncs with. Peers sync the ledgers both are members of, and offer the ones
 //! they share with this device that it doesn't have yet. They're added by ticket (typed, pasted
-//! or scanned) or picked from those found around, which advertise the ledgers they have.
+//! or scanned) or picked from those found around, which advertise the ledgers they have; the
+//! members of the ledgers here are peers too. Each goes by what it calls itself, unless the
+//! leader of a ledger it's a member of named it otherwise.
 
 use app_core::{NearbyView, PeerView, PeersView};
 use freya::prelude::*;
 
-use crate::{model::use_model, platform, theme::use_palette, widgets::*};
+use crate::{model::use_model, platform, scan::Scanner, theme::use_palette, widgets::*};
 
 #[derive(PartialEq)]
 pub struct PeersScreen;
@@ -15,6 +17,10 @@ impl Component for PeersScreen {
         let p = use_palette();
         let model = use_model();
         let mut log_open = use_state(|| false);
+        let mut vpn = use_state(|| false);
+        use_hook(move || {
+            spawn(async move { vpn.set(platform::vpn().await) });
+        });
         let Some(peers) = model.read().as_ref().map(|s| s.peers.clone()) else {
             return rect();
         };
@@ -30,6 +36,14 @@ impl Component for PeersScreen {
             .spacing(12.)
             .child(ThisDevice(peers.clone()))
             .child(AddPeer)
+            .maybe(vpn(), |el| {
+                el.child(small(
+                    "A VPN carries this device's traffic, so peers on the local network can't \
+                     find it, nor it them. Let Ribolita bypass the VPN (e.g. exclude it in the \
+                     VPN app) to find them; peers are still reached over the internet.",
+                    p.text_muted,
+                ))
+            })
             .maybe(!peers.nearby.is_empty(), |el| {
                 el.child(heading("Around")).children(
                     peers
@@ -80,11 +94,46 @@ struct ThisDevice(PeersView);
 impl Component for ThisDevice {
     fn render(&self) -> impl IntoElement {
         let p = use_palette();
+        let model = use_model();
         let mut show_code = use_state(|| false);
+        let mut renaming = use_state(|| false);
+        let mut name = use_state(String::new);
+        let mut problem = use_state(|| None::<String>);
         let peers = &self.0;
         let ticket = peers.ticket.clone();
+        let rename = if renaming() {
+            button_row()
+                .child(Btn::new("Save").text().on_press(move |()| {
+                    let failed = model.rename(&name.peek());
+                    renaming.set(failed.is_some());
+                    problem.set(failed);
+                }))
+                .child(Btn::new("Cancel").text().on_press(move |()| {
+                    renaming.set(false);
+                    problem.set(None);
+                }))
+        } else {
+            let current = peers.name.clone();
+            button_row().child(Btn::new("Rename").text().on_press(move |()| {
+                name.set(current.clone());
+                renaming.set(true);
+            }))
+        };
         card(&p)
-            .child(heading("This device"))
+            .child(heading(if peers.name.is_empty() {
+                "This device".to_string()
+            } else {
+                peers.name.clone()
+            }))
+            .child(small(
+                "Peers see this device by this name, unless a leader named it otherwise.",
+                p.text_muted,
+            ))
+            .maybe(renaming(), |el| {
+                el.child(Field::new(name).label("Name".to_string()))
+            })
+            .maybe_child(failure(&p, problem.read().clone()))
+            .child(rename)
             .child(small(
                 format!(
                     "Other devices add this one by its ticket.{}",
@@ -126,51 +175,58 @@ impl Component for AddPeer {
         let p = use_palette();
         let model = use_model();
         let mut address = use_state(String::new);
-        let mut name = use_state(String::new);
+        let mut scanning = use_state(|| false);
         let mut problem = use_state(|| None::<String>);
         let add = {
             let model = model.clone();
             move |()| {
-                let failed = model.add_peer(&address.peek(), &name.peek());
+                let failed = model.add_peer(&address.peek());
                 if failed.is_none() {
                     address.set(String::new());
-                    name.set(String::new());
                 }
                 problem.set(failed);
             }
         };
         // a scanned code is added right away
-        let scan = move |()| {
-            let model = model.clone();
-            spawn(async move {
-                match platform::scan_code().await {
-                    Ok(code) => {
-                        let failed = model.add_peer(code.trim(), &name.peek());
-                        if failed.is_some() {
-                            address.set(code.trim().to_string());
-                        } else {
-                            name.set(String::new());
-                        }
-                        problem.set(failed);
-                    }
-                    Err(err) if err == "cancelled" => {}
-                    Err(err) => problem.set(Some(format!("Couldn't scan: {err}"))),
-                }
-            });
+        let scanned = move |code: String| {
+            scanning.set(false);
+            let failed = model.add_peer(code.trim());
+            if failed.is_some() {
+                address.set(code.trim().to_string());
+            }
+            problem.set(failed);
         };
 
         card(&p)
             .child(heading("Add a peer"))
-            .child(Field::new(address).label("Ticket or node id".to_string()))
-            .child(Field::new(name).label("Name (optional)".to_string()))
+            .maybe(scanning(), |el| {
+                el.child(small(
+                    "Point the camera at the code another device shows.",
+                    p.text_muted,
+                ))
+                .child(Scanner::new(scanned))
+            })
+            .maybe(!scanning(), |el| {
+                el.child(Field::new(address).label("Ticket or node id".to_string()))
+            })
             .maybe_child(failure(&p, problem.read().clone()))
-            .child(
-                button_row()
-                    .child(Btn::new("Add").on_press(add))
-                    .maybe(platform::can_scan(), |el| {
-                        el.child(Btn::new("Scan code").outline().on_press(scan))
-                    }),
-            )
+            .child(if scanning() {
+                button_row().child(
+                    Btn::new("Stop scanning")
+                        .outline()
+                        .on_press(move |()| scanning.set(false)),
+                )
+            } else {
+                button_row().child(Btn::new("Add").on_press(add)).maybe(
+                    platform::can_scan(),
+                    |el| {
+                        el.child(Btn::new("Scan code").outline().on_press(move |()| {
+                            problem.set(None);
+                            scanning.set(true);
+                        }))
+                    },
+                )
+            })
     }
 }
 
@@ -200,7 +256,11 @@ impl Component for Nearby {
         };
         let id = nearby.id.clone();
         card(&p)
-            .child(title(nearby.short.clone()))
+            .child(title(if nearby.name.is_empty() {
+                nearby.short.clone()
+            } else {
+                nearby.name.clone()
+            }))
             .child(small(
                 format!("On the {}", nearby.around.join(" and ")),
                 p.text_muted,
@@ -211,7 +271,7 @@ impl Component for Nearby {
                 button_row().child(
                     Btn::new("Add")
                         .text()
-                        .on_press(move |()| problem.set(model.add_peer(&id, ""))),
+                        .on_press(move |()| problem.set(model.add_peer(&id))),
                 ),
             )
     }
@@ -230,38 +290,44 @@ impl Component for Peer {
         let model = use_model();
         let peer = &self.0;
         let mut renaming = use_state(|| false);
-        let mut name = use_state(|| peer.label.clone());
+        let mut name = use_state(|| peer.name.clone());
         let mut problem = use_state(|| None::<String>);
         let id = peer.id.clone();
 
         let actions = {
             let model = model.clone();
-            let rename = {
+            // only the leader of a ledger it's a member of names it, for every member
+            let rename = peer.nameable.then(|| {
                 let (model, id) = (model.clone(), id.clone());
-                let label = peer.label.clone();
+                let current = peer.name.clone();
                 if renaming() {
                     Btn::new("Save").text().on_press(move |()| {
-                        let failed = model.rename_peer(&id, &name.peek());
+                        let failed = model.name_peer(&id, &name.peek());
                         renaming.set(failed.is_some());
                         problem.set(failed);
                     })
                 } else {
                     Btn::new("Rename").text().on_press(move |()| {
-                        name.set(label.clone());
+                        name.set(current.clone());
                         renaming.set(true);
                     })
                 }
-            };
-            let (keep_model, keep_id, keep_label) = (model.clone(), id.clone(), peer.label.clone());
+            });
+            // being connected syncs nothing: they sync the ledgers both are members of
+            let add = (!peer.blocked)
+                .then(|| peer.addable.clone())
+                .unwrap_or_default();
             let (block_model, block_id, blocked) = (model.clone(), id.clone(), peer.blocked);
             let forget_id = id.clone();
             button_row()
-                .child(rename)
-                .maybe(!peer.kept && !peer.blocked, |el| {
-                    el.child(Btn::new("Keep connected").text().on_press(move |()| {
-                        problem.set(keep_model.add_peer(&keep_id, &keep_label))
-                    }))
-                })
+                .children(add.into_iter().map(|ledger| {
+                    let (model, id) = (model.clone(), id.clone());
+                    Btn::new(format!("Add to {}", ledger.name))
+                        .text()
+                        .on_press(move |()| problem.set(model.add_member(&ledger.id, &id, "")))
+                        .into_element()
+                }))
+                .maybe_child(rename)
                 .child(
                     Btn::new(if peer.blocked { "Unblock" } else { "Block" })
                         .text()
@@ -277,15 +343,30 @@ impl Component for Peer {
         };
 
         card(&p)
-            .child(title(if peer.label.is_empty() {
+            .child(title(if peer.name.is_empty() {
                 peer.short.clone()
             } else {
-                peer.label.clone()
+                peer.name.clone()
             }))
+            .maybe(
+                !peer.calls_itself.is_empty() && peer.calls_itself != peer.name,
+                |el| {
+                    el.child(small(
+                        format!("Calls itself {}", peer.calls_itself),
+                        p.text_muted,
+                    ))
+                },
+            )
             .child(small(status(peer), p.text_muted))
             .maybe(!peer.shared.is_empty(), |el| {
                 el.child(small(
-                    format!("Syncs {}", peer.shared.join(", ")),
+                    format!("Member of {}", peer.shared.join(", ")),
+                    p.text_muted,
+                ))
+            })
+            .maybe(peer.shared.is_empty() && peer.offers.is_empty(), |el| {
+                el.child(small(
+                    "Shares no ledger with this device, so nothing syncs with it",
                     p.text_muted,
                 ))
             })
@@ -318,7 +399,7 @@ impl Component for Peer {
             }))
             .maybe_child(failure(&p, problem.read().clone()))
             .maybe(renaming(), |el| {
-                el.child(Field::new(name).label("Name".to_string()))
+                el.child(Field::new(name).label("Name, for every member".to_string()))
             })
             .child(actions)
     }

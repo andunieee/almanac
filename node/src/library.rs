@@ -9,7 +9,7 @@
 use crate::net::LedgerInfo;
 use crate::session::SharedEnv;
 use ribolita::{
-    ApplyReport, Author, Config, LedgerId, ModuleHash, RunEnvironment, SignedConfig, Store,
+    ApplyReport, Author, Config, LedgerId, Member, ModuleHash, RunEnvironment, SignedConfig, Store,
 };
 use std::{
     collections::BTreeMap,
@@ -127,10 +127,14 @@ impl<S: Store + Send + 'static> Library<S> {
         self.dir.join(id.to_hex())
     }
 
-    /// Founds a new ledger, which this peer leads, running `wasm`. Fails if it isn't a valid
-    /// program.
-    pub fn found(&self, name: &str, wasm: Vec<u8>) -> anyhow::Result<Arc<Ledger<S>>> {
-        let first = Config::first(self.author.public(), name, ModuleHash::of(&wasm));
+    /// Founds a new ledger, which this peer leads (as a member called `me`), running `wasm`.
+    /// Fails if it isn't a valid program.
+    pub fn found(&self, name: &str, me: &str, wasm: Vec<u8>) -> anyhow::Result<Arc<Ledger<S>>> {
+        let founder = Member {
+            key: self.author.public(),
+            name: me.trim().to_string(),
+        };
+        let first = Config::first(founder, name, ModuleHash::of(&wasm));
         self.join(vec![self.author.sign_config(first)], wasm)
     }
 
@@ -278,13 +282,15 @@ mod tests {
         assert!(problems.is_empty());
 
         let a = library
-            .found("Alpha", COUNTER_WAT.as_bytes().to_vec())
+            .found("Alpha", "", COUNTER_WAT.as_bytes().to_vec())
             .unwrap();
         // the same module founded again is another ledger
-        let b = library.found("", COUNTER_WAT.as_bytes().to_vec()).unwrap();
+        let b = library
+            .found("", "", COUNTER_WAT.as_bytes().to_vec())
+            .unwrap();
         assert_ne!(a.id, b.id);
         assert_eq!(b.name(), b.id.short());
-        assert!(library.found("x", b"not wasm".to_vec()).is_err());
+        assert!(library.found("x", "", b"not wasm".to_vec()).is_err());
 
         a.env().add("k".into(), vec![], None).unwrap();
         assert_eq!(a.env().state_json("c").unwrap(), 1);
@@ -316,7 +322,7 @@ mod tests {
         let (leader, _) = Library::<RedbStore>::open(dirs.0.path(), author(1)).unwrap();
         let (member, _) = Library::<RedbStore>::open(dirs.1.path(), author(2)).unwrap();
         let ledger = leader
-            .found("Counter", COUNTER_WAT.as_bytes().to_vec())
+            .found("Counter", "", COUNTER_WAT.as_bytes().to_vec())
             .unwrap();
         let id = ledger.id;
         for _ in 0..3 {

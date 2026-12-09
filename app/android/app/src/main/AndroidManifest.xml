@@ -14,6 +14,9 @@
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
+    <!-- scans the QR codes other devices show, to add them -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <application
         android:label="Ribolita"
@@ -21,10 +24,6 @@
         android:allowBackup="false"
         android:hasCode="true"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
-        <!-- the QR code scanner (Google Play services' own, so no camera permission) -->
-        <meta-data
-            android:name="com.google.mlkit.vision.DEPENDENCIES"
-            android:value="barcode_ui" />
         <!-- Every configuration change is handled in place: the native UI can't be restarted
              (see RibolitaActivity.onDestroy). -->
         <activity

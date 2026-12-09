@@ -8,6 +8,7 @@ pub mod model;
 mod peers;
 pub mod platform;
 mod programs;
+mod scan;
 mod theme;
 mod widgets;
 
@@ -31,6 +32,8 @@ pub struct Options {
     pub data_dir: Option<String>,
     /// whether to reach peers over Bluetooth; asked of the platform when missing
     pub bluetooth: Option<bool>,
+    /// what the device goes by until it's renamed; the platform's name for it when missing
+    pub name: Option<String>,
 }
 
 /// The whole app: opens it, then shows it, or what kept it from opening.
@@ -49,7 +52,11 @@ pub fn app() -> impl IntoElement {
                 None => platform::bluetooth().await,
             };
             let data_dir = options.data_dir.or_else(platform::data_dir);
-            match model::open(data_dir, bluetooth) {
+            let name = match options.name {
+                Some(name) => name,
+                None => platform::device_name().await,
+            };
+            match model::open(data_dir, name, bluetooth) {
                 Ok((app, changes)) => {
                     let opened = Model::new(app, snapshot);
                     model.set(Some(opened.clone()));

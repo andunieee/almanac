@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+gethostname = "1"
 anyhow = { workspace = true }
 axum = "0.7"
 envy = "0.4"

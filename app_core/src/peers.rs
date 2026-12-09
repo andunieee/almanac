@@ -1,6 +1,7 @@
 //! The peers the app knows: those the user added (by address or from the ones found around),
-//! which are kept connected, and those that connected to it. Kept in `peers.json`; what's
-//! learned about them while running (what they offer, when they last synced) isn't.
+//! which are kept connected, and those that connected to it, with what each calls itself. Kept
+//! in `peers.json`; what's learned about them while running (what they offer, when they last
+//! synced) isn't.
 
 use iroh::PublicKey;
 use ribolita_node::net::{LedgerInfo, Source};
@@ -19,8 +20,9 @@ pub struct SavedPeer {
     /// the ticket it was added with, if any, which may still hold its addresses
     #[serde(default)]
     pub addr: Option<String>,
+    /// what it calls itself, as it said last
     #[serde(default)]
-    pub label: String,
+    pub name: String,
     /// the user added it, so it's kept connected; peers that connected on their own aren't
     #[serde(default)]
     pub dial: bool,
@@ -32,6 +34,8 @@ pub struct SavedPeer {
 #[derive(Debug, Clone, Default)]
 pub struct Nearby {
     pub sources: HashSet<SourceKind>,
+    /// what it calls itself, if it said
+    pub name: String,
     /// short ids of the ledgers it advertises
     pub programs: Vec<String>,
 }
@@ -101,7 +105,12 @@ impl PeerBook {
     }
 
     /// Adds a peer the user wants to keep connected, or makes a known one so.
-    pub fn add(&mut self, id: PublicKey, addr: Option<String>, label: &str) -> anyhow::Result<()> {
+    pub fn add(&mut self, id: PublicKey, addr: Option<String>) -> anyhow::Result<()> {
+        let name = self
+            .nearby
+            .get(&id)
+            .map(|n| n.name.clone())
+            .unwrap_or_default();
         match self.get_mut(&id) {
             Some(peer) => {
                 peer.dial = true;
@@ -109,14 +118,11 @@ impl PeerBook {
                 if addr.is_some() {
                     peer.addr = addr;
                 }
-                if !label.trim().is_empty() {
-                    peer.label = label.trim().to_string();
-                }
             }
             None => self.saved.push(SavedPeer {
                 id,
                 addr,
-                label: label.trim().to_string(),
+                name,
                 dial: true,
                 blocked: false,
             }),
@@ -124,15 +130,46 @@ impl PeerBook {
         self.save()
     }
 
+    /// Notes what a peer calls itself (nothing, if it didn't say).
+    pub fn named(&mut self, id: PublicKey, name: &str) -> anyhow::Result<()> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Ok(());
+        }
+        if let Some(nearby) = self.nearby.get_mut(&id) {
+            nearby.name = name.to_string();
+        }
+        match self.get_mut(&id) {
+            Some(peer) if peer.name != name => {
+                peer.name = name.to_string();
+                self.save()
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// What a peer calls itself, if it said.
+    pub fn name_of(&self, id: &PublicKey) -> Option<&str> {
+        self.get(id)
+            .map(|p| p.name.as_str())
+            .or_else(|| self.nearby.get(id).map(|n| n.name.as_str()))
+            .filter(|name| !name.is_empty())
+    }
+
     /// Remembers a peer that connected on its own.
     pub fn met(&mut self, id: PublicKey) -> anyhow::Result<()> {
         if self.get(&id).is_some() {
             return Ok(());
         }
+        let name = self
+            .nearby
+            .get(&id)
+            .map(|n| n.name.clone())
+            .unwrap_or_default();
         self.saved.push(SavedPeer {
             id,
             addr: None,
-            label: String::new(),
+            name,
             dial: false,
             blocked: false,
         });
@@ -158,19 +195,11 @@ impl PeerBook {
             None => self.saved.push(SavedPeer {
                 id,
                 addr: None,
-                label: String::new(),
+                name: String::new(),
                 dial: false,
                 blocked,
             }),
         }
-        self.save()
-    }
-
-    pub fn rename(&mut self, id: &PublicKey, label: &str) -> anyhow::Result<()> {
-        let peer = self
-            .get_mut(id)
-            .ok_or_else(|| anyhow::anyhow!("no such peer"))?;
-        peer.label = label.trim().to_string();
         self.save()
     }
 
@@ -205,15 +234,18 @@ mod tests {
             iroh::SecretKey::generate().public(),
         );
         let mut book = PeerBook::open(path.clone()).unwrap();
-        book.add(a, Some("ticket".into()), " Phone ").unwrap();
+        book.add(a, Some("ticket".into())).unwrap();
         book.met(b).unwrap();
         book.met(a).unwrap();
+        book.named(a, " Phone ").unwrap();
+        book.named(a, "").unwrap();
         book.set_blocked(b, true).unwrap();
 
         let book = PeerBook::open(path).unwrap();
         assert_eq!(book.saved.len(), 2);
         let phone = book.get(&a).unwrap();
-        assert_eq!((phone.label.as_str(), phone.dial), ("Phone", true));
+        assert_eq!((book.name_of(&a), phone.dial), (Some("Phone"), true));
+        assert_eq!(book.name_of(&b), None);
         assert!(book.is_blocked(&b) && !book.is_blocked(&a));
     }
 }

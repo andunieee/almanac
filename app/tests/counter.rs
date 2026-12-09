@@ -81,6 +81,7 @@ fn counts_through_rust() {
     let options = Options {
         data_dir: Some(dir.path().to_string_lossy().into_owned()),
         bluetooth: Some(false),
+        name: Some("Desk".into()),
     };
     let (mut test, _) = TestingRunner::new(
         ribolita_app::app,
@@ -138,15 +139,20 @@ fn counts_through_rust() {
 
     // the peers: Rust checks what's entered
     click(&mut test, "Peers");
-    wait_for(&mut test, "This device", false);
+    wait_for(&mut test, "Desk", false);
     snapshot(&mut test, "peers");
     click(&mut test, "Add");
     wait_for(&mut test, "Which peer? Enter its ticket or node id.", false);
+    // this device renames itself
+    click(&mut test, "Rename");
+    type_into(&mut test, "Name", "Desk", "Big desk");
+    click(&mut test, "Save");
+    wait_for(&mut test, "Big desk", false);
 
     click(&mut test, "Programs");
     wait_for(&mut test, "Counter (open)", false);
     snapshot(&mut test, "programs");
-    assert!(shows(&test, "This device leads it."));
+    assert!(shows(&test, "This device (Big desk) leads it."));
     assert!(shows(&test, "No other members."));
     // the leader edits the rule
     click(&mut test, "Rule");

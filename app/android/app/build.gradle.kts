@@ -85,6 +85,7 @@ dependencies {
     // the window insets, and what blew's Kotlin uses
     implementation("androidx.core:core:1.15.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
-    // the QR code scanner (Google Play services' own, so no camera permission)
-    implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
+    // the camera, whose frames the app scans for QR codes itself
+    implementation("androidx.camera:camera-camera2:1.4.2")
+    implementation("androidx.camera:camera-lifecycle:1.4.2")
 }

@@ -36,6 +36,18 @@ struct Cli {
     /// rebuilt with it)
     #[arg(long)]
     filename: Option<String>,
+
+    /// what this peer goes by among the others; the host's name if it's not given
+    #[arg(long)]
+    name: Option<String>,
+}
+
+impl Cli {
+    fn name(&self) -> String {
+        self.name
+            .clone()
+            .unwrap_or_else(|| gethostname::gethostname().to_string_lossy().into_owned())
+    }
 }
 
 #[derive(Subcommand)]
@@ -139,7 +151,15 @@ fn load(cli: &Cli) -> anyhow::Result<(std::sync::Arc<Lib>, iroh::SecretKey)> {
         && library.list().is_empty()
         && !matches!(cli.command, Commands::Join { .. })
     {
-        let ledger = library.found("", wasm.clone())?;
+        // named after the program's file, e.g. `counter` for `example_counter.wasm`
+        let name = cli
+            .filename
+            .as_deref()
+            .and_then(|f| std::path::Path::new(f).file_stem())
+            .map(|stem| stem.to_string_lossy())
+            .unwrap_or_default();
+        let name = name.strip_prefix("example_").unwrap_or(&name);
+        let ledger = library.found(name, &cli.name(), wasm.clone())?;
         writeln!(std::io::stderr(), "founded ledger {}", ledger.id)?;
     } else if let Some(wasm) = wasm
         && let Ok(ledger) = pick(cli, &library)
@@ -175,37 +195,41 @@ fn pick(
     }
 }
 
-/// Runs a node until `ledger` (or the first one the peer shares) synced with the peer it's told
-/// to connect to, joining it if it isn't here, or `timeout` seconds passed.
+/// Runs a node until `ledger` (or the first one the peer shares) synced with `peer` (its node
+/// id or ticket), joining it if it isn't here, or `timeout` seconds passed. Other members it
+/// syncs with on the way don't count.
 fn sync_once(
     library: std::sync::Arc<Lib>,
     secret: iroh::SecretKey,
-    first: net::Cmd,
+    name: String,
+    peer: String,
     mut ledger: Option<LedgerId>,
     timeout: u64,
 ) -> anyhow::Result<()> {
     let options = net::Options {
+        name,
         mdns: false,
         ble: false,
     };
+    let target = net::parse_addr(&peer)?.id;
     let (node, events) = net::spawn(library.clone(), secret, options);
     // the version of the ledger's config the peer has, which this one follows first
     let mut theirs = 0;
     let ours = |id: &LedgerId| library.get(id).map_or(0, |l| l.config().version);
     node.cmd_tx
-        .send(first)
+        .send(net::Cmd::Connect { peer })
         .map_err(|_| anyhow!("sync node stopped"))?;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout);
     loop {
         let left = deadline.saturating_duration_since(std::time::Instant::now());
         match events.recv_timeout(left) {
             Ok(net::Event::Synced {
+                peer,
                 ledger: synced,
                 received,
                 sent,
                 report,
-                ..
-            }) if ledger == Some(synced) && ours(&synced) >= theirs => {
+            }) if peer == target && ledger == Some(synced) && ours(&synced) >= theirs => {
                 writeln!(
                     std::io::stderr(),
                     "synced {}: {received} in, {sent} out",
@@ -213,17 +237,26 @@ fn sync_once(
                 )?;
                 return print_report(&report);
             }
-            Ok(net::Event::Catalog { ledgers, peer }) => {
+            Ok(net::Event::Catalog { catalog, peer }) if peer == target => {
                 let shared = match ledger {
-                    Some(id) => ledgers.iter().find(|l| l.id == id),
-                    None => ledgers.first(),
+                    Some(id) => catalog.ledgers.iter().find(|l| l.id == id),
+                    None => catalog.ledgers.first(),
                 };
                 let Some(shared) = shared else {
+                    // a member that doesn't have it yet joins it from this peer, then syncs it
+                    let joining = ledger
+                        .and_then(|id| library.get(&id))
+                        .is_some_and(|l| l.config().is_member(peer.as_bytes()));
+                    if joining {
+                        writeln!(std::io::stderr(), "waiting for {} to join", catalog.name)?;
+                        continue;
+                    }
                     return Err(anyhow!("{peer} doesn't share that ledger with this peer"));
                 };
                 writeln!(
                     std::io::stderr(),
-                    "{peer} shares {} ({})",
+                    "{} ({peer}) shares {} ({})",
+                    catalog.name,
                     shared.name,
                     shared.id
                 )?;
@@ -233,13 +266,17 @@ fn sync_once(
                 node.cmd_tx.send(net::Cmd::Fetch { peer, ledger }).ok();
             }
             Ok(net::Event::Fetched {
-                result: Err(err), ..
-            }) => {
+                peer,
+                result: Err(err),
+                ..
+            }) if peer == target => {
                 if !err.contains("here already") {
                     return Err(anyhow!(err));
                 }
             }
-            Ok(net::Event::Unreachable { error, .. }) => return Err(anyhow!(error)),
+            Ok(net::Event::Unreachable { peer, error }) if peer == target => {
+                return Err(anyhow!(error));
+            }
             Ok(net::Event::Error(err)) => writeln!(std::io::stderr(), "{err}")?,
             Ok(_) => {}
             Err(_) => return Err(anyhow!("timed out")),
@@ -271,22 +308,22 @@ fn main() -> anyhow::Result<()> {
     let (library, secret) = load(&cli)?;
     match &cli.command {
         Commands::Join { peer, timeout } => {
-            let peer = peer.clone();
             return sync_once(
                 library,
                 secret,
-                net::Cmd::Connect { peer },
+                cli.name(),
+                peer.clone(),
                 cli.ledger,
                 *timeout,
             );
         }
         Commands::Sync { peer, timeout } => {
             let ledger = pick(&cli, &library)?.id;
-            let peer = peer.clone();
             return sync_once(
                 library,
                 secret,
-                net::Cmd::Connect { peer },
+                cli.name(),
+                peer.clone(),
                 Some(ledger),
                 *timeout,
             );

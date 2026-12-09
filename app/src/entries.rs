@@ -32,7 +32,10 @@ impl Component for EntriesScreen {
                 if entries.is_empty() {
                     "No entries yet.".to_string()
                 } else {
-                    format!("{} entries, newest first", entries.len())
+                    match entries.len() {
+                        1 => "1 entry".into(),
+                        n => format!("{n} entries, newest first"),
+                    }
                 },
                 p.text_muted,
             ))
@@ -116,7 +119,7 @@ impl Component for EntryCard {
                     "{} · {} · by {}",
                     entry.when_text,
                     versions_text(entry),
-                    who(&entry.author, entry.author_is_me)
+                    who(&entry.author, &entry.author_name, entry.author_is_me)
                 ),
                 p.text_muted,
             ))
@@ -155,9 +158,12 @@ fn versions_text(entry: &EntryView) -> String {
 }
 
 /// A peer's key prefix, or "this device".
-fn who(prefix: &str, is_me: bool) -> String {
+/// Who made or sent a version: this device, or a peer by its name, or else its key prefix.
+fn who(prefix: &str, name: &str, is_me: bool) -> String {
     if is_me {
         "this device".into()
+    } else if !name.is_empty() {
+        name.into()
     } else {
         prefix.chars().take(8).collect()
     }
@@ -205,9 +211,9 @@ fn version_view(
         .child(small(
             format!(
                 "by {}, published {}, from {}, stored {}",
-                who(&version.author, version.author_is_me),
+                who(&version.author, &version.author_name, version.author_is_me),
                 version.published_text,
-                who(&version.from, version.from_is_me),
+                who(&version.from, &version.from_name, version.from_is_me),
                 version.stored_text
             ),
             p.text_muted,

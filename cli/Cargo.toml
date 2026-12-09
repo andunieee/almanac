@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+gethostname = "1"
 ribolita = { path = "../core" }
 ribolita_common = { path = "../common" }
 hypereffect = { workspace = true }

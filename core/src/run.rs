@@ -1,5 +1,5 @@
 use crate::author::{self, Author};
-use crate::ledger::{self, Config, InvalidConfig, Rule, SignedConfig};
+use crate::ledger::{self, Config, InvalidConfig, Member, Rule, SignedConfig};
 use crate::program::{LedgerId, ModuleHash};
 use crate::store::{ReadTxn, Row, Store, Table, WriteTxn};
 use crate::sync::{Key, KeySource};
@@ -608,7 +608,11 @@ impl<S: Store + 'static> RunEnvironment<S> {
         let chain = match stored_chain(&db)? {
             chain if !chain.is_empty() => chain,
             _ => {
-                let first = Config::first(author.public(), "", ModuleHash::of(wasm_module));
+                let founder = Member {
+                    key: author.public(),
+                    name: String::new(),
+                };
+                let first = Config::first(founder, "", ModuleHash::of(wasm_module));
                 vec![author.sign_config(first)]
             }
         };

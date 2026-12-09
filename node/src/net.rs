@@ -6,11 +6,13 @@
 //! entries. When two peers connect, each asks for the other's catalog and syncs the ledgers they
 //! both have, following first the newer config of either, with the program it names; ledgers one
 //! of them lacks can be joined ([`Cmd::Fetch`]). Ledgers are synced again when they change
-//! locally ([`Cmd::Sync`]) and every minute, and peers this node was asked to keep
-//! ([`Cmd::Connect`]) are redialed whenever they're gone.
+//! locally ([`Cmd::Sync`]) and every minute. Peers this node was asked to keep
+//! ([`Cmd::Connect`]), and the other members of the ledgers it holds, are redialed whenever
+//! they're gone. Each node goes by a name it picks ([`Options::name`], [`Cmd::Rename`]), which
+//! peers learn with its catalog, its hello and its advert.
 //!
-//! Peers on the local network are found with mDNS, which also advertises the (short) ids of
-//! the ledgers this node has. Networks often carry multicast one way only (e.g. from Wi-Fi to
+//! Peers on the local network are found with mDNS, which also advertises the node's name and
+//! the (short) ids of the ledgers it has. Networks often carry multicast one way only (e.g. from Wi-Fi to
 //! wired, not back), so a node that finds a peer also says hello to it directly ([`HELLO_ALPN`]),
 //! and each knows the other is around. With the `ble` feature, peers nearby are also reached
 //! over Bluetooth Low Energy, which carries iroh's connections when there's no network at all.
@@ -39,18 +41,21 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use crate::library::{Ledger, Library};
 use crate::session::{SharedEnv, SyncStats, read_frame, sync_session, write_frame};
 
-pub const ALPN: &[u8] = b"ribolita/sync/6";
+pub const ALPN: &[u8] = b"ribolita/sync/7";
 /// Tells a peer found on the local network that this node is around too: a [`Hello`] on a
 /// unidirectional stream, and the connection closes.
-pub const HELLO_ALPN: &[u8] = b"ribolita/hello/1";
+pub const HELLO_ALPN: &[u8] = b"ribolita/hello/2";
 /// How often peers around are said hello to again, and how long one is around after its last.
 const HELLO_INTERVAL: Duration = Duration::from_secs(30);
 const HELLO_EXPIRY: Duration = Duration::from_secs(95);
 const RESYNC_INTERVAL: Duration = Duration::from_secs(60);
 /// How often the node's own address is refreshed, and BLE neighbours are looked at.
 const WATCH_INTERVAL: Duration = Duration::from_secs(5);
-/// Advertised (as mDNS user data) before the ledgers' short ids, comma-separated.
+/// Advertised (as mDNS user data) before the ledgers' short ids, comma-separated, and the
+/// node's name after a `;`.
 const ADVERT_PREFIX: &str = "rbl:";
+/// The most bytes of its name a node advertises.
+const ADVERT_NAME_LEN: usize = 40;
 
 /// A ledger a node offers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,9 +70,18 @@ pub struct LedgerInfo {
     pub size: u64,
 }
 
+/// What a node tells a connected peer about itself: what it's called, and the ledgers the peer
+/// is a member of.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Catalog {
+    pub name: String,
+    pub ledgers: Vec<LedgerInfo>,
+}
+
 /// What a node around says when it says hello.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Hello {
+    name: String,
     /// the short ids of the ledgers it has, as its advert lists them
     ledgers: Vec<String>,
     /// where to dial it
@@ -87,7 +101,8 @@ struct Around {
 /// What a peer asks for, first thing on a stream.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Request {
-    /// the ledgers offered to it (those it's a member of); answered with a `Vec<LedgerInfo>`
+    /// the ledgers offered to it (those it's a member of), and the node's name; answered with
+    /// a [`Catalog`]
     Catalog,
     /// a ledger's configs; answered with a `Result<Vec<SignedConfig>, String>`
     Config { ledger: LedgerId },
@@ -97,7 +112,8 @@ pub enum Request {
     /// a sync session of a ledger's entries; answered with a `Result<(), String>`, then the
     /// session's turns
     Sync { ledger: LedgerId },
-    /// the ledgers the sender offers, or their configs, changed: ask again; not answered
+    /// the sender's catalog (its name, the ledgers it offers, their configs) changed: ask
+    /// again; not answered
     CatalogChanged,
 }
 
@@ -134,9 +150,12 @@ fn shared_with<H: Host>(
         .ok_or_else(|| format!("ledger {} isn't shared with you here", ledger.short()))
 }
 
-/// How the node may reach peers besides the internet (iroh's relays and hole punching).
-#[derive(Debug, Clone, Copy)]
+/// What the node goes by, and how it may reach peers besides the internet (iroh's relays and
+/// hole punching).
+#[derive(Debug, Clone)]
 pub struct Options {
+    /// what peers see this node as, until it's renamed (e.g. the device's name)
+    pub name: String,
     /// find peers on the local network, and advertise the ledgers held to them
     pub mdns: bool,
     /// reach peers nearby over Bluetooth Low Energy (needs the `ble` feature)
@@ -146,6 +165,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Options {
+            name: String::new(),
             mdns: true,
             ble: false,
         }
@@ -166,6 +186,8 @@ pub enum Cmd {
     LedgersChanged,
     /// join a ledger a peer offers: get its configs and program from it
     Fetch { peer: PublicKey, ledger: LedgerId },
+    /// go by another name, and tell peers
+    Rename { name: String },
 }
 
 /// How a peer was found.
@@ -183,15 +205,17 @@ pub enum Event {
         peer: PublicKey,
         error: String,
     },
-    /// what a connected peer offers
+    /// what a connected peer is called, and offers
     Catalog {
         peer: PublicKey,
-        ledgers: Vec<LedgerInfo>,
+        catalog: Catalog,
     },
-    /// a peer around, with the short ids of the ledgers it advertises
+    /// a peer around, with its name (empty if it didn't say) and the short ids of the ledgers
+    /// it advertises
     Discovered {
         peer: PublicKey,
         source: Source,
+        name: String,
         ledgers: Vec<String>,
     },
     /// a peer isn't around anymore
@@ -362,6 +386,8 @@ struct Node<H: Host> {
     syncing: Arc<Mutex<HashSet<(PublicKey, LedgerId)>>>,
     /// the peers on the local network
     around: Arc<Mutex<HashMap<PublicKey, Around>>>,
+    /// what this node goes by
+    name: Arc<Mutex<String>>,
     events: mpsc::Sender<Event>,
 }
 
@@ -374,6 +400,7 @@ impl<H: Host> Clone for Node<H> {
             peers: self.peers.clone(),
             syncing: self.syncing.clone(),
             around: self.around.clone(),
+            name: self.name.clone(),
             events: self.events.clone(),
         }
     }
@@ -398,7 +425,7 @@ impl<H: Host> Node<H> {
     }
 
     /// The ledgers offered to `peer`: those it's a member of.
-    fn catalog(host: &H, peer: &PublicKey) -> Vec<LedgerInfo> {
+    fn offered(host: &H, peer: &PublicKey) -> Vec<LedgerInfo> {
         if !host.accept(peer) {
             return Vec::new();
         }
@@ -441,21 +468,21 @@ impl<H: Host> Node<H> {
     /// configs first where they're newer.
     async fn refresh(self, conn: Connection) {
         let peer = conn.remote_id();
-        let catalog: Vec<LedgerInfo> = match self.ask(&conn, &Request::Catalog).await {
+        let catalog: Catalog = match self.ask(&conn, &Request::Catalog).await {
             Ok(catalog) => catalog,
             Err(err) => return self.error(format!("catalog of {}: {err:#}", peer.fmt_short())),
         };
-        lock(&self.peers).entry(peer).or_default().catalog = Some(catalog.clone());
+        lock(&self.peers).entry(peer).or_default().catalog = Some(catalog.ledgers.clone());
         self.emit(Event::Catalog {
             peer,
-            ledgers: catalog.clone(),
+            catalog: catalog.clone(),
         });
         let ours: HashMap<LedgerId, u64> =
-            match self.blocking(move |h| Self::catalog(h, &peer)).await {
+            match self.blocking(move |h| Self::offered(h, &peer)).await {
                 Ok(ours) => ours.into_iter().map(|l| (l.id, l.version)).collect(),
                 Err(err) => return self.error(format!("{err:#}")),
             };
-        for theirs in catalog {
+        for theirs in catalog.ledgers {
             let Some(&version) = ours.get(&theirs.id) else {
                 continue;
             };
@@ -558,7 +585,11 @@ impl<H: Host> Node<H> {
             };
             match request {
                 Request::Catalog => {
-                    let catalog = self.blocking(move |h| Self::catalog(h, &peer)).await?;
+                    let ledgers = self.blocking(move |h| Self::offered(h, &peer)).await?;
+                    let catalog = Catalog {
+                        name: lock(&self.name).clone(),
+                        ledgers,
+                    };
                     write_frame(&mut send, &catalog).await?;
                     send.finish().ok();
                 }
@@ -705,6 +736,9 @@ impl<H: Host> Node<H> {
     /// Syncs `ledger` (or everything) with the connected peers that have it, and redials the
     /// peers this node keeps.
     async fn sync(&self, ledger: Option<LedgerId>) {
+        if ledger.is_none() {
+            self.keep_members().await;
+        }
         let peers = lock(&self.peers).clone();
         let connections = lock(&self.connections).clone();
         for (id, peer) in peers {
@@ -724,12 +758,66 @@ impl<H: Host> Node<H> {
                 }
                 // serving the new connection syncs what's shared
                 None if peer.keep => {
-                    let addr = peer.addr.unwrap_or_else(|| EndpointAddr::from(id));
-                    tokio::spawn(self.clone().dial(addr));
+                    tokio::spawn(self.clone().dial(self.addr_of(id)));
                 }
                 None => {}
             }
         }
+    }
+
+    /// Where to dial `peer`: where it was last, or where it is on the local network, or just
+    /// its id (found through the network then).
+    fn addr_of(&self, peer: PublicKey) -> EndpointAddr {
+        let known = lock(&self.peers).get(&peer).and_then(|p| p.addr.clone());
+        known
+            .or_else(|| lock(&self.around).get(&peer).map(|a| a.addr.clone()))
+            .unwrap_or_else(|| EndpointAddr::from(peer))
+    }
+
+    /// Keeps connected to the other members of the ledgers held (so they sync with each other
+    /// directly, not only through the peers they were added by), and dials the new ones. Boxed,
+    /// as serving those connections ends up here again.
+    fn keep_members(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>> {
+        let node = self.clone();
+        Box::pin(async move {
+            let members = node
+                .blocking(|h| {
+                    let mut keys = HashSet::new();
+                    for ledger in h.library().list() {
+                        for member in ledger.config().members {
+                            if let Ok(key) = PublicKey::from_bytes(&member.key)
+                                && h.accept(&key)
+                            {
+                                keys.insert(key);
+                            }
+                        }
+                    }
+                    keys
+                })
+                .await
+                .unwrap_or_default();
+            let me = node.endpoint.id();
+            let connected = lock(&node.connections)
+                .keys()
+                .copied()
+                .collect::<HashSet<_>>();
+            let mut dial = Vec::new();
+            {
+                let mut peers = lock(&node.peers);
+                for key in members.into_iter().filter(|k| *k != me) {
+                    let peer = peers.entry(key).or_default();
+                    if !peer.keep && !connected.contains(&key) {
+                        dial.push(key);
+                    }
+                    peer.keep = true;
+                }
+            }
+            for key in dial {
+                tokio::spawn(node.clone().dial(node.addr_of(key)));
+            }
+        })
     }
 
     async fn dial(self, addr: EndpointAddr) {
@@ -828,13 +916,23 @@ impl<H: Host> Node<H> {
         }
     }
 
-    /// The short ids of the ledgers held, as many as fit in an advert.
+    /// As much of this node's name as an advert has room for.
+    fn advert_name(&self) -> String {
+        let name = lock(&self.name).clone();
+        let mut end = name.len().min(ADVERT_NAME_LEN);
+        while !name.is_char_boundary(end) {
+            end -= 1;
+        }
+        name[..end].to_string()
+    }
+
+    /// The short ids of the ledgers held, as many as fit in an advert with the name.
     async fn advert(&self) -> Vec<String> {
         let ledgers = self
             .blocking(|h| h.library().list().iter().map(|l| l.id).collect::<Vec<_>>())
             .await
             .unwrap_or_default();
-        let mut len = ADVERT_PREFIX.len();
+        let mut len = ADVERT_PREFIX.len() + 1 + self.advert_name().len();
         let mut advert = Vec::new();
         for ledger in ledgers {
             len += LedgerId::SHORT_HEX_LEN + usize::from(!advert.is_empty());
@@ -848,7 +946,14 @@ impl<H: Host> Node<H> {
 
     /// Notes a peer found on the local network (`mdns`, or because it said hello), and tells
     /// the host the first time, or when its ledgers changed.
-    fn found(&self, peer: PublicKey, addr: EndpointAddr, ledgers: Vec<String>, mdns: bool) {
+    fn found(
+        &self,
+        peer: PublicKey,
+        addr: EndpointAddr,
+        name: String,
+        ledgers: Vec<String>,
+        mdns: bool,
+    ) {
         // dialing it later can go straight to its local addresses
         if let Some(known) = lock(&self.peers).get_mut(&peer) {
             known.addr = Some(addr.clone());
@@ -871,6 +976,7 @@ impl<H: Host> Node<H> {
         self.emit(Event::Discovered {
             peer,
             source: Source::Mdns,
+            name,
             ledgers,
         });
         if mdns {
@@ -894,8 +1000,10 @@ impl<H: Host> Node<H> {
             entry.greeted = Some(tokio::time::Instant::now());
             entry.addr.clone()
         };
+        let ledgers = self.advert().await;
         let hello = Hello {
-            ledgers: self.advert().await,
+            name: lock(&self.name).clone(),
+            ledgers,
             addr: self.endpoint.addr(),
         };
         let result = async {
@@ -928,7 +1036,7 @@ impl<H: Host> Node<H> {
         .await;
         match hello {
             Ok(hello) if hello.addr.id == peer => {
-                self.found(peer, hello.addr, hello.ledgers, false)
+                self.found(peer, hello.addr, hello.name, hello.ledgers, false)
             }
             Ok(_) => {}
             Err(err) => log::info!("hello from {}: {err:#}", peer.fmt_short()),
@@ -986,7 +1094,11 @@ impl<H: Host> Node<H> {
 
     /// Advertises the ledgers held, as many as fit.
     async fn advertise(&self) {
-        let advert = format!("{ADVERT_PREFIX}{}", self.advert().await.join(","));
+        let advert = format!(
+            "{ADVERT_PREFIX}{};{}",
+            self.advert().await.join(","),
+            self.advert_name()
+        );
         self.endpoint
             .set_user_data_for_address_lookup(UserData::try_from(advert).ok());
     }
@@ -994,6 +1106,7 @@ impl<H: Host> Node<H> {
     /// Tells connected peers the ledgers changed, so they ask again what's offered.
     async fn ledgers_changed(&self) {
         self.advertise().await;
+        self.keep_members().await;
         let connections = lock(&self.connections).clone();
         for conn in connections.into_values() {
             let node = self.clone();
@@ -1007,7 +1120,7 @@ impl<H: Host> Node<H> {
                 };
                 if let Err(err) = notify.await {
                     node.error(format!(
-                        "telling {} about ledgers: {err:#}",
+                        "telling {} about the catalog: {err:#}",
                         conn.remote_id().fmt_short()
                     ));
                 }
@@ -1016,20 +1129,21 @@ impl<H: Host> Node<H> {
     }
 }
 
-/// The short ledger ids in an advert, if it's one.
-fn parse_advert(user_data: &str) -> Option<Vec<String>> {
-    let list = user_data.strip_prefix(ADVERT_PREFIX)?;
-    Some(
-        list.split(',')
-            .filter(|s| s.len() == LedgerId::SHORT_HEX_LEN)
-            .map(str::to_string)
-            .collect(),
-    )
+/// The name and the short ledger ids in an advert, if it's one.
+fn parse_advert(user_data: &str) -> Option<(String, Vec<String>)> {
+    let advert = user_data.strip_prefix(ADVERT_PREFIX)?;
+    let (list, name) = advert.split_once(';').unwrap_or((advert, ""));
+    let ledgers = list
+        .split(',')
+        .filter(|s| s.len() == LedgerId::SHORT_HEX_LEN)
+        .map(str::to_string)
+        .collect();
+    Some((name.to_string(), ledgers))
 }
 
 async fn bind(
     secret: SecretKey,
-    options: Options,
+    options: &Options,
     events: &mpsc::Sender<Event>,
 ) -> anyhow::Result<(Endpoint, Option<Ble>)> {
     #[allow(unused_mut)]
@@ -1084,7 +1198,7 @@ fn watch_mdns<H: Host>(node: &Node<H>) -> anyhow::Result<()> {
         while let Some(event) = events.next().await {
             match event {
                 DiscoveryEvent::Discovered { endpoint_info, .. } => {
-                    let Some(ledgers) = endpoint_info
+                    let Some((name, ledgers)) = endpoint_info
                         .data
                         .user_data()
                         .and_then(|d| parse_advert(&d.to_string()))
@@ -1093,7 +1207,7 @@ fn watch_mdns<H: Host>(node: &Node<H>) -> anyhow::Result<()> {
                         continue;
                     };
                     let peer = endpoint_info.endpoint_id;
-                    node.found(peer, endpoint_info.to_endpoint_addr(), ledgers, true);
+                    node.found(peer, endpoint_info.to_endpoint_addr(), name, ledgers, true);
                 }
                 DiscoveryEvent::Expired { endpoint_id } => node.mdns_lost(endpoint_id),
                 _ => {}
@@ -1121,6 +1235,7 @@ fn watch_ble<H: Host>(node: &Node<H>, ble: Ble) {
                 node.emit(Event::Discovered {
                     peer: *peer,
                     source: Source::Ble,
+                    name: String::new(),
                     ledgers: Vec::new(),
                 });
             }
@@ -1147,7 +1262,7 @@ async fn run<H: Host>(
     addr: Arc<Mutex<EndpointAddr>>,
     connections: Connections,
 ) {
-    let (endpoint, ble) = match bind(secret, options, &events).await {
+    let (endpoint, ble) = match bind(secret, &options, &events).await {
         Ok(bound) => bound,
         Err(err) => {
             events
@@ -1163,10 +1278,12 @@ async fn run<H: Host>(
         peers: Arc::default(),
         syncing: Arc::default(),
         around: Arc::default(),
+        name: Arc::new(Mutex::new(options.name.trim().to_string())),
         events,
     };
     serve_incoming(&node);
     node.advertise().await;
+    node.keep_members().await;
     if options.mdns
         && let Err(err) = watch_mdns(&node)
     {
@@ -1195,6 +1312,10 @@ async fn run<H: Host>(
                 }
                 Some(Cmd::Fetch { peer, ledger }) => {
                     tokio::spawn(node.clone().fetch(peer, ledger));
+                }
+                Some(Cmd::Rename { name }) => {
+                    *lock(&node.name) = name.trim().to_string();
+                    node.ledgers_changed().await;
                 }
                 None => break,
             },
@@ -1260,6 +1381,7 @@ mod tests {
             peers: Arc::default(),
             syncing: Arc::default(),
             around: Arc::default(),
+            name: Arc::new(Mutex::new("Node".into())),
             events,
         };
         serve_incoming(&node);
@@ -1333,9 +1455,13 @@ mod tests {
     #[test]
     fn adverts() {
         assert_eq!(
-            parse_advert("rbl:0123456789abcdef,bad,fedcba9876543210"),
-            Some(vec!["0123456789abcdef".into(), "fedcba9876543210".into()])
+            parse_advert("rbl:0123456789abcdef,bad,fedcba9876543210;Bea's phone; 2"),
+            Some((
+                "Bea's phone; 2".into(),
+                vec!["0123456789abcdef".into(), "fedcba9876543210".into()]
+            ))
         );
+        assert_eq!(parse_advert("rbl:"), Some((String::new(), vec![])));
         assert_eq!(parse_advert("something else"), None);
     }
 
@@ -1347,7 +1473,7 @@ mod tests {
         let ledger = leader
             .host
             .library()
-            .found("Counter", COUNTER_WAT.as_bytes().to_vec())
+            .found("Counter", "", COUNTER_WAT.as_bytes().to_vec())
             .unwrap();
         let id = ledger.id;
         for i in 0..30 {
@@ -1357,21 +1483,22 @@ mod tests {
         // the ledger isn't offered to whom isn't a member
         tokio::spawn(member.clone().connect(ticket(&leader)));
         let (catalog, member_events) = event(member_events, |e| match e {
-            Event::Catalog { ledgers, .. } => Some(ledgers),
+            Event::Catalog { catalog, .. } => Some(catalog),
             _ => None,
         })
         .await;
-        assert!(catalog.is_empty());
+        assert_eq!(catalog.name, "Node");
+        assert!(catalog.ledgers.is_empty());
 
         // once it's one, it is, and it can join it, getting everything
         add_member(&leader, &id, &member, "Bea");
         leader.ledgers_changed().await;
         let (catalog, member_events) = event(member_events, |e| match e {
-            Event::Catalog { ledgers, .. } if !ledgers.is_empty() => Some(ledgers),
+            Event::Catalog { catalog, .. } if !catalog.ledgers.is_empty() => Some(catalog),
             _ => None,
         })
         .await;
-        assert_eq!(catalog, vec![ledger.info()]);
+        assert_eq!(catalog.ledgers, vec![ledger.info()]);
         member.clone().fetch(leader.endpoint.id(), id).await;
         wait_for("the member to get the entries", || {
             count(&member, &id) == 30
@@ -1419,11 +1546,11 @@ mod tests {
         // whom isn't a member gets nothing, even asking for it
         tokio::spawn(outsider.clone().connect(ticket(&leader)));
         let (catalog, _outsider_events) = event(outsider_events, |e| match e {
-            Event::Catalog { ledgers, .. } => Some(ledgers),
+            Event::Catalog { catalog, .. } => Some(catalog),
             _ => None,
         })
         .await;
-        assert!(catalog.is_empty());
+        assert!(catalog.ledgers.is_empty());
         let conn = lock(&outsider.connections)
             .get(&leader.endpoint.id())
             .cloned()
@@ -1443,19 +1570,24 @@ mod tests {
         let ledger = a
             .host
             .library()
-            .found("Counter", COUNTER_WAT.as_bytes().to_vec())
+            .found("Counter", "", COUNTER_WAT.as_bytes().to_vec())
             .unwrap();
         for node in [&a, &b] {
             watch_mdns(node).unwrap();
             node.advertise().await;
         }
         let a_id = a.endpoint.id();
-        let (ledgers, _) = event(b_events, move |e| match e {
-            Event::Discovered { peer, ledgers, .. } if peer == a_id => Some(ledgers),
+        let ((name, ledgers), _) = event(b_events, move |e| match e {
+            Event::Discovered {
+                peer,
+                name,
+                ledgers,
+                ..
+            } if peer == a_id => Some((name, ledgers)),
             _ => None,
         })
         .await;
-        assert_eq!(ledgers, vec![ledger.id.short()]);
+        assert_eq!((name.as_str(), ledgers), ("Node", vec![ledger.id.short()]));
     }
 
     /// Where multicast only goes one way, the node that hears the other says hello.
@@ -1466,17 +1598,28 @@ mod tests {
         let ledger = a
             .host
             .library()
-            .found("Counter", COUNTER_WAT.as_bytes().to_vec())
+            .found("Counter", "", COUNTER_WAT.as_bytes().to_vec())
             .unwrap();
         // as if a heard b over mDNS, while b doesn't listen
-        a.found(b.endpoint.id(), local_addr(&b), Vec::new(), true);
+        a.found(
+            b.endpoint.id(),
+            local_addr(&b),
+            String::new(),
+            Vec::new(),
+            true,
+        );
         let a_id = a.endpoint.id();
-        let (ledgers, b_events) = event(b_events, move |e| match e {
-            Event::Discovered { peer, ledgers, .. } if peer == a_id => Some(ledgers),
+        let ((name, ledgers), b_events) = event(b_events, move |e| match e {
+            Event::Discovered {
+                peer,
+                name,
+                ledgers,
+                ..
+            } if peer == a_id => Some((name, ledgers)),
             _ => None,
         })
         .await;
-        assert_eq!(ledgers, vec![ledger.id.short()]);
+        assert_eq!((name.as_str(), ledgers), ("Node", vec![ledger.id.short()]));
         // and dialing it by its id alone goes to where it said it is
         assert!(
             lock(&b.around)

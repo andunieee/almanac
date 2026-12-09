@@ -29,6 +29,9 @@ struct Settings {
     /// find peers on the local network, as the apps do
     #[serde(default = "default_mdns")]
     mdns: bool,
+    /// what the server goes by among peers; the host's name if it's not given
+    #[serde(default = "default_name")]
+    name: String,
 }
 
 fn default_data_dir() -> PathBuf {
@@ -47,9 +50,13 @@ fn default_mdns() -> bool {
     true
 }
 
+fn default_name() -> String {
+    gethostname::gethostname().to_string_lossy().into_owned()
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    // reads RIBOLITA_DATA_DIR, RIBOLITA_HOST, RIBOLITA_PORT and RIBOLITA_MDNS
+    // reads RIBOLITA_DATA_DIR, RIBOLITA_HOST, RIBOLITA_PORT, RIBOLITA_MDNS and RIBOLITA_NAME
     let settings: Settings = envy::prefixed("RIBOLITA_").from_env()?;
     let data_dir = settings.data_dir;
     std::fs::create_dir_all(&data_dir)?;
@@ -63,6 +70,7 @@ async fn main() -> anyhow::Result<()> {
     }
     let library = Arc::new(library);
     let options = net::Options {
+        name: settings.name.clone(),
         mdns: settings.mdns,
         ble: false,
     };
@@ -74,6 +82,7 @@ async fn main() -> anyhow::Result<()> {
 
     let state = Arc::new(api::AppState {
         api_key: api::load_or_create_api_key(&data_dir)?,
+        name: settings.name,
         peers_path: data_dir.join("peers"),
         data_dir,
         library,
@@ -120,10 +129,11 @@ fn handle_events(
 ) {
     for event in events {
         match event {
-            net::Event::Catalog { peer, ledgers } => {
-                for ledger in ledgers.iter().filter(|l| !library.contains(&l.id)) {
+            net::Event::Catalog { peer, catalog } => {
+                let from = &catalog.name;
+                for ledger in catalog.ledgers.iter().filter(|l| !library.contains(&l.id)) {
                     println!(
-                        "joining {} ({}) from {peer}",
+                        "joining {} ({}) from {from} ({peer})",
                         ledger.name,
                         ledger.id.short()
                     );

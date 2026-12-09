@@ -9,28 +9,36 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Color;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.OpenableColumns;
+import android.provider.Settings;
+import android.util.Size;
 import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewGroup;
 
+import androidx.annotation.NonNull;
+import androidx.camera.core.CameraSelector;
+import androidx.camera.core.ImageAnalysis;
+import androidx.camera.core.ImageProxy;
+import androidx.camera.core.resolutionselector.ResolutionSelector;
+import androidx.camera.core.resolutionselector.ResolutionStrategy;
+import androidx.camera.lifecycle.ProcessCameraProvider;
+import androidx.core.content.ContextCompat;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
+import androidx.lifecycle.Lifecycle;
+import androidx.lifecycle.LifecycleOwner;
+import androidx.lifecycle.LifecycleRegistry;
 
-import com.google.android.gms.common.moduleinstall.InstallStatusListener;
-import com.google.android.gms.common.moduleinstall.ModuleInstall;
-import com.google.android.gms.common.moduleinstall.ModuleInstallClient;
-import com.google.android.gms.common.moduleinstall.ModuleInstallRequest;
-import com.google.android.gms.common.moduleinstall.ModuleInstallStatusUpdate;
-import com.google.mlkit.vision.barcode.common.Barcode;
-import com.google.mlkit.vision.codescanner.GmsBarcodeScanner;
-import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions;
-import com.google.mlkit.vision.codescanner.GmsBarcodeScanning;
+import com.google.common.util.concurrent.ListenableFuture;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
@@ -38,16 +46,20 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * The app's activity. The UI and everything it does are native code (libribolita_app, started by
  * NativeActivity in `android_main`); this does what it can't do from there: the window insets,
- * the multicast lock for mDNS, Bluetooth's permissions, picking files, scanning codes and the
- * clipboard. Rust asks through {@link #request} and gets its answer through {@link Native#result}.
+ * the multicast lock for mDNS, the device's name, whether a VPN is on, Bluetooth's permissions,
+ * picking files, the camera and the clipboard. Rust asks through {@link #request} and gets its
+ * answer through {@link Native#result}; camera frames go to {@link Native#cameraFrame}.
  */
 public class RibolitaActivity extends NativeActivity {
     static final int REQ_BLUETOOTH = 1;
     static final int REQ_PICK = 2;
+    static final int REQ_CAMERA = 3;
 
     static final String[] BLUETOOTH_PERMISSIONS = {
         Manifest.permission.BLUETOOTH_SCAN,
@@ -65,9 +77,32 @@ public class RibolitaActivity extends NativeActivity {
     private long bluetoothRequest;
     private long pickRequest;
 
+    /** The activity's lifecycle, for CameraX: a NativeActivity has none of its own. */
+    private static final class CameraLifecycle implements LifecycleOwner {
+        private final LifecycleRegistry registry = new LifecycleRegistry(this);
+
+        @NonNull
+        @Override
+        public Lifecycle getLifecycle() {
+            return registry;
+        }
+
+        void moveTo(Lifecycle.State state) {
+            registry.setCurrentState(state);
+        }
+    }
+
+    private final CameraLifecycle cameraLifecycle = new CameraLifecycle();
+    private ExecutorService cameraThread;
+    private ProcessCameraProvider cameraProvider;
+    /** Whether Rust wants the camera on: it can close it before it has opened. */
+    private boolean cameraWanted;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        cameraLifecycle.moveTo(Lifecycle.State.CREATED);
+        cameraThread = Executors.newSingleThreadExecutor();
         // mDNS needs multicast, which Android filters out unless asked
         WifiManager wifi = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
         WifiManager.MulticastLock lock = wifi.createMulticastLock("ribolita-mdns");
@@ -167,8 +202,31 @@ public class RibolitaActivity extends NativeActivity {
                 startActivityForResult(intent, REQ_PICK);
                 break;
             }
-            case "scan":
-                scan(id);
+            case "device_name": {
+                String name = Settings.Global.getString(getContentResolver(), Settings.Global.DEVICE_NAME);
+                if (name == null || name.trim().isEmpty()) name = Build.MODEL;
+                reply(id, name.getBytes(StandardCharsets.UTF_8));
+                break;
+            }
+            case "vpn": {
+                ConnectivityManager connectivity = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+                Network network = connectivity.getActiveNetwork();
+                NetworkCapabilities capabilities = network == null ? null : connectivity.getNetworkCapabilities(network);
+                boolean vpn = capabilities != null && capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN);
+                reply(id, new byte[]{(byte) (vpn ? 1 : 0)});
+                break;
+            }
+            case "camera_open":
+                cameraWanted = true;
+                if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                    bindCamera();
+                } else {
+                    requestPermissions(new String[]{Manifest.permission.CAMERA}, REQ_CAMERA);
+                }
+                break;
+            case "camera_close":
+                cameraWanted = false;
+                if (cameraProvider != null) cameraProvider.unbindAll();
                 break;
             case "copy": {
                 ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
@@ -186,53 +244,44 @@ public class RibolitaActivity extends NativeActivity {
     }
 
     /**
-     * Scans a QR code with Google Play services' scanner. Its UI is a module Play services
-     * downloads when an app needs it, which installing from the Play Store asks for (see the
-     * manifest), but installing otherwise doesn't: it's installed here first if it's missing.
+     * Sends the back camera's frames to Rust, small (they're shown in a small square and decoded
+     * there), the newest only when Rust is behind.
      */
-    private void scan(long id) {
-        GmsBarcodeScannerOptions options = new GmsBarcodeScannerOptions.Builder()
-                .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
-                .build();
-        GmsBarcodeScanner scanner = GmsBarcodeScanning.getClient(this, options);
-        Runnable start = () -> scanner.startScan()
-                .addOnSuccessListener(code -> {
-                    String text = code.getRawValue();
-                    if (text != null) {
-                        reply(id, text.getBytes(StandardCharsets.UTF_8));
-                    } else {
-                        fail(id, "The code holds no text.");
-                    }
-                })
-                .addOnCanceledListener(() -> fail(id, "cancelled"))
-                .addOnFailureListener(e -> fail(id, e.toString()));
-        ModuleInstallClient installer = ModuleInstall.getClient(this);
-        InstallStatusListener listener = new InstallStatusListener() {
-            @Override
-            public void onInstallStatusUpdated(ModuleInstallStatusUpdate update) {
-                int state = update.getInstallState();
-                if (state == ModuleInstallStatusUpdate.InstallState.STATE_COMPLETED) {
-                    installer.unregisterListener(this);
-                    runOnUiThread(start);
-                } else if (state == ModuleInstallStatusUpdate.InstallState.STATE_FAILED
-                        || state == ModuleInstallStatusUpdate.InstallState.STATE_CANCELED) {
-                    installer.unregisterListener(this);
-                    fail(id, "Google Play services couldn't install its code scanner.");
-                }
+    private void bindCamera() {
+        ListenableFuture<ProcessCameraProvider> future = ProcessCameraProvider.getInstance(this);
+        future.addListener(() -> {
+            if (!cameraWanted) return;
+            ProcessCameraProvider provider;
+            try {
+                provider = future.get();
+            } catch (Exception e) {
+                Native.cameraError("The camera couldn't be opened.");
+                return;
             }
-        };
-        ModuleInstallRequest request = ModuleInstallRequest.newBuilder()
-                .addApi(scanner)
-                .setListener(listener)
-                .build();
-        installer.installModules(request)
-                .addOnSuccessListener(response -> {
-                    if (response.areModulesAlreadyInstalled()) {
-                        installer.unregisterListener(listener);
-                        start.run();
-                    }
-                })
-                .addOnFailureListener(e -> fail(id, "Couldn't get the code scanner: " + e));
+            cameraProvider = provider;
+            ResolutionSelector resolution = new ResolutionSelector.Builder()
+                    .setResolutionStrategy(new ResolutionStrategy(new Size(640, 480),
+                            ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER))
+                    .build();
+            ImageAnalysis analysis = new ImageAnalysis.Builder()
+                    .setResolutionSelector(resolution)
+                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                    .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
+                    .build();
+            analysis.setAnalyzer(cameraThread, image -> {
+                try (ImageProxy frame = image) {
+                    ImageProxy.PlaneProxy plane = frame.getPlanes()[0];
+                    Native.cameraFrame(plane.getBuffer(), frame.getWidth(), frame.getHeight(),
+                            plane.getRowStride(), frame.getImageInfo().getRotationDegrees());
+                }
+            });
+            provider.unbindAll();
+            try {
+                provider.bindToLifecycle(cameraLifecycle, CameraSelector.DEFAULT_BACK_CAMERA, analysis);
+            } catch (Exception e) {
+                Native.cameraError("This device has no camera to scan with.");
+            }
+        }, ContextCompat.getMainExecutor(this));
     }
 
     private static void reply(long id, byte[] data) {
@@ -246,6 +295,15 @@ public class RibolitaActivity extends NativeActivity {
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_CAMERA) {
+            if (!cameraWanted) return;
+            if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                bindCamera();
+            } else {
+                Native.cameraError("Scanning needs the camera. Allow it in the app's settings.");
+            }
+            return;
+        }
         if (requestCode != REQ_BLUETOOTH || bluetoothRequest == 0) return;
         boolean granted = grantResults.length > 0;
         for (int result : grantResults) {
@@ -302,6 +360,18 @@ public class RibolitaActivity extends NativeActivity {
      * the process's (the manifest handles every configuration change, so that's only when the user
      * or the system closes it); the next launch starts afresh.
      */
+    @Override
+    protected void onResume() {
+        super.onResume();
+        cameraLifecycle.moveTo(Lifecycle.State.RESUMED);
+    }
+
+    @Override
+    protected void onPause() {
+        cameraLifecycle.moveTo(Lifecycle.State.CREATED);
+        super.onPause();
+    }
+
     @Override
     protected void onDestroy() {
         android.os.Process.killProcess(android.os.Process.myPid());

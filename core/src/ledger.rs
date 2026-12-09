@@ -3,8 +3,8 @@
 //! Each version of the config is signed by the leader of the one before it (the first, by the
 //! founder, whose key the ledger's id is made from), so a chain of them proves itself: anyone
 //! holding it can check that the config is the leader's, and follow it. The leader picks the
-//! program everybody runs, who the members are (only they sync the ledger), and the rule that
-//! says who may write what. Every peer enforces the rule on every version, so they all reach the
+//! program everybody runs, who the members are (only they sync the ledger) and what they're
+//! called, and the rule that says who may write what. Every peer enforces the rule on every version, so they all reach the
 //! same state from the same log.
 
 use crate::author::signed_by;
@@ -37,25 +37,25 @@ pub struct Config {
     pub leader: [u8; 32],
     /// the module everybody runs: its WASM is fetched from any peer that has it
     pub program: ModuleHash,
-    /// who syncs the ledger, besides the leader
+    /// who syncs the ledger, the leader among them, by the names the leader gave them
     pub members: Vec<Member>,
     /// a CEL expression: whether a version may be in effect (see [`Rule`])
     pub rule: String,
 }
 
 impl Config {
-    /// The first config of a new ledger, which `founder` leads.
-    pub fn first(founder: [u8; 32], name: &str, program: ModuleHash) -> Config {
+    /// The first config of a new ledger, which `founder` leads, its only member.
+    pub fn first(founder: Member, name: &str, program: ModuleHash) -> Config {
         let mut seed = [0; 16];
         getrandom::fill(&mut seed).expect("no randomness available");
         Config {
-            ledger: LedgerId::founded(&founder, &seed),
+            ledger: LedgerId::founded(&founder.key, &seed),
             seed,
             version: 1,
             name: name.trim().to_string(),
-            leader: founder,
+            leader: founder.key,
             program,
-            members: Vec::new(),
+            members: vec![founder],
             rule: DEFAULT_RULE.into(),
         }
     }
@@ -70,7 +70,7 @@ impl Config {
         self.leader == *key || self.members.iter().any(|m| m.key == *key)
     }
 
-    /// The name the leader gave a member, if `key` is one.
+    /// The name the leader gave a member (or itself), if `key` is one.
     pub fn name_of(&self, key: &[u8; 32]) -> Option<&str> {
         self.members
             .iter()
@@ -239,7 +239,11 @@ mod tests {
     use ribolita_common::entry::EntryId;
 
     fn chain(leader: &Author) -> Vec<SignedConfig> {
-        vec![leader.sign_config(Config::first(leader.public(), "L", ModuleHash([0; 32])))]
+        let founder = Member {
+            key: leader.public(),
+            name: "Al".into(),
+        };
+        vec![leader.sign_config(Config::first(founder, "L", ModuleHash([0; 32])))]
     }
 
     fn next(chain: &[SignedConfig], by: &Author, f: impl FnOnce(&mut Config)) -> SignedConfig {
@@ -322,6 +326,8 @@ mod tests {
 
         let rule = Rule::compile("author.name == 'Bea' && author.member && !author.leader");
         assert!(rule.allows(&config, &b_sale, None, None).is_ok());
+        let rule = Rule::compile("author.name == 'Al' && author.leader");
+        assert!(rule.allows(&config, &sale, None, None).is_ok());
 
         assert!(Rule::check("entry.kind ==").is_err());
         assert!(
