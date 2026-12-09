@@ -21,10 +21,10 @@ fn open(dir: &std::path::Path, name: &str) -> Arc<RibolitaApp> {
     RibolitaApp::open(dir, name.into(), false, Arc::new(Quiet)).unwrap()
 }
 
-/// Founds a ledger running the counter example, which `app` leads.
+/// Founds a ledger, Score, running the counter example, which `app` leads.
 fn found_counter(app: &RibolitaApp) -> LedgerView {
     let id = app
-        .found_ledger("Counter".into(), example("counter"))
+        .found_ledger("Score".into(), "Counter".into(), example("counter"))
         .unwrap();
     ledger(app, &id).unwrap()
 }
@@ -75,10 +75,13 @@ fn two_devices_sync() {
     );
     // there's nothing to run until a ledger is founded, or joined
     assert!(a.ledgers().is_empty() && a.view().ledger.is_none());
-    assert!(a.found_ledger("Bad".into(), b"not wasm".to_vec()).is_err());
+    assert!(
+        a.found_ledger("Bad".into(), "Bad".into(), b"not wasm".to_vec())
+            .is_err()
+    );
     // each founds a ledger of its own, as its only member, and its UI runs
     let counter = found_counter(&a);
-    assert!(counter.leads && counter.name == "Counter" && counter.selected);
+    assert!(counter.leads && counter.name == "Score" && counter.selected);
     assert_eq!(counter.programs.len(), 1);
     assert_eq!(counter.programs[0].name, "Counter");
     assert!(counter.programs[0].has_ui && counter.programs[0].selected);
@@ -105,13 +108,10 @@ fn two_devices_sync() {
         a.peers().known[0].name == "Bea's phone"
     });
 
-    // connected, they share nothing: each could add the other to the Counter it leads
+    // connected, they share nothing: each could add the other to the Score it leads
     let addable = &a.peers().known[0].addable;
     assert_eq!(addable.len(), 1);
-    assert_eq!(
-        (&addable[0].id, &*addable[0].name),
-        (&counter.id, "Counter")
-    );
+    assert_eq!((&addable[0].id, &*addable[0].name), (&counter.id, "Score"));
     assert_ne!(b.peers().known[0].addable[0].id, counter.id);
 
     // once b is a member, b joins it, and gets its entries
@@ -132,7 +132,7 @@ fn two_devices_sync() {
     assert!(!joined.leads);
     assert_eq!(joined.members[1].name, "Bea's phone");
     assert!(joined.members[1].is_me && joined.members[0].leader);
-    assert_eq!(b.peers().known[0].shared, vec!["Counter".to_string()]);
+    assert_eq!(b.peers().known[0].shared, vec!["Score".to_string()]);
 
     // the leader names it, which b sees too
     assert!(a.peers().known[0].nameable);

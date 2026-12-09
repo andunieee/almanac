@@ -401,18 +401,21 @@ impl Shared {
         }
     }
 
-    /// Founds a ledger running a program, `wasm`, which this device leads.
-    fn found(self: &Arc<Self>, name: &str, wasm: Vec<u8>) -> Result<Arc<Ledger>, AppError> {
-        let had_any = !self.library.list().is_empty();
+    /// Founds a ledger, `name`, running a program, `wasm` called `program`, which this device
+    /// leads, and opens it.
+    fn found(
+        self: &Arc<Self>,
+        name: &str,
+        program: &str,
+        wasm: Vec<u8>,
+    ) -> Result<Arc<Ledger>, AppError> {
         let me = lock(&self.name).clone();
-        let program = self
+        let ledger = self
             .library
-            .found(name, &me, vec![(name.to_string(), wasm)])?;
+            .found(name, &me, vec![(program.to_string(), wasm)])?;
         self.cmd(net::Cmd::LedgersChanged).ok();
-        if !had_any {
-            self.select(Some(program.clone()), None);
-        }
-        Ok(program)
+        self.select(Some(ledger.clone()), None);
+        Ok(ledger)
     }
 
     /// Changes the config of a ledger this device leads (`modules` has the WASM of the programs
@@ -641,16 +644,26 @@ impl RibolitaApp {
         Ok(())
     }
 
-    /// Founds a ledger running a program from its WASM (e.g. a file the user picked), which
-    /// this device leads. Both are called `name`. Returns its id.
-    pub fn found_ledger(&self, name: String, wasm: Vec<u8>) -> Result<String, AppError> {
-        let name = name.trim();
-        let name = if name.is_empty() { "Program" } else { name };
-        let program = self
+    /// Founds a ledger, `name`, running a program, called `program`, from its WASM (e.g. a file
+    /// the user picked), which this device leads, and opens it. Returns its id.
+    pub fn found_ledger(
+        &self,
+        name: String,
+        program: String,
+        wasm: Vec<u8>,
+    ) -> Result<String, AppError> {
+        let (name, program) = (name.trim(), program.trim());
+        if name.is_empty() {
+            return Err(failed("The ledger needs a name."));
+        }
+        if program.is_empty() {
+            return Err(failed("The program needs a name."));
+        }
+        let ledger = self
             .shared
-            .found(name, wasm)
+            .found(name, program, wasm)
             .map_err(|e| failed(format!("That isn't a program that runs here: {e}")))?;
-        Ok(program.id.to_hex())
+        Ok(ledger.id.to_hex())
     }
 
     /// Adds a program to a ledger, as its leader: every member runs it from then on, and it

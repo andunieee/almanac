@@ -7,8 +7,8 @@ public final class Native {
     /** The answer to {@link RibolitaActivity#request}: `data`, or `error`. */
     static native void result(long id, byte[] data, String error);
 
-    /** Room taken by the system bars and the keyboard, in logical pixels. */
-    static native void insets(float left, float top, float right, float bottom);
+    /** Room taken by the system bars, and the keyboard's height (0 when hidden), in logical pixels. */
+    static native void insets(float left, float top, float right, float bottom, float keyboard);
 
     /** A camera frame: RGBA8888, `rowStride` bytes a row, to be turned `rotation` degrees. */
     static native void cameraFrame(java.nio.ByteBuffer buffer, int width, int height, int rowStride, int rotation);

@@ -135,9 +135,9 @@ impl Model {
         self.attempt(|a| a.select_program(ledger.into(), program.into()))
     }
 
-    /// Founds a ledger running a program, both called `name`.
-    pub fn found_ledger(&self, name: String, wasm: Vec<u8>) -> Option<String> {
-        self.attempt(|a| a.found_ledger(name, wasm).map(|_| ()))
+    /// Founds a ledger, `name`, running a program called `program`, and opens it.
+    pub fn found_ledger(&self, name: String, program: String, wasm: Vec<u8>) -> Option<String> {
+        self.attempt(|a| a.found_ledger(name, program, wasm).map(|_| ()))
     }
 
     /// Fails if the program rejects entries, saying how many.

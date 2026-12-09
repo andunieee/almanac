@@ -2447,6 +2447,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "example_expense_report"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "log",
+ "ribolita_common",
+ "ribolita_wasm_shared",
+ "rmp-serde",
+ "rmpv",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "example_expense_stats"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "log",
+ "ribolita_common",
+ "ribolita_wasm_shared",
+ "rmp-serde",
+ "rmpv",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "example_shop"
 version = "0.1.0"
 dependencies = [

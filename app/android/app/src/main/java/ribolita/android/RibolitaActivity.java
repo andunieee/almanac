@@ -113,8 +113,8 @@ public class RibolitaActivity extends NativeActivity {
 
     /**
      * NativeActivity gives the UI the whole window, under the system bars: their size (and the
-     * keyboard's) goes to Rust, which keeps the content clear of them. The surface needs focus for
-     * key events to arrive.
+     * keyboard's) goes to Rust, which keeps the content clear of them and the field being edited
+     * above the keyboard. The surface needs focus for key events to arrive.
      */
     @SuppressWarnings("deprecation")
     private void edgeToEdge() {
@@ -132,9 +132,14 @@ public class RibolitaActivity extends NativeActivity {
             float density = getResources().getDisplayMetrics().density;
             androidx.core.graphics.Insets bars = insets.getInsets(
                     WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
-            int ime = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom;
+            // The keyboard is reported apart: it covers the bottom of the UI, which pans only as
+            // far as the field being edited needs. Its inset can linger once it's gone, so only a
+            // visible one counts.
+            int ime = insets.isVisible(WindowInsetsCompat.Type.ime())
+                    ? insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+                    : 0;
             Native.insets(bars.left / density, bars.top / density, bars.right / density,
-                    Math.max(bars.bottom, ime) / density);
+                    bars.bottom / density, ime / density);
             return insets;
         });
         decor.post(() -> {

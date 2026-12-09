@@ -10,14 +10,27 @@ pub mod android;
 pub mod camera;
 pub mod qr;
 
-/// Room taken by the system bars and the keyboard, in logical pixels. Zero on the desktop.
+/// Room taken by the system bars, in logical pixels, and the soft keyboard's height. Zero on
+/// the desktop.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Insets {
     pub left: f32,
     pub top: f32,
     pub right: f32,
     pub bottom: f32,
+    /// the soft keyboard's height from the bottom of the window, 0 when it's hidden
+    pub keyboard: f32,
 }
+
+/// How far to push the screen up so the field being edited stays above the soft keyboard: none
+/// without one.
+#[cfg(not(target_os = "android"))]
+pub fn use_keyboard_pan(_insets: Insets) -> f32 {
+    0.
+}
+
+#[cfg(target_os = "android")]
+pub use android::use_keyboard_pan;
 
 /// Sets up what the platform reports (the insets, on Android). Call once, at the root.
 pub fn use_init_platform() {

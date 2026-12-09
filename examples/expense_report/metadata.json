@@ -1,0 +1,4 @@
+{
+  "name": "Expense report",
+  "description": "Shared expenses as a report for each month: every expense in order, with subtotals by category and by who paid. Runs on the same entries as Expense stats."
+}

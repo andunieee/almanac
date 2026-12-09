@@ -41,6 +41,7 @@ pub fn app() -> impl IntoElement {
     platform::use_init_platform();
     let p = use_init_palette();
     let insets = use_insets();
+    let pan = platform::use_keyboard_pan(insets);
     let options = use_try_consume::<Options>().unwrap_or_default();
     let snapshot = use_state(|| None::<Snapshot>);
     let mut model = use_state(|| None::<Model>);
@@ -86,10 +87,33 @@ pub fn app() -> impl IntoElement {
         .color(p.text)
         .font_size(14.)
         .padding((insets.top, insets.right, insets.bottom, insets.left))
-        .child(body)
+        .child(rect().expanded().offset_y(-pan).child(body))
 }
 
-const SECTIONS: [&str; 4] = ["Program", "Entries", "Peers", "Ledgers"];
+const SECTIONS: [&str; 3] = ["Program", "Entries", "Peers"];
+
+/// Where the user is: a tab of the selected ledger, or the settings, over them.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Nav {
+    section: State<usize>,
+    settings: State<bool>,
+}
+
+impl Nav {
+    /// Shows the selected ledger's program, leaving the settings.
+    pub fn show_program(mut self) {
+        self.settings.set(false);
+        self.section.set(0);
+    }
+
+    pub fn open_settings(mut self) {
+        self.settings.set(true);
+    }
+}
+
+pub fn use_nav() -> Nav {
+    use_consume::<Nav>()
+}
 
 #[derive(PartialEq)]
 struct Shell(Model);
@@ -99,31 +123,72 @@ impl Component for Shell {
         use_provide_context(|| self.0.clone());
         let p = use_palette();
         let mut section = use_state(|| 0usize);
+        let mut settings = use_state(|| false);
+        let nav = use_provide_context(|| Nav { section, settings });
         let on_key = move |e: Event<KeyboardEventData>| {
             if platform::is_back(&e.key) {
-                if section() != 0 {
+                if settings() {
+                    settings.set(false);
+                } else if section() != 0 {
                     section.set(0);
                 } else {
                     platform::leave();
                 }
             }
         };
-        let labels: Vec<String> = SECTIONS.iter().map(|s| s.to_string()).collect();
-        let content: Element = match section() {
-            0 => ProgramScreen.into(),
-            1 => EntriesScreen.into(),
-            2 => PeersScreen.into(),
-            _ => LedgersScreen.into(),
+
+        let (header, tabs, content): (Element, Option<Rect>, Element) = if settings() {
+            let header = rect()
+                .horizontal()
+                .width(Size::fill())
+                .padding((8., 4.))
+                .cross_align(Alignment::center())
+                .child(
+                    Btn::new("‹ Back")
+                        .text()
+                        .on_press(move |()| settings.set(false)),
+                )
+                .child(
+                    label()
+                        .font_size(18.)
+                        .font_weight(FontWeight::SEMI_BOLD)
+                        .text("Settings"),
+                );
+            (header.into(), None, SettingsScreen.into())
+        } else {
+            let labels: Vec<String> = SECTIONS.iter().map(|s| s.to_string()).collect();
+            let content: Element = match section() {
+                0 => ProgramScreen.into(),
+                1 => EntriesScreen.into(),
+                _ => PeersScreen.into(),
+            };
+            let header = rect()
+                .horizontal()
+                .width(Size::fill())
+                .padding((0., 4., 0., 0.))
+                .cross_align(Alignment::center())
+                .content(Content::flex())
+                .child(rect().width(Size::flex(1.)).child(LedgerPicker {
+                    on_picked: EventHandler::new(move |()| section.set(0)),
+                }))
+                .child(
+                    Btn::new("Settings")
+                        .text()
+                        .on_press(move |()| nav.open_settings()),
+                );
+            (
+                header.into(),
+                Some(tab_bar(&p, &labels, section(), move |i| section.set(i))),
+                content,
+            )
         };
 
         rect()
             .expanded()
             .content(Content::flex())
             .on_global_key_down(on_key)
-            .child(LedgerPicker {
-                on_picked: EventHandler::new(move |()| section.set(0)),
-            })
-            .child(tab_bar(&p, &labels, section(), move |i| section.set(i)))
+            .child(header)
+            .maybe_child(tabs)
             .child(
                 ScrollView::new()
                     .width(Size::fill())
@@ -142,6 +207,20 @@ impl Component for Shell {
                             ),
                     ),
             )
+    }
+}
+
+/// What holds for the whole device rather than the selected ledger: the ledgers it holds.
+#[derive(PartialEq)]
+struct SettingsScreen;
+
+impl Component for SettingsScreen {
+    fn render(&self) -> impl IntoElement {
+        rect()
+            .width(Size::fill())
+            .spacing(12.)
+            .child(heading("Ledgers"))
+            .child(LedgersScreen)
     }
 }
 
@@ -201,11 +280,25 @@ impl Component for ProgramScreen {
     fn render(&self) -> impl IntoElement {
         let p = use_palette();
         let model = use_model();
+        let nav = use_nav();
         let snapshot = model.read();
         let Some(snapshot) = snapshot.as_ref() else {
             return rect();
         };
         let view = &snapshot.view;
+        if view.ledger.is_none() {
+            return rect()
+                .width(Size::fill())
+                .spacing(12.)
+                .child(text(
+                    "No ledger open. Start one with a program (a .wasm file) in the settings, \
+                     or get one a peer shares with this device on the Peers tab.",
+                ))
+                .child(
+                    button_row()
+                        .child(Btn::new("Manage ledgers").on_press(move |()| nav.open_settings())),
+                );
+        }
         let switch = (view.programs.len() > 1).then(|| {
             button_row().children(view.programs.iter().map(|program| {
                 let selected = view.program_id.as_ref() == Some(&program.id);

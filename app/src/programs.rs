@@ -6,7 +6,7 @@
 use app_core::{LedgerView, PeerView, ProgramView};
 use freya::prelude::*;
 
-use crate::{model::use_model, platform, theme::use_palette, widgets::*};
+use crate::{model::use_model, platform, theme::use_palette, use_nav, widgets::*};
 
 #[derive(PartialEq)]
 pub struct LedgersScreen;
@@ -15,19 +15,72 @@ impl Component for LedgersScreen {
     fn render(&self) -> impl IntoElement {
         let p = use_palette();
         let model = use_model();
+        let nav = use_nav();
         let mut problem = use_state(|| None::<String>);
+        // the program picked for a new ledger, which is named before it's founded
+        let mut picked = use_state(|| None::<Vec<u8>>);
+        let mut name = use_state(String::new);
+        let mut program = use_state(String::new);
         let (ledgers, peers) = model
             .read()
             .as_ref()
             .map(|s| (s.ledgers.clone(), s.peers.known.clone()))
             .unwrap_or_default();
-        let found = move |()| {
-            let model = model.clone();
+        let pick = move |()| {
             spawn(async move {
-                if let Some((name, wasm)) = platform::pick_program().await {
-                    problem.set(model.found_ledger(name, wasm));
+                if let Some((file, wasm)) = platform::pick_program().await {
+                    let named = program_name(&file);
+                    name.set(named.clone());
+                    program.set(named);
+                    picked.set(Some(wasm));
+                    problem.set(None);
                 }
             });
+        };
+        let found = move |()| {
+            let Some(wasm) = picked.peek().clone() else {
+                return;
+            };
+            let failed = model.found_ledger(name.peek().clone(), program.peek().clone(), wasm);
+            if failed.is_none() {
+                picked.set(None);
+                nav.show_program();
+            }
+            problem.set(failed);
+        };
+
+        let new_ledger: Element = if picked.read().is_some() {
+            card(&p)
+                .child(title("New ledger"))
+                .child(Field::new(name).label("Ledger".to_string()))
+                .child(Field::new(program).label("Its program".to_string()))
+                .child(small(
+                    "The ledger holds the entries its members share; the program makes its \
+                     state of them, and shows it. Its leader can add other programs, which \
+                     make their own.",
+                    p.text_muted,
+                ))
+                .maybe_child(failure(&p, problem.read().clone()))
+                .child(button_row().child(Btn::new("Start").on_press(found)).child(
+                    Btn::new("Cancel").text().on_press(move |()| {
+                        picked.set(None);
+                        problem.set(None);
+                    }),
+                ))
+                .into()
+        } else {
+            rect()
+                .width(Size::fill())
+                .spacing(12.)
+                .child(button_row().child(Btn::new("New ledger…").on_press(pick)))
+                .child(small(
+                    "A new ledger runs the program picked (a .wasm file); its leader can add \
+                     others, which build their own state from the same entries. Ledgers peers \
+                     share with this device are offered on the Peers tab.",
+                    p.text_muted,
+                ))
+                .maybe_child(failure(&p, problem.read().clone()))
+                .into()
         };
 
         rect()
@@ -44,14 +97,17 @@ impl Component for LedgersScreen {
                      peer shares with this device.",
                 ))
             })
-            .child(button_row().child(Btn::new("New ledger…").on_press(found)))
-            .child(small(
-                "A new ledger runs the program picked; its leader can add others, which build \
-                 their own state from the same entries. Ledgers peers share with this device \
-                 are offered on the Peers tab.",
-                p.text_muted,
-            ))
-            .maybe_child(failure(&p, problem.read().clone()))
+            .child(new_ledger)
+    }
+}
+
+/// A name for a program from its file's: "expense_stats" is "Expense stats".
+fn program_name(file: &str) -> String {
+    let words = file.trim().replace(['_', '-'], " ");
+    let mut chars = words.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => "Program".into(),
     }
 }
 
@@ -62,6 +118,8 @@ enum Editing {
     Name,
     Rule,
     Members,
+    /// naming a program picked to add
+    Adding,
     Removing,
 }
 
@@ -72,10 +130,13 @@ impl Component for LedgerCard {
     fn render(&self) -> impl IntoElement {
         let p = use_palette();
         let model = use_model();
+        let nav = use_nav();
         let ledger = &self.0;
         let mut editing = use_state(|| Editing::Nothing);
         let mut name = use_state(|| ledger.name.clone());
         let mut rule = use_state(|| ledger.rule.clone());
+        let mut program = use_state(String::new);
+        let mut picked = use_state(|| None::<Vec<u8>>);
         let mut problem = use_state(|| None::<String>);
         let id = ledger.id.clone();
         let close = move |()| editing.set(Editing::Nothing);
@@ -106,6 +167,35 @@ impl Component for LedgerCard {
                     .child(Btn::new("Cancel").text().on_press(close))
             }
             Editing::Members => button_row().child(Btn::new("Done").text().on_press(close)),
+            Editing::Adding => {
+                let (model, id) = (model.clone(), id.clone());
+                button_row()
+                    .child(Btn::new("Add").text().on_press(move |()| {
+                        let Some(wasm) = picked.peek().clone() else {
+                            return;
+                        };
+                        let programs = || {
+                            model.read().as_ref().map_or(0, |s| {
+                                s.ledgers
+                                    .iter()
+                                    .find(|l| l.id == id)
+                                    .map_or(0, |l| l.programs.len())
+                            })
+                        };
+                        let before = programs();
+                        let failed = model.add_program(&id, program.peek().clone(), wasm);
+                        // it can be in, and reject some of the entries, which it says
+                        if programs() > before {
+                            editing.set(Editing::Nothing);
+                            picked.set(None);
+                        }
+                        problem.set(failed);
+                    }))
+                    .child(Btn::new("Cancel").text().on_press(move |()| {
+                        picked.set(None);
+                        editing.set(Editing::Nothing);
+                    }))
+            }
             Editing::Removing => {
                 let (model, id) = (model.clone(), id.clone());
                 button_row()
@@ -118,25 +208,23 @@ impl Component for LedgerCard {
             }
             Editing::Nothing => {
                 let current = (ledger.name.clone(), ledger.rule.clone());
-                let add = {
-                    let (model, id) = (model.clone(), id.clone());
-                    move |()| {
-                        let (model, id) = (model.clone(), id.clone());
-                        spawn(async move {
-                            if let Some((name, wasm)) = platform::pick_program().await {
-                                problem.set(model.add_program(&id, name, wasm));
-                            }
-                        });
-                    }
+                let add = move |()| {
+                    spawn(async move {
+                        if let Some((file, wasm)) = platform::pick_program().await {
+                            program.set(program_name(&file));
+                            picked.set(Some(wasm));
+                            problem.set(None);
+                            editing.set(Editing::Adding);
+                        }
+                    });
                 };
                 button_row()
                     .maybe(!ledger.selected, |el| {
                         let (model, id) = (model.clone(), id.clone());
-                        el.child(
-                            Btn::new("Open")
-                                .text()
-                                .on_press(move |()| problem.set(model.select_ledger(&id))),
-                        )
+                        el.child(Btn::new("Open").text().on_press(move |()| {
+                            problem.set(model.select_ledger(&id));
+                            nav.show_program();
+                        }))
                     })
                     .maybe(ledger.leads, |el| {
                         let (current_name, current_rule) = current.clone();
@@ -184,7 +272,14 @@ impl Component for LedgerCard {
                 if ledger.selected { " (open)" } else { "" }
             )))
             .child(small(
-                format!("{} entries · {} KiB", ledger.entries, ledger.size / 1024),
+                format!(
+                    "{} · {} KiB",
+                    match ledger.entries {
+                        1 => "1 entry".to_string(),
+                        n => format!("{n} entries"),
+                    },
+                    ledger.size / 1024
+                ),
                 p.text_muted,
             ))
             .child(small(
@@ -203,6 +298,17 @@ impl Component for LedgerCard {
                 },
                 p.text_muted,
             ))
+            .child(
+                label()
+                    .margin((8., 0., 0., 0.))
+                    .font_size(12.)
+                    .color(p.text_muted)
+                    .text(if ledger.programs.len() == 1 {
+                        "Its program"
+                    } else {
+                        "Its programs, each making its own state of the entries"
+                    }),
+            )
             .children(ledger.programs.iter().map(|program| {
                 ProgramRow {
                     ledger: ledger.id.clone(),
@@ -227,6 +333,13 @@ impl Component for LedgerCard {
                          same, or null for a new entry), author (key, name, member, leader) \
                          and creator (the key of who made the entry). E.g. \
                          `previous == null || creator == author.key || author.leader`.",
+                        p.text_muted,
+                    ))
+            })
+            .maybe(editing() == Editing::Adding, |el| {
+                el.child(Field::new(program).label("The new program's name".to_string()))
+                    .child(small(
+                        "It runs over the ledger's entries, and makes its own state of them.",
                         p.text_muted,
                     ))
             })
@@ -266,6 +379,7 @@ impl Component for ProgramRow {
     fn render(&self) -> impl IntoElement {
         let p = use_palette();
         let model = use_model();
+        let nav = use_nav();
         let program = &self.program;
         let mut renaming = use_state(|| false);
         let mut name = use_state(|| program.name.clone());
@@ -301,11 +415,10 @@ impl Component for ProgramRow {
             button_row()
                 .maybe(!program.selected, |el| {
                     let (model, ledger, id) = (model.clone(), ledger.clone(), id.clone());
-                    el.child(
-                        Btn::new("Open")
-                            .text()
-                            .on_press(move |()| problem.set(model.select_program(&ledger, &id))),
-                    )
+                    el.child(Btn::new("Open").text().on_press(move |()| {
+                        problem.set(model.select_program(&ledger, &id));
+                        nav.show_program();
+                    }))
                 })
                 .maybe(self.leads, |el| {
                     el.child(Btn::new("Rename").text().on_press(move |()| {
