@@ -1,0 +1,14 @@
+[package]
+name = "rigatonn_llm"
+version.workspace = true
+edition.workspace = true
+description = "The models the server's assistant and the app's dictation use: providers, and one request with tools"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+# rustls with ring and webpki's roots, as iroh has them: nothing to set up on Android, where the
+# platform's verifier would need the JVM
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+webpki-roots = "1"

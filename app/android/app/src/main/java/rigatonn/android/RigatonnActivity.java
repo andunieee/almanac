@@ -18,6 +18,9 @@ import android.os.Build;
 import android.os.Bundle;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
+import android.speech.RecognitionListener;
+import android.speech.RecognizerIntent;
+import android.speech.SpeechRecognizer;
 import android.util.Size;
 import android.view.SurfaceView;
 import android.view.View;
@@ -53,13 +56,14 @@ import java.util.concurrent.Executors;
  * The app's activity. The UI and everything it does are native code (librigatonn_app, started by
  * NativeActivity in `android_main`); this does what it can't do from there: the window insets,
  * the multicast lock for mDNS, the device's name, whether a VPN is on, Bluetooth's permissions,
- * picking files, the camera and the clipboard. Rust asks through {@link #request} and gets its
+ * picking files, the camera, speech recognition and the clipboard. Rust asks through {@link #request} and gets its
  * answer through {@link Native#result}; camera frames go to {@link Native#cameraFrame}.
  */
 public class RigatonnActivity extends NativeActivity {
     static final int REQ_BLUETOOTH = 1;
     static final int REQ_PICK = 2;
     static final int REQ_CAMERA = 3;
+    static final int REQ_MICROPHONE = 4;
 
     static final String[] BLUETOOTH_PERMISSIONS = {
         Manifest.permission.BLUETOOTH_SCAN,
@@ -76,6 +80,10 @@ public class RigatonnActivity extends NativeActivity {
     /** The requests waiting on the user, by kind. */
     private long bluetoothRequest;
     private long pickRequest;
+    private long listenRequest;
+
+    /** The system's speech recognizer, while it listens for {@link #listenRequest}. */
+    private SpeechRecognizer recognizer;
 
     /** The activity's lifecycle, for CameraX: a NativeActivity has none of its own. */
     private static final class CameraLifecycle implements LifecycleOwner {
@@ -233,6 +241,18 @@ public class RigatonnActivity extends NativeActivity {
                 cameraWanted = false;
                 if (cameraProvider != null) cameraProvider.unbindAll();
                 break;
+            case "listen":
+                if (listenRequest != 0) fail(listenRequest, "cancelled");
+                listenRequest = id;
+                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                    startListening();
+                } else {
+                    requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MICROPHONE);
+                }
+                break;
+            case "listen_stop":
+                if (recognizer != null) recognizer.stopListening();
+                break;
             case "copy": {
                 ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
                 clipboard.setPrimaryClip(ClipData.newPlainText("Rigatonn", new String(data, StandardCharsets.UTF_8)));
@@ -289,6 +309,78 @@ public class RigatonnActivity extends NativeActivity {
         }, ContextCompat.getMainExecutor(this));
     }
 
+    /**
+     * Listens with the system's recognizer, on the device when it can, until the user stops
+     * talking: the best guess at what they said goes to {@link #listenRequest}.
+     */
+    private void startListening() {
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            finishListening(null, "This device has no speech recognition.");
+            return;
+        }
+        if (recognizer != null) recognizer.destroy();
+        recognizer = SpeechRecognizer.createSpeechRecognizer(this);
+        recognizer.setRecognitionListener(new RecognitionListener() {
+            @Override public void onResults(Bundle results) {
+                ArrayList<String> heard = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                if (heard == null || heard.isEmpty() || heard.get(0).trim().isEmpty()) {
+                    finishListening(null, "Nothing was heard.");
+                } else {
+                    finishListening(heard.get(0), null);
+                }
+            }
+
+            @Override public void onError(int error) {
+                finishListening(null, listenError(error));
+            }
+
+            @Override public void onReadyForSpeech(Bundle params) {}
+            @Override public void onBeginningOfSpeech() {}
+            @Override public void onRmsChanged(float rms) {}
+            @Override public void onBufferReceived(byte[] buffer) {}
+            @Override public void onEndOfSpeech() {}
+            @Override public void onPartialResults(Bundle partial) {}
+            @Override public void onEvent(int type, Bundle params) {}
+        });
+        Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+        intent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
+        intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
+        recognizer.startListening(intent);
+    }
+
+    private void finishListening(String heard, String error) {
+        if (recognizer != null) {
+            recognizer.destroy();
+            recognizer = null;
+        }
+        long id = listenRequest;
+        listenRequest = 0;
+        if (error != null) {
+            fail(id, error);
+        } else {
+            reply(id, heard.getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    private static String listenError(int error) {
+        switch (error) {
+            case SpeechRecognizer.ERROR_NO_MATCH:
+            case SpeechRecognizer.ERROR_SPEECH_TIMEOUT:
+                return "Nothing was heard.";
+            case SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS:
+                return "Dictation needs the microphone. Allow it in the app's settings.";
+            case SpeechRecognizer.ERROR_NETWORK:
+            case SpeechRecognizer.ERROR_NETWORK_TIMEOUT:
+            case SpeechRecognizer.ERROR_SERVER:
+                return "Speech recognition needs the network, which isn't there.";
+            case SpeechRecognizer.ERROR_RECOGNIZER_BUSY:
+                return "Speech recognition is busy: try again.";
+            default:
+                return "Speech recognition failed (" + error + ").";
+        }
+    }
+
     private static void reply(long id, byte[] data) {
         if (id != 0) Native.result(id, data, null);
     }
@@ -300,6 +392,15 @@ public class RigatonnActivity extends NativeActivity {
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_MICROPHONE) {
+            if (listenRequest == 0) return;
+            if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                startListening();
+            } else {
+                finishListening(null, "Dictation needs the microphone. Allow it in the app's settings.");
+            }
+            return;
+        }
         if (requestCode == REQ_CAMERA) {
             if (!cameraWanted) return;
             if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {

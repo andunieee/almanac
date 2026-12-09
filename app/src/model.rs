@@ -3,7 +3,8 @@
 use std::sync::Arc;
 
 use app_core::{
-    AppError, AppView, EntryView, Input, LedgerView, PeersView, RigatonnApp, VersionView,
+    AppError, AppView, AssistantView, DictateMode, EntryView, Input, LedgerView, PeersView,
+    RigatonnApp, VersionView,
 };
 use freya::prelude::*;
 use futures_channel::mpsc;
@@ -19,6 +20,8 @@ pub struct Snapshot {
     pub ledgers: Vec<LedgerView>,
     pub peers: PeersView,
     pub entries: Vec<EntryView>,
+    /// the model dictation uses, if one is set up
+    pub assistant: Option<AssistantView>,
     /// bumped on every refresh, so what's fetched on demand (histories) is fetched again
     pub generation: u64,
 }
@@ -83,6 +86,7 @@ impl Model {
             ledgers: app.ledgers(),
             peers: app.peers(),
             entries: app.entries(ENTRY_LIMIT).unwrap_or_default(),
+            assistant: app.assistant(),
             generation,
         };
         let mut state = self.snapshot;
@@ -216,6 +220,38 @@ impl Model {
 
     pub fn sync_now(&self) -> Option<String> {
         self.attempt(|a| a.sync_now())
+    }
+
+    /// Sets up the provider dictation uses, asking it for its models.
+    pub async fn connect_assistant(
+        &self,
+        preset: &str,
+        base_url: &str,
+        wire: &str,
+        api_key: &str,
+    ) -> Option<String> {
+        let result = self
+            .app
+            .connect_assistant(preset.into(), base_url.into(), wire.into(), api_key.into())
+            .await;
+        self.refresh();
+        result.err().map(|e| e.to_string())
+    }
+
+    pub fn set_assistant_model(&self, model: &str) -> Option<String> {
+        self.attempt(|a| a.set_assistant_model(model.into()))
+    }
+
+    pub fn forget_assistant(&self) -> Option<String> {
+        self.attempt(|a| a.forget_assistant())
+    }
+
+    /// Has the model put what was said into the program's UI. What it says it did, or what went
+    /// wrong.
+    pub async fn dictate(&self, said: &str, mode: DictateMode) -> Result<String, String> {
+        let result = self.app.dictate(said.into(), mode).await;
+        self.refresh();
+        result.map_err(|e| e.to_string())
     }
 }
 

@@ -1,6 +1,6 @@
 //! What differs between the desktop and Android: where data lives, what the device is called,
-//! the system bars, Bluetooth's permissions, VPNs, picking files, the camera, the clipboard, the
-//! Back key.
+//! the system bars, Bluetooth's permissions, VPNs, picking files, the camera, speech
+//! recognition, the clipboard, the Back key.
 
 use freya::prelude::*;
 
@@ -126,6 +126,30 @@ pub async fn pick_program() -> Option<(String, Vec<u8>)> {
             .unwrap_or_else(|| "program".into());
         Some((name, file.read().await))
     }
+}
+
+/// Whether there's speech recognition to dictate with: the system's, on Android.
+pub fn can_listen() -> bool {
+    cfg!(target_os = "android")
+}
+
+/// Listens to the user (asking for the microphone first, if needed) until they stop talking, or
+/// [`stop_listening`] is called, and turns what they said into text.
+pub async fn listen() -> Result<String, String> {
+    #[cfg(target_os = "android")]
+    {
+        android::request("listen", &[])
+            .await
+            .map(|said| String::from_utf8_lossy(&said).into_owned())
+    }
+    #[cfg(not(target_os = "android"))]
+    Err("There's no speech recognition here: type it.".into())
+}
+
+/// Stops listening, keeping what was heard so far.
+pub fn stop_listening() {
+    #[cfg(target_os = "android")]
+    android::send("listen_stop", &[]);
 }
 
 /// Whether there's a camera to scan codes with (see `crate::scan`).

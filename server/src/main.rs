@@ -127,7 +127,7 @@ async fn main() -> anyhow::Result<()> {
         settings: Arc::new(settings::Store::open(&data_dir)?),
         views: views::Views::new(&data_dir)?,
         asks: ask::Asks::default(),
-        llm: Arc::new(ai::llm::Client::new()),
+        llm: Arc::new(ai::llm::Client::new("rigatonn-server")),
         admin_port: settings.admin_port,
         name: settings.name,
         peers_path: data_dir.join("peers"),

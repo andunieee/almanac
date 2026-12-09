@@ -2,6 +2,7 @@
 //! native side. Everything it does happens in app_core; this draws what that says, and reports
 //! what the user does back to it.
 
+mod dictation;
 mod elements;
 mod entries;
 pub mod model;
@@ -15,6 +16,7 @@ mod widgets;
 use freya::prelude::*;
 
 use crate::{
+    dictation::{AssistantSettings, DictationBar},
     elements::ui_content,
     entries::EntriesScreen,
     model::{Model, Snapshot, use_model},
@@ -210,7 +212,8 @@ impl Component for Shell {
     }
 }
 
-/// What holds for the whole device rather than the selected ledger: the ledgers it holds.
+/// What holds for the whole device rather than the selected ledger: the ledgers it holds, and
+/// the model dictation uses.
 #[derive(PartialEq)]
 struct SettingsScreen;
 
@@ -221,6 +224,8 @@ impl Component for SettingsScreen {
             .spacing(12.)
             .child(heading("Ledgers"))
             .child(LedgersScreen)
+            .child(heading("Dictation"))
+            .child(AssistantSettings)
     }
 }
 
@@ -271,8 +276,8 @@ impl Component for LedgerPicker {
     }
 }
 
-/// The UI of the selected ledger's program, which can be switched to its other programs, and
-/// what went wrong with it lately.
+/// The UI of the selected ledger's program, which can be switched to its other programs, what
+/// went wrong with it lately, and dictation into it.
 #[derive(PartialEq)]
 struct ProgramScreen;
 
@@ -317,6 +322,7 @@ impl Component for ProgramScreen {
             .width(Size::fill())
             .spacing(16.)
             .maybe_child(switch)
+            .maybe(!view.ui.root.is_empty(), |el| el.child(DictationBar))
             .child(ui_content(&view.ui, &model, p))
             .maybe(!view.status.is_empty(), |el| {
                 el.child(small(view.status.clone(), p.text_muted))

@@ -1,8 +1,9 @@
-//! The models the dashboard's assistant uses (from nostr-relay's relayd): which provider, how
-//! to reach it, and one request with tools. Most providers speak OpenAI's chat completions,
-//! Anthropic speaks its messages API. The providers are kept in `server.json`.
+//! The models the server's dashboard assistant and the app's dictation use (from nostr-relay's
+//! relayd): which provider, how to reach it, and one request with tools. Most providers speak
+//! OpenAI's chat completions, Anthropic speaks its messages API. The server keeps its providers
+//! in `server.json`, the app its one in its data.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -247,10 +248,24 @@ fn trimmed(base_url: &str) -> &str {
 }
 
 impl Client {
-    pub fn new() -> Self {
+    /// A client that says it's `agent` (e.g. `rigatonn-server`).
+    pub fn new(agent: &str) -> Self {
+        let roots = rustls::RootCertStore {
+            roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+        };
+        // ring has no post-quantum key exchange, which rustls warns about, but builds for Android
+        // as it is (iroh uses it too); aws-lc-rs wants a C toolchain for every target
+        #[allow(deprecated)]
+        let provider = rustls::crypto::ring::default_provider();
+        let tls = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+            .with_safe_default_protocol_versions()
+            .expect("ring has the default protocol versions")
+            .with_root_certificates(roots)
+            .with_no_client_auth();
         let http = reqwest::Client::builder()
             .timeout(TIMEOUT)
-            .user_agent(concat!("rigatonn-server/", env!("CARGO_PKG_VERSION")))
+            .user_agent(format!("{agent}/{}", env!("CARGO_PKG_VERSION")))
+            .tls_backend_preconfigured(tls)
             .build()
             .expect("the http client builds");
         Client { http }

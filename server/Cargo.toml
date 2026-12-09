@@ -27,7 +27,7 @@ sha2 = "0.10"
 url = "2"
 futures-util = "0.3"
 # talks to the LLM providers
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+rigatonn_llm = { path = "../llm" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # the sandbox views are compiled in

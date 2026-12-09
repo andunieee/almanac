@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["common", "core", "wasm_shared", "examples/*", "views/*", "cli", "server", "node", "app_core", "app"]
+members = ["common", "core", "wasm_shared", "examples/*", "views/*", "cli", "server", "llm", "node", "app_core", "app"]
 
 [workspace.package]
 version = "0.1.0"
