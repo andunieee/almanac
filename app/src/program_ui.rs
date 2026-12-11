@@ -13,14 +13,17 @@ use app_core::{
 };
 use freya::prelude::*;
 use freya_hypereffect::{
-    ButtonProps, ButtonVariant, CardProps, CheckboxProps, HyperHost, HyperView, InputProps,
-    SharedHost, SharedSkin, Skin, Style,
+    BadgeProps, ButtonProps, ButtonVariant, CardProps, CheckboxProps, FieldProps, HyperHost,
+    HyperView, InputProps, NoticeProps, SharedHost, SharedSkin, Skin, Style, TabsProps, TextProps,
+    TextVariant,
 };
 
 use crate::{
     model::use_model,
     theme::palette,
-    widgets::{Btn, BtnKind, Field, card, check_row, title},
+    widgets::{
+        Btn, BtnKind, Field, MONO, card, check_row, divider, small, tab_bar, tinted_card, title,
+    },
 };
 
 /// The UI of whichever program is selected: asked for again on every call, so switching
@@ -71,10 +74,96 @@ impl HyperHost for ProgramHost {
     }
 }
 
-/// The program's controls drawn with the app's own widgets, like the rest of the app.
+/// The program's UI drawn with the app's own widgets and type, like the rest of the app.
 struct AppSkin;
 
 impl Skin for AppSkin {
+    fn text(&self, props: TextProps) -> Element {
+        let p = palette();
+        // headings and code can be selected and copied, as freya-hypereffect has them
+        let selectable = SelectableText::new()
+            .span(props.text.clone())
+            .width(Size::fill())
+            .color(p.text);
+        match props.variant {
+            TextVariant::H1 => selectable
+                .font_size(26.)
+                .font_weight(FontWeight::BOLD)
+                .into(),
+            TextVariant::H2 => selectable
+                .font_size(21.)
+                .font_weight(FontWeight::BOLD)
+                .into(),
+            TextVariant::H3 => selectable
+                .font_size(17.)
+                .font_weight(FontWeight::SEMI_BOLD)
+                .into(),
+            TextVariant::Code => selectable.font_family(MONO).font_size(13.).into(),
+            TextVariant::Caption => small(props.text, p.text_muted).into(),
+            TextVariant::Body => label()
+                .width(Size::fill())
+                .font_size(15.)
+                .color(p.text)
+                .text(props.text)
+                .into(),
+        }
+    }
+
+    fn notice(&self, props: NoticeProps) -> Element {
+        let (background, color) = palette().tone(props.tone);
+        tinted_card(background, color)
+            .map(props.title, |el, t| el.child(title(t)))
+            .child(label().width(Size::fill()).text(props.text))
+            .into()
+    }
+
+    fn badge(&self, props: BadgeProps) -> Element {
+        let (background, color) = palette().tone(props.tone);
+        rect()
+            .padding((2., 8.))
+            .corner_radius(6.)
+            .background(background)
+            .color(color)
+            .child(
+                label()
+                    .font_size(12.)
+                    .font_weight(FontWeight::SEMI_BOLD)
+                    .text(props.text),
+            )
+            .into()
+    }
+
+    fn divider(&self) -> Element {
+        divider(&palette()).into()
+    }
+
+    fn field(&self, props: FieldProps) -> Element {
+        let p = palette();
+        rect()
+            .width(Size::fill())
+            .spacing(4.)
+            .map(props.label, |el, l| el.child(small(l, p.text_muted)))
+            .child(props.control)
+            .map(props.error, |el, e| el.child(small(e, p.error)))
+            .into()
+    }
+
+    fn tabs(&self, props: TabsProps) -> Element {
+        let labels: Vec<String> = props.tabs.iter().map(|t| t.label.clone()).collect();
+        let index = props
+            .tabs
+            .iter()
+            .position(|t| t.value == props.selected)
+            .unwrap_or(0);
+        let (tabs, on_select, enabled) = (props.tabs, props.on_select, props.enabled);
+        tab_bar(&palette(), &labels, index, move |i: usize| {
+            if enabled && let Some(tab) = tabs.get(i) {
+                on_select.call(tab.value.clone());
+            }
+        })
+        .into()
+    }
+
     fn button(&self, props: ButtonProps) -> Element {
         let on_press = props.on_press;
         Btn::new(props.label)

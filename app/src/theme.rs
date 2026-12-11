@@ -1,6 +1,7 @@
 //! Colours: a light and a dark palette, like the system's, around one accent.
 
 use freya::prelude::*;
+use freya_hypereffect::Tone;
 
 pub const ACCENT_LIGHT: Color = Color::from_rgb(46, 125, 50);
 pub const ACCENT_DARK: Color = Color::from_rgb(129, 199, 132);
@@ -100,6 +101,19 @@ impl Palette {
             theme.set_var(role.key(), color);
         }
         theme
+    }
+}
+
+impl Palette {
+    /// Background and text colours for one of the protocol's semantic tones.
+    pub fn tone(&self, tone: Tone) -> (Color, Color) {
+        match tone {
+            Tone::Success => (self.success_soft, self.on_success_soft),
+            Tone::Warning => (self.warn_soft, self.on_warn_soft),
+            Tone::Failure => (self.error_soft, self.on_error_soft),
+            Tone::Neutral => (self.surface_alt, self.text),
+            Tone::Info => (self.accent_soft, self.on_accent_soft),
+        }
     }
 }
 
