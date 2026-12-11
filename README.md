@@ -1,0 +1,361 @@
+# rigatonn
+
+Ledgers of signed entries, shared among their members' devices. Each ledger runs one or more
+**programs**: WebAssembly modules that read every entry, in the order the events happened, and
+build a **state** from them. Every peer runs the same programs over the same entries, so they all
+reach the same state. A program can also have a UI that asks for new entries.
+
+- **entry**: something that happened: a kind (`"expense"`), values (`amount=1200`) and when.
+  Editing or deleting one adds a new signed *version* of it.
+- **program**: a `.wasm` module that exports `process(entry)` and changes its state through
+  host calls (`state_set`, `state_incr`, `state_push`…). It may also export a UI.
+- **ledger**: a log of entries plus a **config**: its leader, members, programs and a rule
+  saying who may write what.
+
+| crate             | what it is                                                                              |
+| ---               | ---                                                                                     |
+| `common`          | entries, state keys and values, and what programs, UIs and views exchange with the host |
+| `wasm_shared`     | the program side: host calls, `fail_entry`, the `Ui` trait and `ui_app!`                |
+| `core`            | runs programs over entries (wasmtime), stores everything, applies the config and rule   |
+| `node`            | the ledgers a peer holds, and syncing them over iroh                                    |
+| `cli`             | a command line peer, used in this guide                                                 |
+| `app_core`, `app` | the desktop and Android app                                                             |
+| `server`, `views` | a server peer, and views that answer HTTP from a ledger                                 |
+| `examples`        | example programs: `counter`, `shop`, `expense_report`, `expense_stats`                  |
+
+## A new ledger with a new program, from scratch
+
+This guide writes a program, `tally`, that counts things. It founds a ledger running it, adds
+entries, gives the program a UI and changes it. Commands run from the repository root, and need
+the wasm target (`rustup target add wasm32-unknown-unknown`).
+
+### 1. Write the program
+
+Crates under `examples/` are workspace members.
+
+`examples/tally/Cargo.toml`:
+
+```toml
+[package]
+name = "example_tally"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+rigatonn_common = { path = "../../common" }
+rigatonn_wasm_shared = { path = "../../wasm_shared" }
+rmp-serde = { workspace = true }
+anyhow = { workspace = true }
+log = { workspace = true }
+```
+
+`examples/tally/src/lib.rs`:
+
+```rust
+use anyhow::{anyhow, bail};
+use rigatonn_common::{entry::Entry, key::KeyPart, key_path};
+use rigatonn_wasm_shared::{fail_entry, logger::Logger, state_incr};
+
+static LOGGER: Logger = Logger;
+
+#[unsafe(no_mangle)]
+pub extern "C" fn init() {
+    log::set_logger(&LOGGER).unwrap();
+    log::set_max_level(log::LevelFilter::Debug);
+}
+
+/// # Safety
+///
+/// `ptr` must be valid for `len` bytes and point to an encoded `Entry`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn process(ptr: *const u8, len: usize) {
+    let bytes = unsafe { core::slice::from_raw_parts(ptr, len) };
+    let entry = rmp_serde::from_slice::<Entry>(bytes).expect("invalid entry");
+    if let Err(err) = apply(&entry) {
+        fail_entry(&err);
+    }
+}
+
+/// `count` entries: `n` (1 if it's not given) more of `item`.
+fn apply(entry: &Entry) -> anyhow::Result<()> {
+    match entry.kind.as_str() {
+        "count" => {
+            let item = entry.get_string("item").ok_or_else(|| anyhow!("which item?"))?;
+            let n = entry.get_i64("n").unwrap_or(1);
+            if n <= 0 {
+                bail!("can't count {n} of something");
+            }
+            state_incr(key_path!("items", item.as_str()), n)?;
+            state_incr(key_path!("total"), n)?;
+        }
+        other => bail!("unknown kind {other}"),
+    }
+    Ok(())
+}
+```
+
+**Inside:** the host requires four exports: `memory`, `malloc` (from `wasm_shared`), `init` and
+`process`. It calls `process` with each entry encoded with MessagePack. State host calls write
+under a path (`items.apples`); the writes stay pending until the entry is done, so a failed
+entry leaves no trace. Each entry runs on limited fuel (about 10⁹ instructions) and memory
+(256 MiB).
+
+`fail_entry` *skips* the entry when the error is about the entry (a missing `item`), and
+*halts* the program when it comes from the state host calls (see step 6).
+
+### 2. Build it, and the CLI
+
+```sh
+cargo build --release -p example_tally --target wasm32-unknown-unknown
+cargo build -p cli
+```
+
+The module is at `target/wasm32-unknown-unknown/release/example_tally.wasm`.
+
+### 3. Found a ledger running it
+
+Giving `--filename` to a peer with no ledgers founds one, whatever the command:
+
+```sh
+target/debug/cli --dir tmp/tally --filename target/wasm32-unknown-unknown/release/example_tally.wasm config
+```
+
+```
+founded ledger 026678ea01304b42…
+ledger: 026678ea01304b42…
+version: 1
+name: tally
+leader: 3f26a1d2fc501f39…
+programs:
+- id: 9221a2a3b8a1ca6e…
+  name: tally
+  module: 5d9d8d9751ba1ea7…
+members:
+- key: 3f26a1d2fc501f39…
+  name: <your host name>
+rule: 'true'
+```
+
+**Inside:**
+
+1. The peer gets an ed25519 key (`tmp/tally/iroh.key`): its iroh node id, which it signs
+   everything with.
+2. The module is checked: it compiles and has the exports it needs.
+3. The first config is written and signed by the founder, who leads the ledger and is its only
+   member. The program is named after the file, without `example_`. The rule `true` lets
+   members write anything.
+4. The ledger's id is derived from the founder's key, so anyone holding the chain of configs can
+   check each one is the leader's.
+5. `tmp/tally/ledgers/<ledger id>/` holds the module, as `<its hash>.wasm`, and `store/`, an
+   MDBX database of entries, states, snapshots and bookkeeping.
+
+With one ledger and one program, later commands need neither `--ledger` nor `--program`.
+
+### 4. Add entries and read the state
+
+Values are JSON, so strings need quotes:
+
+```sh
+target/debug/cli --dir tmp/tally entry -k count -d 'item="apples"' -d n=3
+target/debug/cli --dir tmp/tally entry -k count -d 'item="pears"'
+target/debug/cli --dir tmp/tally entry -k count -d n=2     # Error: rejected: which item?
+
+target/debug/cli --dir tmp/tally state                     # {"items": {"apples": 3, "pears": 1}, "total": 4}
+target/debug/cli --dir tmp/tally state items.apples        # 3
+target/debug/cli --dir tmp/tally entries                   # --format json|toml, --last N, --since T
+target/debug/cli --dir tmp/tally history <entry id>        # every version of an entry
+```
+
+**Inside:**
+
+1. The id packs when the event happened (33 bits of unix seconds), a counter and random bits,
+   so ids sort by time and peers never make the same one.
+2. The version is signed for this ledger and checked against the rule, a CEL expression.
+3. The program it's made through runs it first. If it skips or halts at it, the entry is
+   refused and not stored. Then any other programs run it, each into its own state.
+4. The entry and the state changes are committed together. Every 1000 entries, a snapshot of
+   each state is kept.
+
+The state is stored as rows keyed by path, so a program touches only what it reads and writes.
+`state` reassembles the rows under a path as JSON.
+
+### 5. Entries out of order: backdated, approximate, edited, deleted
+
+```sh
+# yesterday at 9:00
+target/debug/cli --dir tmp/tally entry -k count -d 'item="figs"' --when $(date -d 'yesterday 09:00' +%s)
+# sometime between 9:00 and 10:00 ("around 9h" in the app)
+target/debug/cli --dir tmp/tally entry -k count -d 'item="figs"' \
+    --when $(date -d 'yesterday 09:00' +%s) --until $(date -d 'yesterday 10:00' +%s)
+# edit entries in $EDITOR; ones removed from the list are deleted
+target/debug/cli --dir tmp/tally entries --edit
+# make an older version (its key from `history`) the entry again
+target/debug/cli --dir tmp/tally revert <entry id> <version key>
+```
+
+**Inside:** programs see entries in the order their events happened. An entry that goes before
+the newest one applied rolls the state back to the snapshot before it and replays from there.
+This covers backdated entries, edits and deletions of old ones, and entries synced from other
+peers. An edit adds a newer version with the same id, and a deletion adds an empty ("void")
+one; the newest version is the one applied. Entries that no longer apply after the replay are
+reported ("entry … is now rejected").
+
+### 6. Give the program a UI
+
+A program can describe a UI as a [hypereffect](https://andunieee.github.io/hypereffect/)
+server: signals (the view's data) and elements bound to them. Add to `lib.rs`:
+
+```rust
+use rigatonn_wasm_shared::{
+    fail_entry, logger::Logger, state_get, state_incr,
+    ui::{
+        Action, EntryRequest, EntryValues, Handler, Map, Outbox, Ui, Value, add_entry, button,
+        cel, column, input, json, text,
+    },
+    ui_app,
+};
+
+fn total() -> i64 {
+    state_get(key_path!("total")).unwrap_or(0)
+}
+
+#[derive(Default)]
+struct TallyUi;
+
+ui_app!(TallyUi);
+
+impl Ui for TallyUi {
+    fn hello(&mut self, out: &mut Outbox, _signals: &Map<String, Value>) {
+        out.signal(json!({ "total": total(), "item": "" }));
+        out.element(column("main"));
+        out.element(text("total").parent("main").text(cel("'Total: ' + string(s.total)")));
+        out.element(input("item").parent("main").label("Item").bind("item"));
+        out.element(
+            button("count")
+                .parent("main")
+                .label("Count one")
+                .on_press(Handler::action("count")),
+        );
+    }
+
+    fn action(&mut self, _out: &mut Outbox, action: &Action) {
+        let Some(item) = action.signal("item") else { return };
+        let values = EntryValues::new().with("item", item.clone());
+        add_entry(&EntryRequest::new("count", values));
+    }
+
+    fn state_changed(&mut self, out: &mut Outbox) {
+        out.signal(json!({ "total": total() }));
+    }
+}
+```
+
+Rebuild it, give the ledger the new build (step 7), then:
+
+```sh
+target/debug/cli --dir tmp/tally ui
+```
+
+```
+Total: 4
+Item: ⟨⟩ (#item)
+[Count one] (#count)
+```
+
+`set item "plums"` then `press count` adds an entry, and the total goes up.
+
+**Inside:**
+
+1. The UI runs in its own long-lived instance of the module, apart from the ones processing
+   entries, so it can keep view state (a cart, a selected tab) in memory.
+2. `ui_app!` exports the handlers: `ui_hello` (a renderer connected), `ui_action` (the user did
+   something), `ui_state_changed` (entries came in) and `ui_entry` (what became of an entry the
+   UI asked for).
+3. Handlers can read the state but not change it. `add_entry` asks the host for an entry, which
+   it adds once the handler returns, through `process` like any other.
+4. `cel(...)` expressions, `bind` and `Handler::patch` run in the renderer, with no round trip to
+   the program. The CLI, the app and the server's dashboard all render the same messages.
+
+### 7. Change the program
+
+```sh
+cargo build --release -p example_tally --target wasm32-unknown-unknown
+target/debug/cli --dir tmp/tally --filename target/wasm32-unknown-unknown/release/example_tally.wasm state
+```
+
+```
+applied 4 entries
+```
+
+**Inside:** only the leader can do this. The new build has another hash, so the leader writes
+and signs config version 2 naming it. The program's state is thrown away and rebuilt from the
+whole log. Members pick up the new config and module when they next sync, and rebuild too.
+
+`--program <name>` with a new name adds a second program instead, which runs every entry so far
+into a state of its own. `remove-program` takes one out.
+
+**Halting:** if the program calls `rigatonn_wasm_shared::return_err` while processing an entry,
+or crashes (a panic, running out of fuel), it halts right before that entry:
+
+```
+applied 3 entries
+  program 9221a2a3b8a1ca6e halted right before entry 358df00c80002f4f: plums are out of season
+```
+
+```sh
+target/debug/cli --dir tmp/tally entry -k count -d 'item="kiwis"'
+# Error: the program is halted at entry 358df00c80002f4f, before it: plums are out of season
+```
+
+**Inside:** the program's state stays as it was before the entry, and no entries can be made
+through it. Other programs go on, and entries keep syncing. Every catch-up retries the entry, so
+the program resumes once the entry is edited or deleted, or a fixed build is given. Skipping is
+for entries that are wrong; halting is for programs that are.
+
+### 8. Try it in the app
+
+```sh
+cargo run -p rigatonn_app
+```
+
+In the settings, pick the program's `.wasm` file to found a ledger running it. The app renders
+the program's UI and lists the entries with their times ("around 9h").
+
+For Android, build the APK with `./gradlew assembleDebug` in `app/android`, and copy the module
+to the device with `adb push <file>.wasm /sdcard/Download/` to pick it there.
+
+### 9. Share the ledger
+
+Members keep full copies and sync directly, over iroh. With a second peer in `tmp/tally2`:
+
+```sh
+target/debug/cli --dir tmp/tally2 id                                # peer <its node id>
+target/debug/cli --dir tmp/tally member <its node id> laptop        # the leader makes it a member
+target/debug/cli --dir tmp/tally id                                 # peer <the leader's node id>
+target/debug/cli --dir tmp/tally2 join --peer <the leader's node id>
+```
+
+**Inside:**
+
+1. The joining peer fetches the chain of configs and checks every signature from the founder's
+   on, then fetches the modules and checks them against their hashes.
+2. The two logs are compared by fingerprints of key ranges, narrowing down to the versions each
+   side lacks, and only those are sent.
+3. The joining peer checks each entry's signature and the rule, then runs the entries through
+   the programs itself. It reaches the same state without being sent one.
+
+`replay` rebuilds every state from the log, and `catch-up` applies entries stored but not yet
+applied.
+
+## Testing
+
+```sh
+cargo test -p rigatonn -p rigatonn_common -p rigatonn_node -p app_core -p rigatonn_app
+```
+
+To test a program, do as this guide does: found a ledger with it in a throwaway `--dir`, add
+entries and check the state. Tests can do the same in Rust: `app_core/src/testing.rs` builds an
+example to wasm, and `app_core/tests/counter.rs` drives a ledger running it, UI included.
