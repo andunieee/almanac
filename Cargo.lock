@@ -6870,7 +6870,6 @@ dependencies = [
 name = "rigatonn_wasm_shared"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "hypereffect 0.7.0",
  "log",
  "rigatonn_common",

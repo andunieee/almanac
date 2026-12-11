@@ -55,18 +55,6 @@ unsafe extern "C" {
     pub fn ui_add_entry(ptr: *const u8, len: usize);
 }
 
-/// From `process`, about an error applying the entry: one of the state's ([`StateError`]) is
-/// the program's own problem, so it halts right before the entry ([`return_err`]); any other is
-/// taken to be about the entry, which is left out ([`return_skip`]).
-pub fn fail_entry(err: &anyhow::Error) {
-    let why = format!("{err:#}");
-    if err.downcast_ref::<StateError>().is_some() {
-        unsafe { return_err(why.as_ptr(), why.len()) }
-    } else {
-        unsafe { return_skip(why.as_ptr(), why.len()) }
-    }
-}
-
 pub fn external_println(str: String) {
     unsafe {
         let ptr = str.as_bytes().as_ptr();

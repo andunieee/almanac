@@ -15,7 +15,7 @@ reach the same state. A program can also have a UI that asks for new entries.
 | crate             | what it is                                                                              |
 | ---               | ---                                                                                     |
 | `common`          | entries, state keys and values, and what programs, UIs and views exchange with the host |
-| `wasm_shared`     | the program side: host calls, `fail_entry`, the `Ui` trait and `ui_app!`                |
+| `wasm_shared`     | the program side: host calls, the `Ui` trait and `ui_app!`                              |
 | `core`            | runs programs over entries (wasmtime), stores everything, applies the config and rule   |
 | `node`            | the ledgers a peer holds, and syncing them over iroh                                    |
 | `cli`             | a command line peer, used in this guide                                                 |
@@ -57,7 +57,7 @@ log = { workspace = true }
 ```rust
 use anyhow::{anyhow, bail};
 use rigatonn_common::{entry::Entry, key::KeyPart, key_path};
-use rigatonn_wasm_shared::{fail_entry, logger::Logger, state_incr};
+use rigatonn_wasm_shared::{StateError, logger::Logger, return_err, return_skip, state_incr};
 
 static LOGGER: Logger = Logger;
 
@@ -75,7 +75,12 @@ pub unsafe extern "C" fn process(ptr: *const u8, len: usize) {
     let bytes = unsafe { core::slice::from_raw_parts(ptr, len) };
     let entry = rmp_serde::from_slice::<Entry>(bytes).expect("invalid entry");
     if let Err(err) = apply(&entry) {
-        fail_entry(&err);
+        let why = format!("{err:#}");
+        if err.downcast_ref::<StateError>().is_some() {
+            unsafe { return_err(why.as_ptr(), why.len()) }
+        } else {
+            unsafe { return_skip(why.as_ptr(), why.len()) }
+        }
     }
 }
 
@@ -103,8 +108,9 @@ under a path (`items.apples`); the writes stay pending until the entry is done, 
 entry leaves no trace. Each entry runs on limited fuel (about 10⁹ instructions) and memory
 (256 MiB).
 
-`fail_entry` *skips* the entry when the error is about the entry (a missing `item`), and
-*halts* the program when it comes from the state host calls (see step 6).
+`return_skip` *skips* the entry, here when the error is about the entry (a missing `item`).
+`return_err` *halts* the program, here when the error comes from the state host calls (see
+step 7).
 
 ### 2. Build it, and the CLI
 
@@ -210,7 +216,7 @@ server: signals (the view's data) and elements bound to them. Add to `lib.rs`:
 
 ```rust
 use rigatonn_wasm_shared::{
-    fail_entry, logger::Logger, state_get, state_incr,
+    StateError, logger::Logger, return_err, return_skip, state_get, state_incr,
     ui::{
         Action, EntryRequest, EntryValues, Handler, Map, Outbox, Ui, Value, add_entry, button,
         cel, column, input, json, text,

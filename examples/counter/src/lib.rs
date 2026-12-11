@@ -4,9 +4,9 @@ use rigatonn_common::{
     key_path,
 };
 use rigatonn_wasm_shared::{
-    fail_entry,
+    StateError,
     logger::Logger,
-    state_decr, state_get, state_incr,
+    return_err, return_skip, state_decr, state_get, state_incr,
     ui::{
         Action, EntryOutcome, EntryRequest, EntryResult, EntryValues, Handler, Map, Outbox, Ui,
         Value, add_entry, button, cel, column, input, json, row, text,
@@ -31,7 +31,14 @@ pub unsafe extern "C" fn process(entry_ptr: *const u8, entry_len: usize) {
     let entry = rmp_serde::from_slice::<Entry>(entry_slice).expect("invalid entry");
 
     if let Err(err) = update(&entry) {
-        fail_entry(&err);
+        // the state's errors are the program's own problem, so it halts; any other is about the
+        // entry, which is left out
+        let why = format!("{err:#}");
+        if err.downcast_ref::<StateError>().is_some() {
+            unsafe { return_err(why.as_ptr(), why.len()) }
+        } else {
+            unsafe { return_skip(why.as_ptr(), why.len()) }
+        }
     }
 }
 
