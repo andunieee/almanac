@@ -161,8 +161,13 @@ pub fn copy(text: String) {
     #[cfg(target_os = "android")]
     android::send("copy", text.as_bytes());
     #[cfg(not(target_os = "android"))]
-    if let Err(err) = Clipboard::set(text) {
-        log::warn!("couldn't copy: {err:?}");
+    {
+        let write = Clipboard::set_text(text);
+        spawn_global(async move {
+            if let Err(err) = write.await {
+                log::warn!("couldn't copy: {err}");
+            }
+        });
     }
 }
 

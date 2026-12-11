@@ -63,7 +63,9 @@ fn press(app: &RigatonnApp, label: &str) {
         .unwrap_or_else(|| panic!("no button {label}"))
         .0
         .clone();
-    app.input(id, Input::Press);
+    app.program_ui()
+        .expect("a program UI")
+        .input(&id, Input::Press);
 }
 
 #[test]

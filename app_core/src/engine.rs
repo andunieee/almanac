@@ -2,11 +2,16 @@
 //! widgets, and the actions the user fires go back to them, and may become entries.
 
 use crate::view::{Input, Renderer, UiView};
-use hypereffect::{Action, Map, ServerMessage};
+use hypereffect::client::{PickedFile, ResolvedTree};
+use hypereffect::{Action, Log, Map, ServerMessage, Value};
 use rigatonn::{ProgramId, RunEnvironment, Store, UiError, UiOutput, UiSession};
 use rigatonn_node::SharedEnv;
 use std::{
-    sync::{Arc, Mutex, MutexGuard, Weak, mpsc},
+    sync::{
+        Arc, Mutex, MutexGuard, Weak,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
     thread,
     time::Duration,
 };
@@ -15,6 +20,9 @@ use std::{
 const REFRESH_DELAY: Duration = Duration::from_millis(100);
 /// Restarts of a crashed UI before giving up on it.
 const MAX_RESTARTS: u32 = 3;
+
+/// Engines started so far: each counts its revisions from its own place, so two never share one.
+static ENGINES: AtomicU64 = AtomicU64::new(0);
 
 type Callback = Box<dyn Fn() + Send + Sync>;
 
@@ -29,6 +37,8 @@ pub struct Engine<S: Store + 'static> {
     on_local_change: Callback,
     /// called when the view changed on its own (not right after [`Engine::input`])
     on_redraw: Callback,
+    /// goes up whenever the program sent something to draw
+    revision: AtomicU64,
 }
 
 struct Inner<S: Store + 'static> {
@@ -61,6 +71,7 @@ impl<S: Store + Send + Sync + 'static> Engine<S> {
             refresh,
             on_local_change: Box::new(on_local_change),
             on_redraw: Box::new(on_redraw),
+            revision: AtomicU64::new(ENGINES.fetch_add(1, Ordering::Relaxed) << 32),
         });
         let weak = Arc::downgrade(&engine);
         thread::Builder::new()
@@ -87,10 +98,55 @@ impl<S: Store + Send + Sync + 'static> Engine<S> {
 
     /// Takes what the user did with the element `id`. The view reflects it right away.
     pub fn input(&self, id: &str, input: Input) {
+        // from outside the view (dictation, say): what's drawn changed even if the program
+        // didn't send anything
+        self.revision.fetch_add(1, Ordering::Relaxed);
         let mut guard = self.lock();
         if let Some(action) = guard.inner.renderer.input(id, input) {
             guard.handle(action);
         }
+    }
+
+    /// The whole tree, resolved, for a renderer that draws it as it is.
+    pub fn tree(&self) -> Vec<ResolvedTree> {
+        self.lock().inner.renderer.tree()
+    }
+
+    /// The signal at `path`.
+    pub fn signal(&self, path: &str) -> Option<Value> {
+        self.lock().inner.renderer.signal(path)
+    }
+
+    /// Writes the signal at `path`, as the user editing a bound control does.
+    pub fn write(&self, path: &str, value: Value) {
+        self.lock().inner.renderer.write_signal(path, value);
+    }
+
+    /// Runs the handler of element `id` for `event` (`onPress`, `onChange`...), and sends the
+    /// program the action it fires.
+    pub fn act(&self, id: &str, event: &str) {
+        let mut guard = self.lock();
+        if let Some(action) = guard.inner.renderer.trigger(id, event) {
+            guard.handle(action);
+        }
+    }
+
+    /// The user picked `files` in the file control `id`: the program hears its `onChange`.
+    pub fn pick_files(&self, id: &str, files: Vec<PickedFile>) {
+        let mut guard = self.lock();
+        if let Some(action) = guard.inner.renderer.pick_files(id, files) {
+            guard.handle(action);
+        }
+    }
+
+    /// What the program logged, since the last call.
+    pub fn take_logs(&self) -> Vec<Log> {
+        self.lock().inner.renderer.take_logs()
+    }
+
+    /// Changes whenever the program sent something to draw; no other engine's ever is the same.
+    pub fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Relaxed)
     }
 
     /// The state may have changed (entries were added here, or arrived from a peer): the
@@ -197,6 +253,7 @@ impl<S: Store + Send + Sync + 'static> Guard<'_, S> {
                 &mut |err| errors.push(err),
             )
         };
+        self.engine.revision.fetch_add(1, Ordering::Relaxed);
         for diagnostic in self.inner.renderer.take_diagnostics() {
             eprintln!("ui: bad message from the program: {diagnostic}");
         }
@@ -225,6 +282,7 @@ impl<S: Store + Send + Sync + 'static> Guard<'_, S> {
     fn crashed(&mut self, err: UiError) {
         self.inner.session = None;
         self.inner.renderer = Renderer::new();
+        self.engine.revision.fetch_add(1, Ordering::Relaxed);
         self.inner.restarts += 1;
         if self.inner.restarts > MAX_RESTARTS {
             self.note(format!("The program's UI keeps crashing: {err}"));

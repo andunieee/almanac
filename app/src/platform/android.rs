@@ -178,7 +178,7 @@ pub(crate) fn watch_insets(mut state: State<Insets>) {
 fn release_text_focus() {
     let window = Platform::get().current_window();
     if is_ime_role(window.focused_accessibility_node.peek().role()) {
-        window.send(UserEvent::FocusAccessibilityNode(
+        window.send(WindowCommand::FocusAccessibilityNode(
             AccessibilityFocusStrategy::Node(AccessibilityId(0)),
         ));
     }

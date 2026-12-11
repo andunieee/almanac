@@ -78,44 +78,40 @@ impl Palette {
             light_theme()
         };
         theme.name = if self.dark { "dark" } else { "light" };
-        let base = if self.dark { DARK_COLORS } else { LIGHT_COLORS };
-        theme.colors = ColorsSheet {
-            primary: self.accent,
-            secondary: self.accent_soft,
-            tertiary: mix(self.accent, self.bg, 0.2),
-            error: self.error,
-            success: self.success,
-            background: self.bg,
-            surface_primary: self.border,
-            surface_secondary: self.surface_alt,
-            surface_tertiary: self.surface,
-            border: self.border,
-            border_focus: self.accent,
-            text_primary: self.text,
-            text_secondary: self.text_muted,
-            text_placeholder: self.text_muted,
-            text_inverse: self.on_accent,
-            text_highlight: self.accent,
-            ..base
-        };
-        theme
-    }
-
-    /// Background and text colours for one of the protocol's semantic variants.
-    pub fn tone(&self, variant: &str) -> (Color, Color) {
-        match variant {
-            "success" => (self.success_soft, self.on_success_soft),
-            "warning" => (self.warn_soft, self.on_warn_soft),
-            "failure" => (self.error_soft, self.on_error_soft),
-            "neutral" => (self.surface_alt, self.text),
-            _ => (self.accent_soft, self.on_accent_soft),
+        let colors = [
+            (ColorRole::Primary, self.accent),
+            (ColorRole::Secondary, self.accent_soft),
+            (ColorRole::Tertiary, mix(self.accent, self.bg, 0.2)),
+            (ColorRole::Error, self.error),
+            (ColorRole::Success, self.success),
+            (ColorRole::Background, self.bg),
+            (ColorRole::SurfacePrimary, self.border),
+            (ColorRole::SurfaceSecondary, self.surface_alt),
+            (ColorRole::SurfaceTertiary, self.surface),
+            (ColorRole::Border, self.border),
+            (ColorRole::BorderFocus, self.accent),
+            (ColorRole::TextPrimary, self.text),
+            (ColorRole::TextSecondary, self.text_muted),
+            (ColorRole::TextPlaceholder, self.text_muted),
+            (ColorRole::TextInverse, self.on_accent),
+            (ColorRole::TextHighlight, self.accent),
+        ];
+        for (role, color) in colors {
+            theme.set_var(role.key(), color);
         }
+        theme
     }
 }
 
 /// The palette in use, provided by [`use_init_palette`].
 pub fn use_palette() -> Palette {
     *use_consume::<State<Palette>>().read()
+}
+
+/// [`use_palette`] without being a hook: for what draws a varying number of things in a
+/// render (a skin's controls).
+pub fn palette() -> Palette {
+    *consume_context::<State<Palette>>().read()
 }
 
 /// Provides the palette (light or dark, like the system) and the matching Freya theme to the

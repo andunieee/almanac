@@ -18,6 +18,7 @@ pub mod view;
 
 pub use dictate::Mode as DictateMode;
 pub use engine::Engine;
+pub use hypereffect;
 pub use rigatonn_llm as llm;
 pub use view::{Input, UiView, Widget};
 
@@ -36,6 +37,8 @@ use rigatonn_node::{
 
 pub type Library = rigatonn_node::Library<RedbStore>;
 pub type Ledger = rigatonn_node::Ledger<RedbStore>;
+/// The UI of a program the app runs.
+pub type ProgramUi = Engine<RedbStore>;
 use std::{
     collections::HashSet,
     future::Future,
@@ -668,11 +671,9 @@ impl RigatonnApp {
         }
     }
 
-    /// What the user did with the element `id`. Fetch the view again afterwards.
-    pub fn input(&self, id: String, input: Input) {
-        if let Some((_, engine)) = self.shared.current() {
-            engine.input(&id, input);
-        }
+    /// The UI of the selected ledger's program, running, to draw as it is.
+    pub fn program_ui(&self) -> Option<Arc<ProgramUi>> {
+        self.shared.current().map(|(_, engine)| engine)
     }
 
     // ledgers and their programs

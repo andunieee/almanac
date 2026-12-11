@@ -93,7 +93,10 @@ fn counter_round_trip() {
     assert!(redraws.load(Ordering::SeqCst) >= 1);
 
     let amount = id(&engine, "Amount", field);
+    // typing changes what's drawn without the program, so renderers must hear of it too
+    let revision = engine.revision();
     engine.input(&amount, Input::Text { value: "5".into() });
+    assert_ne!(engine.revision(), revision);
     engine.input(&id(&engine, "+ 5", button), Input::Press);
     assert!(wait_for(&engine, "Count: 6"));
 

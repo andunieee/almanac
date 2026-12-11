@@ -3,11 +3,11 @@
 //! what the user does back to it.
 
 mod dictation;
-mod elements;
 mod entries;
 pub mod model;
 mod peers;
 pub mod platform;
+mod program_ui;
 mod programs;
 mod scan;
 mod theme;
@@ -17,11 +17,11 @@ use freya::prelude::*;
 
 use crate::{
     dictation::{AssistantSettings, DictationBar},
-    elements::ui_content,
     entries::EntriesScreen,
     model::{Model, Snapshot, use_model},
     peers::PeersScreen,
     platform::use_insets,
+    program_ui::ProgramUiView,
     programs::LedgersScreen,
     theme::{use_init_palette, use_palette},
     widgets::*,
@@ -326,7 +326,9 @@ impl Component for ProgramScreen {
                 el.child(tinted_card(p.error, p.on_error).child(text(halted)))
             })
             .maybe(!view.ui.root.is_empty(), |el| el.child(DictationBar))
-            .child(ui_content(&view.ui, &model, p))
+            .child(ProgramUiView {
+                revision: model.app.program_ui().map_or(0, |ui| ui.revision()),
+            })
             .maybe(!view.status.is_empty(), |el| {
                 el.child(small(view.status.clone(), p.text_muted))
             })
@@ -337,14 +339,13 @@ impl Component for ProgramScreen {
 #[unsafe(no_mangle)]
 fn android_main(droid_app: winit::platform::android::activity::AndroidApp) {
     use freya::android::AndroidPlugin;
-    use freya_winit::renderer::NativeEvent;
     use winit::{event_loop::EventLoop, platform::android::EventLoopBuilderExtAndroid};
 
     android_logger::init_once(
         android_logger::Config::default().with_max_level(log::LevelFilter::Info),
     );
     platform::android::init(droid_app.clone());
-    let event_loop = EventLoop::<NativeEvent>::with_user_event()
+    let event_loop = EventLoop::builder()
         .with_android_app(droid_app.clone())
         .build()
         .expect("the event loop");

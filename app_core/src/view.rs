@@ -6,8 +6,8 @@
 //! [`Renderer::input`] with the element's id: bound controls write their signal, and handlers
 //! run, which may fire an [`Action`] for the program.
 
-use hypereffect::client::{Client, Resolved};
-use hypereffect::{Action, Component, RendererMessage, ServerMessage, Value};
+use hypereffect::client::{Client, PickedFile, Resolved, ResolvedTree};
+use hypereffect::{Action, Component, Log, RendererMessage, ServerMessage, Value};
 use std::collections::HashMap;
 
 /// What to draw: the root's children, and every visible element by id.
@@ -117,6 +117,11 @@ pub enum Widget {
         enabled: bool,
     },
     /// reports [`Input::Slide`]
+    /// asks for files; programs get no content from them, as they only hear actions
+    File {
+        label: Option<String>,
+        enabled: bool,
+    },
     Slider {
         label: Option<String>,
         value: f64,
@@ -189,6 +194,42 @@ impl Renderer {
         self.client.take_diagnostics()
     }
 
+    /// What the program logged, since the last call.
+    pub fn take_logs(&mut self) -> Vec<Log> {
+        self.client.take_logs()
+    }
+
+    /// The whole tree, resolved, for a renderer that draws it as it is (hidden elements
+    /// included, with their `visible`).
+    pub fn tree(&self) -> Vec<ResolvedTree> {
+        self.client.tree()
+    }
+
+    /// The signal at `path`.
+    pub fn signal(&self, path: &str) -> Option<Value> {
+        self.client.value(path).cloned()
+    }
+
+    /// Writes the signal at `path`, as a bound control does.
+    pub fn write_signal(&mut self, path: &str, value: Value) {
+        self.client.write(path, value);
+    }
+
+    /// Runs the handler of element `id` for `event` (`onPress`, `onChange`...). Returns the
+    /// action to send the program, if that fired one.
+    pub fn trigger(&mut self, id: &str, event: &str) -> Option<Action> {
+        action_of(&self.client.trigger(id, event)?)
+    }
+
+    /// The user picked `files` in the file control `id`. Returns the action of its `onChange`,
+    /// if it has one: the program only hears that, not the files' content.
+    pub fn pick_files(&mut self, id: &str, files: Vec<PickedFile>) -> Option<Action> {
+        self.client
+            .pick_files(id, files)
+            .iter()
+            .find_map(|line| action_of(line))
+    }
+
     /// Takes what the user did with element `id`. Returns the action to send the program, if
     /// that fired one.
     pub fn input(&mut self, id: &str, input: Input) -> Option<Action> {
@@ -226,11 +267,7 @@ impl Renderer {
             (Component::Dialog, Input::Dismiss) => "onDismiss",
             _ => return None,
         };
-        let line = self.client.trigger(id, event)?;
-        match RendererMessage::parse(line.trim_end()) {
-            Ok(RendererMessage::Action(action)) => Some(action),
-            _ => None,
-        }
+        self.trigger(id, event)
     }
 
     /// Writes a control's value: to its signal, or to the renderer's own memory.
@@ -444,6 +481,10 @@ impl Renderer {
                     enabled,
                 }
             }
+            Component::File => Widget::File {
+                label: opt("label"),
+                enabled,
+            },
             Component::Slider => {
                 let (min, max) = (num("min"), num("max"));
                 Widget::Slider {
@@ -459,6 +500,14 @@ impl Renderer {
                 }
             }
         }
+    }
+}
+
+/// The action a renderer's line carries, if it's one.
+fn action_of(line: &str) -> Option<Action> {
+    match RendererMessage::parse(line.trim_end()) {
+        Ok(RendererMessage::Action(action)) => Some(action),
+        _ => None,
     }
 }
 

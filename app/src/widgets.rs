@@ -94,7 +94,6 @@ pub enum BtnKind {
     Filled,
     Outline,
     Text,
-    Success,
     Danger,
 }
 
@@ -153,7 +152,6 @@ impl Component for Btn {
             BtnKind::Filled => (p.accent, p.on_accent, None),
             BtnKind::Outline => (Color::TRANSPARENT, p.accent, Some(p.border)),
             BtnKind::Text => (Color::TRANSPARENT, p.accent, None),
-            BtnKind::Success => (p.success, p.on_success, None),
             BtnKind::Danger => (p.error, p.on_error, None),
         };
         let background = if self.enabled && hovered() {
@@ -202,13 +200,13 @@ impl Component for Btn {
     }
 }
 
-/// A labelled text field. Besides what's typed, it can report Enter and the focus leaving it.
+/// A text field, with its label if it's given one. Besides what's typed, it can report Enter
+/// and the focus leaving it.
 #[derive(PartialEq)]
 pub struct Field {
     value: WritableSetter<String>,
     label: Option<String>,
     placeholder: Option<String>,
-    error: String,
     mode: InputMode,
     multiline: bool,
     enabled: bool,
@@ -223,7 +221,6 @@ impl Field {
             value: value.into(),
             label: None,
             placeholder: None,
-            error: String::new(),
             mode: InputMode::Shown,
             multiline: false,
             enabled: true,
@@ -238,10 +235,6 @@ impl Field {
     }
     pub fn placeholder(mut self, placeholder: impl Into<Option<String>>) -> Self {
         self.placeholder = placeholder.into();
-        self
-    }
-    pub fn error(mut self, error: impl Into<String>) -> Self {
-        self.error = error.into();
         self
     }
     pub fn password(mut self, password: bool) -> Self {
@@ -317,9 +310,6 @@ impl Component for Field {
             .spacing(4.)
             .map(self.label.clone(), |el, l| el.child(small(l, p.text_muted)))
             .child(input)
-            .maybe(!self.error.is_empty(), |el| {
-                el.child(small(self.error.clone(), p.error))
-            })
     }
 
     fn render_key(&self) -> DiffKey {
@@ -371,33 +361,6 @@ pub fn check_row(
                 .color(p.text)
                 .text(title.into()),
         )
-}
-
-/// One option of a group of which exactly one is chosen.
-pub fn radio_row(
-    selected: bool,
-    enabled: bool,
-    title: impl Into<String>,
-    on_select: impl Into<EventHandler<()>>,
-) -> Rect {
-    let on_select: EventHandler<()> = on_select.into();
-    rect()
-        .horizontal()
-        .width(Size::fill())
-        .content(Content::flex())
-        .cross_align(Alignment::center())
-        .spacing(10.)
-        .padding((4., 2.))
-        .maybe(!enabled, |el| el.opacity(0.45))
-        .a11y_role(AccessibilityRole::RadioButton)
-        .a11y_focusable(enabled)
-        .on_press(move |_| {
-            if enabled {
-                on_select.call(())
-            }
-        })
-        .child(RadioItem::new().selected(selected))
-        .child(label().width(Size::flex(1.)).text(title.into()))
 }
 
 /// A row of tabs, the selected one underlined. Calls back with the index pressed.
@@ -468,20 +431,4 @@ pub fn qr_view(qr: &app_core::QrView, size: f32) -> Option<Rect> {
                 .sampling_mode(SamplingMode::Nearest),
         ),
     )
-}
-
-/// A small rounded label in a variant's colours.
-pub fn badge(p: &Palette, variant: &str, s: impl Into<String>) -> Rect {
-    let (background, color) = p.tone(variant);
-    rect()
-        .padding((2., 8.))
-        .corner_radius(6.)
-        .background(background)
-        .color(color)
-        .child(
-            label()
-                .font_size(12.)
-                .font_weight(FontWeight::SEMI_BOLD)
-                .text(s.into()),
-        )
 }

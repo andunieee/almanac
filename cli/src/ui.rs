@@ -223,6 +223,10 @@ fn lines(client: &Client, el: &ResolvedTree, depth: usize) -> Vec<String> {
         Component::Divider => vec![format!("{indent}────────")],
         Component::Progress => vec![format!("{indent}{} {}", text("label"), text("value"))],
         Component::Button => vec![format!("{indent}[{}] (#{id}{disabled})", text("label"))],
+        Component::File => vec![format!(
+            "{indent}[file: {}] (#{id}{disabled})",
+            text("label")
+        )],
         Component::Input => {
             let mut out = vec![format!(
                 "{indent}{}: ⟨{}⟩ (#{id}{disabled})",

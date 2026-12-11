@@ -11,18 +11,22 @@ use rigatonn_app::Options;
 
 const WAIT: Duration = Duration::from_secs(5);
 
-/// The label saying exactly `text` (or containing it, with `substring`).
+/// The label or paragraph (selectable text) saying exactly `text` (or containing it, with
+/// `substring`).
 fn find(test: &TestingRunner, text: &str, substring: bool) -> Option<TestingNode> {
     test.find(|node, element| {
-        Label::try_downcast(element)
-            .filter(|l| {
-                if substring {
-                    l.text.contains(text)
-                } else {
-                    l.text == text
-                }
-            })
-            .map(|_| node)
+        let said = Label::try_downcast(element)
+            .map(|l| l.text.to_string())
+            .or_else(|| {
+                Paragraph::try_downcast(element)
+                    .map(|p| p.spans.iter().map(|s| s.text.as_ref()).collect::<String>())
+            })?;
+        let found = if substring {
+            said.contains(text)
+        } else {
+            said == text
+        };
+        found.then_some(node)
     })
 }
 
@@ -46,7 +50,7 @@ fn center(node: &TestingNode) -> (f64, f64) {
 
 fn click(test: &mut TestingRunner, text: &str) {
     let node = find(test, text, false).unwrap_or_else(|| panic!("nothing says {text:?}"));
-    test.click_cursor(center(&node));
+    test.click_at(center(&node));
     test.poll(Duration::from_millis(10), Duration::from_millis(50));
 }
 
@@ -56,7 +60,7 @@ fn type_into(test: &mut TestingRunner, name: &str, old: &str, text: &str) {
     let (x, y) = center(&field);
     // the input is under its label
     let below = field.layout().area.height() as f64 / 2. + 20.;
-    test.click_cursor((x, y + below));
+    test.click_at((x, y + below));
     test.press_key(Key::Named(NamedKey::End));
     for _ in 0..old.chars().count() {
         test.press_key(Key::Named(NamedKey::Backspace));
@@ -120,7 +124,7 @@ fn counts_through_rust() {
     click(&mut test, "Edit");
     let values = find(&test, "Values (JSON)", false).expect("the values field");
     let (x, y) = center(&values);
-    test.click_cursor((x, y + 40.));
+    test.click_at((x, y + 40.));
     // a multiline field: clear it all
     for _ in 0..40 {
         test.press_key(Key::Named(NamedKey::Delete));

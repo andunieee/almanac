@@ -414,7 +414,7 @@ fn describe_element(view: &UiView, id: &str, depth: usize, out: &mut String) {
             let value = value.map_or("busy".into(), |v| format!("{:.0}%", v * 100.));
             let _ = writeln!(out, "{pad}progress{}: {value}", quoted(label));
         }
-        Widget::Text { .. } | Widget::Image { .. } | Widget::Divider => {}
+        Widget::Text { .. } | Widget::Image { .. } | Widget::Divider | Widget::File { .. } => {}
     }
 }
 

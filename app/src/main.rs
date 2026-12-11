@@ -14,7 +14,7 @@ fn main() {
             WindowConfig::new(rigatonn_app::app)
                 .with_title("Rigatonn")
                 .with_app_id("com.rigatonn.app")
-                .with_icon(LaunchConfig::window_icon(ICON))
+                .with_icon_bytes(ICON)
                 .with_size(900., 760.)
                 .with_min_size(360., 480.),
         ),

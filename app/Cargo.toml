@@ -20,8 +20,10 @@ ble = ["app_core/ble", "dep:blew"]
 
 [dependencies]
 app_core = { path = "../app_core", default-features = false }
-# Pinned to a commit, like the other Freya apps: the unreleased 0.4 API.
-freya = { git = "https://github.com/marc2332/freya", rev = "e506b09328e52cc0ab10d0adbef7dbd3ce0f063e", features = ["engine"] }
+# a version freya-hypereffect works with
+freya = { version = "=0.6.0-alpha.4", features = ["engine"] }
+# draws the programs' UIs
+freya-hypereffect = "0.3.1"
 futures-channel = "0.3"
 futures-util = "0.3"
 log = { workspace = true }
@@ -34,13 +36,13 @@ gethostname = "1"
 rfd = "0.15"
 
 [target.'cfg(target_os = "android")'.dependencies]
-freya-winit = { git = "https://github.com/marc2332/freya", rev = "e506b09328e52cc0ab10d0adbef7dbd3ce0f063e" }
-winit = { version = "0.30.12", features = ["android-native-activity", "rwh_06"] }
+freya-winit = "=0.6.0-alpha.4"
+winit = { version = "=0.31.0-beta.4", features = ["android-native-activity"] }
 android_logger = "0.15"
 jni = "0.22"
 blew = { version = "0.5.1-beta.8", optional = true }
 
 [dev-dependencies]
-freya-testing = { git = "https://github.com/marc2332/freya", rev = "e506b09328e52cc0ab10d0adbef7dbd3ce0f063e" }
+freya-testing = "=0.6.0-alpha.4"
 qrcode = { version = "0.14", default-features = false }
 tempfile = "3"

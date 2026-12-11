@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use app_core::{
-    AppError, AppView, AssistantView, DictateMode, EntryView, Input, LedgerView, PeersView,
-    RigatonnApp, VersionView,
+    AppError, AppView, AssistantView, DictateMode, EntryView, LedgerView, PeersView, RigatonnApp,
+    VersionView,
 };
 use freya::prelude::*;
 use futures_channel::mpsc;
@@ -96,16 +96,6 @@ impl Model {
     /// The views, subscribing to them.
     pub fn read(&self) -> ReadRef<'_, Option<Snapshot>> {
         self.snapshot.read()
-    }
-
-    pub fn input(&self, id: &str, input: Input) {
-        self.app.input(id.to_string(), input);
-        // only the program's view changes right away; the rest follows when the state does
-        let view = self.app.view();
-        let mut state = self.snapshot;
-        if let Some(snapshot) = state.write().as_mut() {
-            snapshot.view = view;
-        }
     }
 
     /// None when it went, what went wrong otherwise.
