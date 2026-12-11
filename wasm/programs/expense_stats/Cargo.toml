@@ -1,0 +1,17 @@
+[package]
+name = "example_expense_stats"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+rigatonn_common = { path = "../../../lib/common" }
+rigatonn_wasm_shared = { path = "../../sdk" }
+serde = { workspace = true }
+rmp-serde = { workspace = true }
+rmpv = { workspace = true }
+anyhow = { workspace = true }
+log = { workspace = true }
+serde_json = { workspace = true }

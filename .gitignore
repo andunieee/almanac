@@ -3,4 +3,5 @@ target
 data
 log.txt
 tmp
-server/web
+bin/server/web
+bin/service/site

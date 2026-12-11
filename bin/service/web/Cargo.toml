@@ -1,0 +1,29 @@
+[package]
+name = "rigatonn_service_web"
+version = "0.1.0"
+edition = "2024"
+description = "The service's pages: its landing page and the dashboard, a leptos app built to wasm by `just service-web`"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+leptos = { version = "0.8", features = ["csr"] }
+leptos_router = "0.8"
+gloo-net = { version = "0.6", default-features = false, features = ["http", "json"] }
+gloo-timers = { version = "0.3", features = ["futures"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+console_error_panic_hook = "0.1"
+js-sys = "0.3"
+# must be the version of the wasm-bindgen CLI that builds it
+wasm-bindgen = "=0.2.130"
+web-sys = { version = "0.3", features = ["Window", "Location", "Document", "Navigator", "Clipboard", "HtmlInputElement", "HtmlTextAreaElement", "HtmlSelectElement"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+
+# its own workspace: built to wasm on its own, by `just service-web`
+[workspace]

@@ -10,30 +10,30 @@ build:
   cargo build --release -p example_{{example}} --target {{wasm_target}}
 
 build-cli:
-  cargo build --release -p cli
+  cargo build --release -p rigatonn_cli
 
 run kind="increase" data="amount=1":
   mkdir -p {{data_dir}}
-  cargo run -p cli -- --dir {{data_dir}} --filename {{wasm_path}} entry --kind {{kind}} --data {{data}}
+  cargo run -p rigatonn_cli -- --dir {{data_dir}} --filename {{wasm_path}} entry --kind {{kind}} --data {{data}}
 
 # Run the program's UI in the terminal: prints its elements, reads commands from stdin
 ui: build
   mkdir -p {{data_dir}}
-  cargo run -p cli -- --dir {{data_dir}} --filename {{wasm_path}} ui
+  cargo run -p rigatonn_cli -- --dir {{data_dir}} --filename {{wasm_path}} ui
 
 # Test the UI host, and the app headlessly with the counter example, which the tests build
 test-ui:
   cargo test -p rigatonn -p rigatonn_common -p rigatonn_node
-  cargo test -p app_core -p rigatonn_app
+  cargo test -p rigatonn_app_core -p rigatonn_app
 
 # Build every example program, to found ledgers with or add to them
 examples:
-  cargo build --release --target {{wasm_target}} $(ls examples | sed 's/^/-p example_/')
+  cargo build --release --target {{wasm_target}} $(ls wasm/programs | sed 's/^/-p example_/')
   @ls {{target_dir}}/{{wasm_target}}/{{wasm_profile}}/example_*.wasm
 
 # Build every example view, to publish on a server from its dashboard
 views:
-  cargo build --release --target {{wasm_target}} $(ls views | sed 's/^/-p view_/')
+  cargo build --release --target {{wasm_target}} $(ls wasm/views | sed 's/^/-p view_/')
   @ls {{target_dir}}/{{wasm_target}}/{{wasm_profile}}/view_*.wasm
 
 # Run the desktop app (its data under DATA_DIR, if set)
@@ -42,11 +42,11 @@ run-app:
 
 # ABIs to build the Android library for, comma-separated (x86_64 for emulators)
 android_abis := "arm64-v8a"
-apk := "app/android/app/build/outputs/apk/debug/app-debug.apk"
+apk := "bin/app/android/app/build/outputs/apk/debug/app-debug.apk"
 
 # Build the Android APK (debug, with the Rust library in release)
 build-android:
-  cd app/android && ./gradlew assembleDebug -Pabis={{android_abis}}
+  cd bin/app/android && ./gradlew assembleDebug -Pabis={{android_abis}}
   @echo "APK: {{apk}}"
 
 # Copy the example programs to every connected device's Download folder, to pick them in the app
@@ -76,13 +76,13 @@ android-logs:
 # where hyperb's sources are, for its web renderer
 hyperb := "../hyperb"
 
-# Build the server's pages into server/web, which the server embeds when it's built next: the
+# Build the server's pages into bin/server/web, which the server embeds when it's built next: the
 # query view's app, and hyperb's web renderer, for the dashboard at /admin
 server-web:
   #!/usr/bin/env bash
   set -euo pipefail
   target={{target_dir}}
-  out=server/web
+  out=bin/server/web
   rm -rf "$out" && mkdir -p "$out/query/pkg" "$out/admin/pkg"
   # a wasm-bindgen CLI of the version a lockfile has, installed under target/ if it's not the one on the PATH
   bindgen() {
@@ -99,9 +99,9 @@ server-web:
   target_of() { cargo metadata --format-version 1 --no-deps --manifest-path "$1" | sed -E 's/.*"target_directory":"([^"]*)".*/\1/'; }
 
   # the query view
-  cargo build --release --manifest-path server/query/Cargo.toml --target {{wasm_target}}
-  $(bindgen server/query/Cargo.lock) --target web --no-typescript --out-dir "$out/query/pkg" "$(target_of server/query/Cargo.toml)/{{wasm_target}}/release/rigatonn_query.wasm"
-  cp server/query/static/index.html "$out/query/"
+  cargo build --release --manifest-path bin/server/query/Cargo.toml --target {{wasm_target}}
+  $(bindgen bin/server/query/Cargo.lock) --target web --no-typescript --out-dir "$out/query/pkg" "$(target_of bin/server/query/Cargo.toml)/{{wasm_target}}/release/rigatonn_query.wasm"
+  cp bin/server/query/static/index.html "$out/query/"
 
   # hyperb's web renderer, as its GitHub Pages build does: the wasm bundle, then the page its
   # server renders, served under /admin
@@ -160,3 +160,44 @@ wasm-sdk out="target/wasm-sdk":
   ' "{{out}}"
   rustc -vV > "{{out}}/rustc-version"
   echo "wasm SDK in {{out}} ($(head -1 {{out}}/rustc-version)): $(cut -d= -f1 {{out}}/externs | sort -u | tr '\n' ' ')"
+
+# Build the service's pages into bin/service/site, which the service embeds when it's built next:
+# the landing page and dashboard (bin/service/web), and the server's query view (served under each
+# query view)
+service-web:
+  #!/usr/bin/env bash
+  set -euo pipefail
+  out=bin/service/site
+  rm -rf "$out" && mkdir -p "$out/app/pkg" "$out/query/pkg"
+  # a wasm-bindgen CLI of the version a lockfile has, installed under target/ if it's not the one on the PATH
+  bindgen() {
+    local version=$(grep -A1 '^name = "wasm-bindgen"$' "$1" | sed -n 's/version = "\(.*\)"/\1/p')
+    if [ "$(wasm-bindgen --version 2>/dev/null | cut -d' ' -f2)" = "$version" ]; then
+      echo wasm-bindgen
+    else
+      local target={{target_dir}}
+      [ -x "$target/tools/wasm-bindgen-$version/bin/wasm-bindgen" ] || cargo install --quiet wasm-bindgen-cli --version "$version" --locked --root "$target/tools/wasm-bindgen-$version" >&2
+      echo "$target/tools/wasm-bindgen-$version/bin/wasm-bindgen"
+    fi
+  }
+  # where a workspace builds to
+  target_of() { cargo metadata --format-version 1 --no-deps --manifest-path "$1" | sed -E 's/.*"target_directory":"([^"]*)".*/\1/'; }
+
+  web=bin/service/web
+  cargo build --release --manifest-path "$web/Cargo.toml" --target {{wasm_target}}
+  $(bindgen "$web/Cargo.lock") --target web --no-typescript --out-dir "$out/app/pkg" "$(target_of "$web/Cargo.toml")/{{wasm_target}}/release/rigatonn_service_web.wasm"
+  cp "$web/index.html" "$out/app/"
+
+  query=bin/server/query
+  cargo build --release --manifest-path "$query/Cargo.toml" --target {{wasm_target}}
+  $(bindgen "$query/Cargo.lock") --target web --no-typescript --out-dir "$out/query/pkg" "$(target_of "$query/Cargo.toml")/{{wasm_target}}/release/rigatonn_query.wasm"
+  cp "$query/static/index.html" "$out/query/"
+  ls -R "$out" | head -20
+
+# Run the service, with its data in ./data
+run-service: service-web
+  cargo run -p rigatonn_service
+
+# Run the entries editor
+run-entries:
+  cargo run -p rigatonn_entries

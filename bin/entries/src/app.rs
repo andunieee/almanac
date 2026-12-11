@@ -1,0 +1,1953 @@
+use std::time::{Duration, Instant};
+
+use eframe::egui::{
+    self, Align2, Color32, Event, FontId, Key, Modifiers, Pos2, Rect, Sense, Vec2, text::CCursor,
+    text::CCursorRange, text_edit::TextEditState,
+};
+use rigatonn::Impact;
+use rigatonn_common::entry::EntryId;
+
+use crate::book::{Book, Change, Row};
+use crate::model::{self, Entry, Field, Filter, edit_text, parse_input, valid_key};
+use crate::node::Node;
+
+const FONT_SIZE: f32 = 14.0;
+const MAX_SUGGESTIONS: usize = 8;
+/// how long typing has to pause before an edit is checked, which replays what follows it
+const CHECK_DELAY: Duration = Duration::from_millis(250);
+/// chars of the time in the gutter: "2026-12-11 14:03"
+const TIME_COLS: usize = 16;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Slot {
+    Kind,
+    Field(usize),
+    /// Past the last field, where a new field gets added.
+    End,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Cursor {
+    row: usize,
+    slot: Slot,
+}
+
+/// A new entry being composed, shown after the others. It isn't checked as a whole until
+/// it's added with Ctrl+Enter, so fields can be filled in any order.
+struct Draft {
+    entry: Entry,
+    errors: Vec<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RowRef {
+    Entry(usize),
+    Draft,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum Target {
+    Kind,
+    Key,
+    /// the value of a field, or of a new one with `key` when `field` is none
+    Value {
+        field: Option<usize>,
+        key: String,
+    },
+}
+
+struct Suggestion {
+    /// what it puts in the editor
+    text: String,
+    /// what it means, if the text doesn't say
+    label: Option<String>,
+    hint: &'static str,
+}
+
+struct Edit {
+    target: Target,
+    text: String,
+    /// Text the suggestions were computed for.
+    computed_for: Option<String>,
+    suggestions: Vec<Suggestion>,
+    selected: Option<usize>,
+    /// Only values from `suggestions` are accepted.
+    constrained: bool,
+    /// why the change would be rejected, and what it would break, as of the last check
+    errors: Vec<String>,
+    warnings: Vec<String>,
+    /// when to check the change next, once typing pauses
+    check_at: Option<Instant>,
+    focus_pending: bool,
+}
+
+/// A change that breaks other entries, waiting for the user to say whether to make it anyway.
+struct Confirm {
+    change: Change,
+    consequences: Vec<String>,
+}
+
+#[derive(Default)]
+struct Search {
+    open: bool,
+    query: String,
+    focus_pending: bool,
+    has_focus: bool,
+    /// Rows that match, recomputed when `dirty`.
+    matches: Vec<usize>,
+    current: Option<usize>,
+    dirty: bool,
+}
+
+#[derive(Default)]
+struct FilterBox {
+    query: String,
+    parsed: Filter,
+    /// The entry last changed here, shown even if the filter would hide it, so it doesn't
+    /// vanish as it's saved.
+    kept: Option<EntryId>,
+    focus_pending: bool,
+    has_focus: bool,
+}
+
+#[derive(Default)]
+struct Status {
+    text: String,
+    error: bool,
+}
+
+/// The inputs of the screens besides the entries.
+#[derive(Default)]
+struct Forms {
+    peers_open: bool,
+    peer: String,
+}
+
+struct Palette {
+    kind: Color32,
+    punct: Color32,
+    key: Color32,
+    unknown_key: Color32,
+    string: Color32,
+    number: Color32,
+    gutter: Color32,
+    cursor_bg: Color32,
+    selected_bg: Color32,
+    draft_bg: Color32,
+    match_bg: Color32,
+    current_match_bg: Color32,
+    error: Color32,
+    warning: Color32,
+}
+
+impl Palette {
+    fn new(dark: bool) -> Self {
+        if dark {
+            Self {
+                kind: Color32::from_rgb(0x6c, 0xb6, 0xff),
+                punct: Color32::from_gray(0x70),
+                key: Color32::from_rgb(0xd2, 0xa8, 0xff),
+                unknown_key: Color32::from_rgb(0x9a, 0x86, 0xb0),
+                string: Color32::from_rgb(0xa5, 0xd6, 0x8f),
+                number: Color32::from_rgb(0xf0, 0xb3, 0x6c),
+                gutter: Color32::from_gray(0x5a),
+                cursor_bg: Color32::from_rgb(0x26, 0x4f, 0x78),
+                selected_bg: Color32::from_rgb(0x22, 0x2c, 0x3a),
+                draft_bg: Color32::from_rgb(0x1f, 0x2a, 0x1f),
+                match_bg: Color32::from_rgb(0x5a, 0x4a, 0x10),
+                current_match_bg: Color32::from_rgb(0x9a, 0x7a, 0x10),
+                error: Color32::from_rgb(0xff, 0x7b, 0x72),
+                warning: Color32::from_rgb(0xe3, 0xb3, 0x41),
+            }
+        } else {
+            Self {
+                kind: Color32::from_rgb(0x05, 0x50, 0xae),
+                punct: Color32::from_gray(0x99),
+                key: Color32::from_rgb(0x82, 0x50, 0xdf),
+                unknown_key: Color32::from_rgb(0xa0, 0x8c, 0xc0),
+                string: Color32::from_rgb(0x11, 0x63, 0x29),
+                number: Color32::from_rgb(0xb3, 0x50, 0x00),
+                gutter: Color32::from_gray(0xaa),
+                cursor_bg: Color32::from_rgb(0xc8, 0xe1, 0xff),
+                selected_bg: Color32::from_rgb(0xe8, 0xf0, 0xfa),
+                draft_bg: Color32::from_rgb(0xe9, 0xf7, 0xe6),
+                match_bg: Color32::from_rgb(0xff, 0xec, 0x99),
+                current_match_bg: Color32::from_rgb(0xff, 0xc8, 0x3d),
+                error: Color32::from_rgb(0xcf, 0x22, 0x2e),
+                warning: Color32::from_rgb(0x9a, 0x67, 0x00),
+            }
+        }
+    }
+}
+
+pub struct App {
+    /// the peer this app is, which tests go without
+    node: Option<Node>,
+    /// the ledger whose entries are shown
+    book: Option<Book>,
+    rows: Vec<Row>,
+    /// Which of `rows` are shown, in order: those the filter lets through.
+    shown: Vec<usize>,
+    filter: FilterBox,
+    draft: Option<Draft>,
+    cursor: Cursor,
+    /// Other end of a row selection made with Shift+Up/Down.
+    anchor: Option<usize>,
+    edit: Option<Edit>,
+    confirm: Option<Confirm>,
+    search: Search,
+    status: Status,
+    forms: Forms,
+    scroll_to: Option<usize>,
+    view_offset: f32,
+    view_height: f32,
+    char_w: f32,
+    row_h: f32,
+}
+
+/// Removes the key presses for `wanted` from this frame's input, so that
+/// focused widgets don't also act on them.
+fn take_keys(ctx: &egui::Context, wanted: &[Key]) -> Vec<(Key, Modifiers)> {
+    ctx.input_mut(|i| {
+        let mut out = Vec::new();
+        i.events.retain(|e| match e {
+            Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } if wanted.contains(key) => {
+                out.push((*key, *modifiers));
+                false
+            }
+            _ => true,
+        });
+        out
+    })
+}
+
+fn put_back(ctx: &egui::Context, key: Key, modifiers: Modifiers) {
+    ctx.input_mut(|i| {
+        i.events.push(Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        })
+    });
+}
+
+fn editor_id() -> egui::Id {
+    egui::Id::unique("entry-editor")
+}
+
+fn search_id() -> egui::Id {
+    egui::Id::unique("search")
+}
+
+fn filter_id() -> egui::Id {
+    egui::Id::unique("filter")
+}
+
+/// When an entry happened, as the gutter shows it.
+fn time_label(when: u64, until: Option<u64>) -> String {
+    use chrono::{Local, TimeZone};
+    let Some(time) = Local.timestamp_opt(when as i64, 0).single() else {
+        return String::new();
+    };
+    let label = time.format("%Y-%m-%d %H:%M").to_string();
+    match until {
+        // sometime from `when`: say it as approximate
+        Some(_) => format!("~{}", &label[..label.len() - 1]),
+        None => label,
+    }
+}
+
+impl App {
+    pub fn new(node: Option<Node>, book: Option<Book>) -> Self {
+        let mut app = Self {
+            node,
+            book,
+            rows: Vec::new(),
+            shown: Vec::new(),
+            filter: FilterBox::default(),
+            draft: None,
+            cursor: Cursor {
+                row: 0,
+                slot: Slot::Kind,
+            },
+            anchor: None,
+            edit: None,
+            confirm: None,
+            search: Search::default(),
+            status: Status {
+                text: "Enter edits a value · Ctrl+Enter adds an entry · Ctrl+F searches · \
+                       Ctrl+L filters"
+                    .into(),
+                error: false,
+            },
+            forms: Forms::default(),
+            scroll_to: None,
+            view_offset: 0.0,
+            view_height: 0.0,
+            char_w: 8.0,
+            row_h: 18.0,
+        };
+        app.reload();
+        let last = app.row_count().saturating_sub(1);
+        app.move_to(last, Slot::Kind);
+        app
+    }
+
+    /// Reads the entries again, keeping the cursor on the same one.
+    fn reload(&mut self) {
+        let at = self.cursor_id();
+        let on_draft = self.row_ref(self.cursor.row) == RowRef::Draft;
+        let Some(book) = &mut self.book else { return };
+        book.refresh();
+        match book.rows() {
+            Ok(rows) => self.rows = rows,
+            Err(err) => self.set_status(format!("couldn't read the entries: {err:#}"), true),
+        }
+        self.show_matching(at, on_draft);
+    }
+
+    /// Shows the entries the filter lets through, keeping the cursor on the entry `at`, or
+    /// on the draft.
+    fn show_matching(&mut self, at: Option<EntryId>, on_draft: bool) {
+        let (filter, kept) = (&self.filter.parsed, self.filter.kept);
+        self.shown = (self.rows.iter().enumerate())
+            .filter(|(_, r)| Some(r.id) == kept || filter.matches(&r.entry))
+            .map(|(i, _)| i)
+            .collect();
+        self.search.dirty = true;
+        if on_draft {
+            self.cursor.row = self.shown.len();
+        } else if let Some(id) = at {
+            match self.display_row(id) {
+                Some(row) => self.cursor.row = row,
+                None => {
+                    let deleted = !self.rows.iter().any(|r| r.id == id);
+                    if self.edit.take().is_some() && deleted {
+                        self.set_status("the entry was deleted elsewhere", true);
+                    }
+                }
+            }
+        }
+        self.cursor.row = self.cursor.row.min(self.row_count().saturating_sub(1));
+    }
+
+    fn set_filter(&mut self) {
+        let at = self.cursor_id();
+        let on_draft = self.row_ref(self.cursor.row) == RowRef::Draft;
+        self.filter.parsed = Filter::parse(&self.filter.query);
+        self.filter.kept = None;
+        self.anchor = None;
+        self.show_matching(at, on_draft);
+        // an edit is of the row under the cursor, which is another entry now
+        if !on_draft && self.cursor_id() != at {
+            self.edit = None;
+        }
+        self.scroll_to = Some(self.cursor.row);
+    }
+
+    fn cursor_id(&self) -> Option<EntryId> {
+        match self.row_ref(self.cursor.row) {
+            RowRef::Entry(i) => self.rows.get(i).map(|r| r.id),
+            RowRef::Draft => None,
+        }
+    }
+
+    // ---- rows ----
+
+    fn row_count(&self) -> usize {
+        self.shown.len() + usize::from(self.draft.is_some())
+    }
+
+    fn row_ref(&self, row: usize) -> RowRef {
+        match self.shown.get(row) {
+            Some(&i) => RowRef::Entry(i),
+            None if self.draft.is_some() && row == self.shown.len() => RowRef::Draft,
+            None => RowRef::Entry(self.rows.len()),
+        }
+    }
+
+    /// Where an entry shows, if it does.
+    fn display_row(&self, id: EntryId) -> Option<usize> {
+        self.shown.iter().position(|&i| self.rows[i].id == id)
+    }
+
+    fn row_entry(&self, row: usize) -> Option<&Entry> {
+        match self.row_ref(row) {
+            RowRef::Draft => self.draft.as_ref().map(|d| &d.entry),
+            RowRef::Entry(i) => self.rows.get(i).map(|r| &r.entry),
+        }
+    }
+
+    fn set_status(&mut self, text: impl Into<String>, error: bool) {
+        self.status = Status {
+            text: text.into(),
+            error,
+        };
+    }
+
+    fn move_to(&mut self, row: usize, slot: Slot) {
+        let n = self.row_count();
+        let row = row.min(n.saturating_sub(1));
+        let slot = match (slot, self.row_entry(row)) {
+            (Slot::Field(i), Some(e)) if i >= e.fields.len() => {
+                if e.fields.is_empty() {
+                    Slot::End
+                } else {
+                    Slot::Field(e.fields.len() - 1)
+                }
+            }
+            (s, _) => s,
+        };
+        self.cursor = Cursor { row, slot };
+        self.scroll_to = Some(row);
+    }
+
+    fn slots(&self, row: usize) -> Vec<Slot> {
+        let n = self.row_entry(row).map_or(0, |e| e.fields.len());
+        let mut s = vec![Slot::Kind];
+        s.extend((0..n).map(Slot::Field));
+        s.push(Slot::End);
+        s
+    }
+
+    fn step_slot(&mut self, delta: isize) {
+        let slots = self.slots(self.cursor.row);
+        let i = slots
+            .iter()
+            .position(|s| *s == self.cursor.slot)
+            .unwrap_or(0);
+        let j = (i as isize + delta).clamp(0, slots.len() as isize - 1) as usize;
+        self.move_to(self.cursor.row, slots[j]);
+    }
+
+    fn selected_rows(&self) -> std::ops::RangeInclusive<usize> {
+        let a = self.anchor.unwrap_or(self.cursor.row);
+        a.min(self.cursor.row)..=a.max(self.cursor.row)
+    }
+
+    fn lint_draft(&mut self) {
+        let (Some(book), Some(d)) = (&self.book, &mut self.draft) else {
+            return;
+        };
+        d.errors = match book.check(&Change::Add(d.entry.clone())) {
+            Ok(impact) => describe(&self.rows, book, &impact),
+            Err(why) => vec![why],
+        };
+    }
+
+    // ---- changes, all checked by the ledger's programs ----
+
+    /// Makes a change if it breaks nothing, or asks first if it does. Returns whether it was
+    /// made or is waiting for the user.
+    fn propose(&mut self, change: Change) -> bool {
+        let Some(book) = &self.book else { return false };
+        match book.check(&change) {
+            Err(why) => {
+                self.set_status(format!("rejected: {why}"), true);
+                false
+            }
+            Ok(impact) if impact.is_empty() => {
+                self.apply(change);
+                true
+            }
+            Ok(impact) => {
+                let consequences = describe(&self.rows, book, &impact);
+                self.confirm = Some(Confirm {
+                    change,
+                    consequences,
+                });
+                true
+            }
+        }
+    }
+
+    fn apply(&mut self, change: Change) {
+        let Some(book) = &self.book else { return };
+        match book.apply(&change) {
+            Ok(id) => {
+                if let Some(node) = &self.node {
+                    node.changed_here(book.ledger.id);
+                }
+                self.edit = None;
+                self.filter.kept = Some(id);
+                let (row, slot) = (self.cursor.row, self.cursor.slot);
+                let what = match &change {
+                    Change::Add(_) => {
+                        self.draft = None;
+                        "added the entry"
+                    }
+                    Change::Edit(..) => "saved",
+                    Change::Delete(_) => "deleted the entry",
+                };
+                self.reload();
+                let row = self.display_row(id).unwrap_or(row);
+                self.move_to(row, slot);
+                self.anchor = None;
+                self.set_status(what, false);
+            }
+            Err(why) => self.set_status(format!("rejected: {why}"), true),
+        }
+    }
+
+    fn remove_field(&mut self, row: usize, field: usize) {
+        match self.row_ref(row) {
+            RowRef::Draft => {
+                let d = self.draft.as_mut().unwrap();
+                d.entry.fields.remove(field);
+                self.lint_draft();
+                self.move_to(row, Slot::Field(field));
+            }
+            RowRef::Entry(i) => {
+                let mut after = self.rows[i].entry.clone();
+                after.fields.remove(field);
+                self.propose(Change::Edit(self.rows[i].id, after));
+            }
+        }
+    }
+
+    fn delete_row(&mut self, row: usize) {
+        match self.row_ref(row) {
+            RowRef::Draft => {
+                self.draft = None;
+                self.edit = None;
+                self.set_status("discarded the new entry", false);
+                self.move_to(row, Slot::Kind);
+            }
+            RowRef::Entry(i) => {
+                self.propose(Change::Delete(self.rows[i].id));
+            }
+        }
+    }
+
+    fn new_draft(&mut self) {
+        if self.book.is_none() {
+            return;
+        }
+        self.draft = Some(Draft {
+            entry: Entry {
+                kind: String::new(),
+                fields: Vec::new(),
+            },
+            errors: Vec::new(),
+        });
+        self.anchor = None;
+        self.move_to(self.shown.len(), Slot::Kind);
+        self.start_edit(Target::Kind, Some(String::new()));
+    }
+
+    fn commit_draft(&mut self) {
+        let Some(d) = &self.draft else { return };
+        let entry = d.entry.clone();
+        self.propose(Change::Add(entry));
+    }
+
+    /// Pasted lines become entries, each checked as it's added.
+    fn paste(&mut self, text: &str) {
+        let Some(book) = &self.book else { return };
+        let (mut added, mut rejected) = (0, Vec::new());
+        for line in text.lines().filter(|l| !l.trim().is_empty()) {
+            let change = match model::parse_line(line) {
+                Ok(e) => Change::Add(e),
+                Err(e) => {
+                    rejected.push(e);
+                    continue;
+                }
+            };
+            match book.check(&change) {
+                Ok(impact) if impact.is_empty() => match book.apply(&change) {
+                    Ok(_) => added += 1,
+                    Err(why) => rejected.push(why),
+                },
+                Ok(_) => rejected.push("it would break other entries".into()),
+                Err(why) => rejected.push(why),
+            }
+        }
+        if added > 0 {
+            if let Some(node) = &self.node {
+                node.changed_here(book.ledger.id);
+            }
+            self.reload();
+            self.move_to(self.shown.len().saturating_sub(1), Slot::Kind);
+        }
+        match rejected.first() {
+            None => self.set_status(format!("pasted {added} entries"), false),
+            Some(first) => self.set_status(
+                format!("pasted {added}, left out {}: {first}", rejected.len()),
+                true,
+            ),
+        }
+    }
+
+    // ---- editing ----
+
+    fn start_edit(&mut self, target: Target, initial: Option<String>) {
+        let Some(entry) = self.row_entry(self.cursor.row) else {
+            return;
+        };
+        let text = initial.unwrap_or_else(|| match &target {
+            Target::Kind => entry.kind.clone(),
+            Target::Key => String::new(),
+            Target::Value { field, .. } => field
+                .and_then(|i| entry.fields.get(i))
+                .filter(|f| !f.value.is_null())
+                .map_or_else(String::new, |f| edit_text(&f.value)),
+        });
+        self.edit = Some(Edit {
+            target,
+            text,
+            computed_for: None,
+            suggestions: Vec::new(),
+            selected: None,
+            constrained: false,
+            errors: Vec::new(),
+            warnings: Vec::new(),
+            check_at: None,
+            focus_pending: true,
+        });
+        self.scroll_to = Some(self.cursor.row);
+        self.refresh_edit();
+    }
+
+    fn start_edit_at_cursor(&mut self, initial: Option<String>) {
+        let draft = self.row_ref(self.cursor.row) == RowRef::Draft;
+        let Some(entry) = self.row_entry(self.cursor.row) else {
+            return;
+        };
+        let target = match self.cursor.slot {
+            Slot::Kind if draft => Target::Kind,
+            Slot::Kind => {
+                self.set_status("the kind of an entry can't be changed", true);
+                return;
+            }
+            Slot::Field(i) => Target::Value {
+                field: Some(i),
+                key: entry.fields[i].key.clone(),
+            },
+            Slot::End => Target::Key,
+        };
+        self.start_edit(target, initial);
+    }
+
+    /// The entry as it would be with the edit's text.
+    fn edited_entry(&self) -> Option<Entry> {
+        let edit = self.edit.as_ref()?;
+        let mut entry = self.row_entry(self.cursor.row)?.clone();
+        let value = parse_input(&edit.text);
+        match &edit.target {
+            Target::Kind => entry.kind = edit.text.clone(),
+            Target::Key => {}
+            Target::Value { field: Some(i), .. } => entry.fields[*i].value = value,
+            Target::Value { field: None, key } => entry.fields.push(Field {
+                key: key.clone(),
+                value,
+            }),
+        }
+        Some(entry)
+    }
+
+    /// Recomputes suggestions when the text changed, and checks the change once typing
+    /// pauses.
+    fn refresh_edit(&mut self) {
+        let Some(edit) = &self.edit else { return };
+        if edit.computed_for.as_ref() != Some(&edit.text) {
+            self.suggest();
+        }
+        let edit = self.edit.as_ref().unwrap();
+        if edit.check_at.is_some_and(|at| Instant::now() >= at) {
+            self.check_edit();
+        }
+    }
+
+    fn suggest(&mut self) {
+        let edit = self.edit.as_ref().unwrap();
+        let text = edit.text.clone();
+        let target = edit.target.clone();
+        let entry = self.row_entry(self.cursor.row).cloned().unwrap();
+        let needle = text.to_lowercase();
+        let matches = |s: &Suggestion| {
+            s.text.to_lowercase().contains(&needle)
+                || s.label
+                    .as_ref()
+                    .is_some_and(|l| l.to_lowercase().contains(&needle))
+        };
+
+        let mut suggestions: Vec<Suggestion> = Vec::new();
+        let push = |suggestions: &mut Vec<Suggestion>, s: Suggestion| {
+            if matches(&s) && !suggestions.iter().any(|o| o.text == s.text) {
+                suggestions.push(s);
+            }
+        };
+        let plain = |text: &str, hint| Suggestion {
+            text: text.to_string(),
+            label: None,
+            hint,
+        };
+        let mut constrained = false;
+        let schema = self
+            .book
+            .as_ref()
+            .map(|b| b.schema.clone())
+            .unwrap_or_default();
+
+        match &target {
+            Target::Kind => {
+                constrained = !schema.kinds.is_empty();
+                for k in &schema.kinds {
+                    push(&mut suggestions, plain(&k.name, "kind"));
+                }
+                if !constrained {
+                    for r in &self.rows {
+                        push(&mut suggestions, plain(&r.entry.kind, "used"));
+                    }
+                }
+            }
+            Target::Key => {
+                let spec = schema.kind(&entry.kind);
+                constrained = spec.is_some_and(|s| !s.open);
+                let present = |k: &str| entry.fields.iter().any(|f| f.key == k);
+                // what's missing first, then what may repeat
+                for k in spec.iter().flat_map(|s| &s.keys) {
+                    if !present(&k.name) {
+                        let hint = if k.required { "required" } else { "optional" };
+                        push(&mut suggestions, plain(&k.name, hint));
+                    }
+                }
+                for k in spec.iter().flat_map(|s| &s.keys) {
+                    push(&mut suggestions, plain(&k.name, "again"));
+                }
+                if !constrained {
+                    for r in self.rows.iter().filter(|r| r.entry.kind == entry.kind) {
+                        for f in &r.entry.fields {
+                            push(&mut suggestions, plain(&f.key, "used"));
+                        }
+                    }
+                }
+            }
+            Target::Value { key, .. } => {
+                match schema.key(&entry.kind, key).and_then(|k| k.choices.clone()) {
+                    Some(choices) => {
+                        constrained = true;
+                        for c in &choices {
+                            push(&mut suggestions, plain(&edit_text(c), "allowed"));
+                        }
+                    }
+                    None => {
+                        let from_program = match &mut self.book {
+                            Some(book) => book.suggest(&entry, key, &text),
+                            None => Vec::new(),
+                        };
+                        for s in from_program {
+                            // the program filtered them already
+                            let s = Suggestion {
+                                text: edit_text(&s.value),
+                                label: s.label,
+                                hint: "program",
+                            };
+                            if !suggestions.iter().any(|o| o.text == s.text) {
+                                suggestions.push(s);
+                            }
+                        }
+                        for r in self.rows.iter().filter(|r| r.entry.kind == entry.kind) {
+                            for f in r.entry.fields.iter().filter(|f| f.key == *key) {
+                                push(&mut suggestions, plain(&edit_text(&f.value), "used"));
+                            }
+                            if suggestions.len() >= 200 {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // the program's first, in its order, then exact and prefix matches
+        suggestions.sort_by_key(|s| {
+            let l = s.text.to_lowercase();
+            (s.hint != "program", l != needle, !l.starts_with(&needle))
+        });
+
+        let checks = matches!(target, Target::Value { .. }) && self.book.is_some();
+        let edit = self.edit.as_mut().unwrap();
+        edit.selected = (constrained && !suggestions.is_empty()).then_some(0);
+        edit.suggestions = suggestions;
+        edit.constrained = constrained;
+        edit.computed_for = Some(text.clone());
+        edit.errors.clear();
+        if let Target::Key = target
+            && !text.is_empty()
+            && !valid_key(&text)
+        {
+            edit.errors
+                .push("keys can't have spaces, '=', '\"' or '/'".into());
+        }
+        if checks {
+            edit.check_at = Some(Instant::now() + CHECK_DELAY);
+        }
+    }
+
+    /// Checks the change being typed, as committing it would.
+    fn check_edit(&mut self) {
+        let Some(after) = self.edited_entry() else {
+            return;
+        };
+        let change = match self.row_ref(self.cursor.row) {
+            RowRef::Entry(i) => Change::Edit(self.rows[i].id, after),
+            // drafts are checked as a whole, once they're done
+            RowRef::Draft => {
+                self.edit.as_mut().unwrap().check_at = None;
+                return;
+            }
+        };
+        let book = self.book.as_ref().unwrap();
+        let (errors, warnings) = match book.check(&change) {
+            Ok(impact) => (Vec::new(), describe(&self.rows, book, &impact)),
+            Err(why) => (vec![why], Vec::new()),
+        };
+        let edit = self.edit.as_mut().unwrap();
+        edit.check_at = None;
+        edit.errors = errors;
+        edit.warnings = warnings;
+    }
+
+    fn commit_edit(&mut self) {
+        let Some(edit) = &self.edit else { return };
+        let text = match edit.selected {
+            Some(i) => edit.suggestions[i].text.clone(),
+            None => edit.text.clone(),
+        };
+        if edit.constrained && !edit.suggestions.iter().any(|s| s.text == text) {
+            self.set_status(format!("'{text}' isn't one of the allowed values"), true);
+            return;
+        }
+        let target = edit.target.clone();
+        let row = self.cursor.row;
+        match target {
+            Target::Kind => {
+                let schema = self.book.as_ref().map(|b| b.schema.clone());
+                let d = self.draft.as_mut().unwrap();
+                d.entry.kind = text;
+                if d.entry.fields.is_empty() {
+                    let required = schema
+                        .as_ref()
+                        .and_then(|s| s.kind(&d.entry.kind))
+                        .map(|k| k.keys.iter().filter(|k| k.required));
+                    d.entry.fields = required
+                        .into_iter()
+                        .flatten()
+                        .map(|k| Field {
+                            key: k.name.clone(),
+                            value: serde_json::Value::Null,
+                        })
+                        .collect();
+                }
+                self.edit = None;
+                self.lint_draft();
+                self.advance_in_draft(row, None);
+            }
+            Target::Key => {
+                if !valid_key(&text) {
+                    self.set_status("keys can't be empty or have spaces, '=', '\"' or '/'", true);
+                    return;
+                }
+                self.start_edit(
+                    Target::Value {
+                        field: None,
+                        key: text,
+                    },
+                    Some(String::new()),
+                );
+            }
+            Target::Value { field, key } => {
+                let value = parse_input(&text);
+                match self.row_ref(row) {
+                    RowRef::Draft => {
+                        let d = self.draft.as_mut().unwrap();
+                        let idx = match field {
+                            Some(i) => {
+                                d.entry.fields[i].value = value;
+                                i
+                            }
+                            None => {
+                                d.entry.fields.push(Field { key, value });
+                                d.entry.fields.len() - 1
+                            }
+                        };
+                        self.edit = None;
+                        self.lint_draft();
+                        self.advance_in_draft(row, Some(idx));
+                    }
+                    RowRef::Entry(i) => {
+                        let mut after = self.rows[i].entry.clone();
+                        let idx = match field {
+                            Some(f) => {
+                                after.fields[f].value = value;
+                                f
+                            }
+                            None => {
+                                after.fields.push(Field { key, value });
+                                after.fields.len() - 1
+                            }
+                        };
+                        self.cursor.slot = Slot::Field(idx);
+                        self.propose(Change::Edit(self.rows[i].id, after));
+                    }
+                }
+            }
+        }
+    }
+
+    /// In a draft, jumps to the next field without a value, so it reads like a form.
+    fn advance_in_draft(&mut self, row: usize, after: Option<usize>) {
+        let Some(d) = &self.draft else { return };
+        let start = after.map_or(0, |i| i + 1);
+        let next = d.entry.fields[start..]
+            .iter()
+            .position(|f| f.value.is_null())
+            .map(|i| i + start);
+        match next {
+            Some(i) => {
+                self.move_to(row, Slot::Field(i));
+                self.start_edit_at_cursor(None);
+            }
+            None => {
+                let errors = d.errors.join("; ");
+                self.move_to(row, after.map_or(Slot::End, Slot::Field));
+                if errors.is_empty() {
+                    self.set_status("Ctrl+Enter adds the entry · Esc discards it", false);
+                } else {
+                    self.set_status(errors, true);
+                }
+            }
+        }
+    }
+
+    // ---- search ----
+
+    fn refresh_search(&mut self) {
+        if !self.search.dirty {
+            return;
+        }
+        self.search.dirty = false;
+        let q = self.search.query.to_ascii_lowercase();
+        self.search.matches = if q.is_empty() {
+            Vec::new()
+        } else {
+            (0..self.row_count())
+                .filter(|&r| {
+                    self.row_entry(r)
+                        .is_some_and(|e| model::layout(e).text.to_ascii_lowercase().contains(&q))
+                })
+                .collect()
+        };
+        self.search.current = None;
+    }
+
+    fn jump_match(&mut self, forward: bool) {
+        self.refresh_search();
+        let m = &self.search.matches;
+        if m.is_empty() {
+            if !self.search.query.is_empty() {
+                self.set_status(format!("no matches for '{}'", self.search.query), true);
+            }
+            return;
+        }
+        let row = self.cursor.row;
+        let i = match (self.search.current, forward) {
+            (Some(i), true) => (i + 1) % m.len(),
+            (Some(i), false) => (i + m.len() - 1) % m.len(),
+            (None, true) => m.iter().position(|&r| r >= row).unwrap_or(0),
+            (None, false) => m.iter().rposition(|&r| r <= row).unwrap_or(m.len() - 1),
+        };
+        let (target, total) = (m[i], m.len());
+        self.search.current = Some(i);
+        self.anchor = None;
+        self.move_to(target, Slot::Kind);
+        self.set_status(format!("match {} of {total}", i + 1), false);
+    }
+
+    // ---- input ----
+
+    fn handle_input(&mut self, ctx: &egui::Context) {
+        // typing in another window (the peers, say) isn't ours
+        let focused = ctx.memory(|m| m.focused());
+        if focused.is_some_and(|id| ![editor_id(), search_id(), filter_id()].contains(&id)) {
+            return;
+        }
+        if self.confirm.is_some() {
+            self.handle_confirm_keys(ctx);
+            return;
+        }
+        for (key, mods) in take_keys(ctx, &[Key::F, Key::L, Key::F3]) {
+            match key {
+                Key::F if mods.command => {
+                    self.search.open = true;
+                    self.search.focus_pending = true;
+                }
+                Key::L if mods.command => self.filter.focus_pending = true,
+                Key::F3 => self.jump_match(!mods.shift),
+                // plain F or L is typing, put it back
+                _ => put_back(ctx, key, mods),
+            }
+        }
+
+        if self.filter.has_focus {
+            self.handle_filter_keys(ctx);
+        } else if self.edit.is_some() {
+            self.handle_edit_keys(ctx);
+        } else if self.search.has_focus {
+            self.handle_search_keys(ctx);
+        } else {
+            self.handle_nav_keys(ctx);
+        }
+    }
+
+    fn handle_confirm_keys(&mut self, ctx: &egui::Context) {
+        for (key, _) in take_keys(ctx, &[Key::Enter, Key::Escape]) {
+            self.confirm_change(key == Key::Enter);
+        }
+    }
+
+    fn confirm_change(&mut self, apply: bool) {
+        let Some(confirm) = self.confirm.take() else {
+            return;
+        };
+        if apply {
+            self.apply(confirm.change);
+        } else {
+            self.set_status("left as it was", false);
+            if let Some(edit) = &mut self.edit {
+                edit.focus_pending = true;
+            }
+        }
+    }
+
+    fn handle_edit_keys(&mut self, ctx: &egui::Context) {
+        let keys = take_keys(
+            ctx,
+            &[
+                Key::Enter,
+                Key::Escape,
+                Key::Tab,
+                Key::ArrowUp,
+                Key::ArrowDown,
+            ],
+        );
+        for (key, mods) in keys {
+            let Some(edit) = &mut self.edit else { return };
+            let n = edit.suggestions.len();
+            match key {
+                Key::Escape => {
+                    self.edit = None;
+                    self.set_status("", false);
+                }
+                Key::Enter => self.commit_edit(),
+                Key::ArrowDown if n > 0 => {
+                    edit.selected = Some(edit.selected.map_or(0, |i| (i + 1) % n));
+                }
+                Key::ArrowUp if n > 0 => {
+                    edit.selected = Some(edit.selected.map_or(n - 1, |i| (i + n - 1) % n));
+                }
+                // Tab completes the text without committing.
+                Key::Tab if !mods.shift => {
+                    if let Some(s) = edit
+                        .selected
+                        .or((!edit.suggestions.is_empty()).then_some(0))
+                        .map(|i| edit.suggestions[i].text.clone())
+                    {
+                        edit.text = s;
+                        edit.focus_pending = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn handle_search_keys(&mut self, ctx: &egui::Context) {
+        for (key, mods) in take_keys(ctx, &[Key::Enter, Key::Escape]) {
+            match key {
+                Key::Enter => self.jump_match(!mods.shift),
+                _ => {
+                    self.search.open = false;
+                    self.search.has_focus = false;
+                    ctx.memory_mut(|m| m.surrender_focus(search_id()));
+                }
+            }
+        }
+    }
+
+    /// Enter goes back to the entries, Esc too, clearing the filter.
+    fn handle_filter_keys(&mut self, ctx: &egui::Context) {
+        for (key, _) in take_keys(ctx, &[Key::Enter, Key::Escape]) {
+            if key == Key::Escape && !self.filter.query.is_empty() {
+                self.filter.query.clear();
+                self.set_filter();
+            }
+            self.filter.has_focus = false;
+            ctx.memory_mut(|m| m.surrender_focus(filter_id()));
+        }
+    }
+
+    fn handle_nav_keys(&mut self, ctx: &egui::Context) {
+        let page = ((self.view_height / self.row_h) as usize).max(1);
+        let keys = take_keys(
+            ctx,
+            &[
+                Key::ArrowUp,
+                Key::ArrowDown,
+                Key::ArrowLeft,
+                Key::ArrowRight,
+                Key::Tab,
+                Key::Home,
+                Key::End,
+                Key::PageUp,
+                Key::PageDown,
+                Key::Enter,
+                Key::F2,
+                Key::Delete,
+                Key::Backspace,
+                Key::K,
+                Key::Escape,
+            ],
+        );
+        for (key, mods) in keys {
+            let Cursor { row, slot } = self.cursor;
+            let n = self.row_count();
+            let vertical = |app: &mut Self, to: usize| {
+                if mods.shift {
+                    app.anchor.get_or_insert(row);
+                } else {
+                    app.anchor = None;
+                }
+                app.move_to(to, slot);
+            };
+            match key {
+                Key::ArrowUp => vertical(self, row.saturating_sub(1)),
+                Key::ArrowDown => vertical(self, row + 1),
+                Key::PageUp => vertical(self, row.saturating_sub(page)),
+                Key::PageDown => vertical(self, row + page),
+                Key::Home if mods.command => vertical(self, 0),
+                Key::End if mods.command => vertical(self, n.saturating_sub(1)),
+                Key::Home => self.move_to(row, Slot::Kind),
+                Key::End => self.move_to(row, Slot::End),
+                Key::ArrowLeft => self.step_slot(-1),
+                Key::ArrowRight => self.step_slot(1),
+                Key::Tab => self.step_slot(if mods.shift { -1 } else { 1 }),
+                Key::Enter if mods.command => {
+                    if self.draft.is_some() {
+                        self.commit_draft();
+                    } else {
+                        self.new_draft();
+                    }
+                }
+                Key::Enter | Key::F2 => self.start_edit_at_cursor(None),
+                Key::K if mods.command && mods.shift => self.delete_row(row),
+                Key::Delete if mods.shift => self.delete_row(row),
+                Key::Delete | Key::Backspace => {
+                    if let Slot::Field(i) = slot {
+                        self.remove_field(row, i);
+                    }
+                }
+                Key::Escape => {
+                    if self.row_ref(row) == RowRef::Draft {
+                        self.delete_row(row);
+                    }
+                    self.anchor = None;
+                }
+                // a plain K is typing, put it back for the text handling below
+                Key::K => put_back(ctx, key, mods),
+                _ => {}
+            }
+        }
+
+        let events = ctx.input(|i| i.events.clone());
+        for e in events {
+            match e {
+                // Typing on a value starts editing it with what was typed,
+                // like a spreadsheet.
+                Event::Text(t) if !t.trim().is_empty() && self.edit.is_none() => {
+                    if self.cursor.slot != Slot::Kind
+                        || self.row_ref(self.cursor.row) == RowRef::Draft
+                    {
+                        self.start_edit_at_cursor(Some(t));
+                    }
+                }
+                Event::Copy => {
+                    let text: Vec<String> = self
+                        .selected_rows()
+                        .filter_map(|r| self.row_entry(r))
+                        .map(|e| model::layout(e).text)
+                        .collect();
+                    let n = text.len();
+                    ctx.copy_text(text.join("\n"));
+                    self.set_status(format!("copied {n} entries"), false);
+                }
+                Event::Paste(t) => self.paste(&t),
+                _ => {}
+            }
+        }
+    }
+
+    // ---- drawing ----
+
+    fn show_search_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label("Find:");
+            let resp = ui.add(
+                egui::TextEdit::singleline(&mut self.search.query)
+                    .id(search_id())
+                    .desired_width(300.0),
+            );
+            if self.search.focus_pending {
+                resp.request_focus();
+                self.search.focus_pending = false;
+            }
+            self.search.has_focus = resp.has_focus();
+            if resp.changed() {
+                self.search.dirty = true;
+                self.search.current = None;
+                if !self.search.query.is_empty() {
+                    self.jump_match(true);
+                }
+            }
+            self.refresh_search();
+            let total = self.search.matches.len();
+            match self.search.current {
+                Some(i) => ui.label(format!("{} / {total}", i + 1)),
+                None => ui.label(format!("{total} matches")),
+            };
+            if ui.button("Prev").clicked() {
+                self.jump_match(false);
+            }
+            if ui.button("Next").clicked() {
+                self.jump_match(true);
+            }
+            if ui.button("Close").clicked() {
+                self.search.open = false;
+            }
+        });
+    }
+
+    fn token_colors(&self, entry: &Entry, layout: &model::Layout, p: &Palette) -> Vec<Color32> {
+        let len = layout.text.chars().count();
+        let mut colors = vec![p.punct; len];
+        colors[layout.kind.0..layout.kind.1].fill(p.kind);
+        let spec = self.book.as_ref().and_then(|b| b.schema.kind(&entry.kind));
+        for (f, &(start, key_end, value_end)) in entry.fields.iter().zip(&layout.fields) {
+            let known = spec.is_none_or(|s| s.keys.iter().any(|k| k.name == f.key));
+            colors[start..key_end].fill(if known { p.key } else { p.unknown_key });
+            let color = if f.value.is_string() {
+                p.string
+            } else {
+                p.number
+            };
+            colors[key_end + 1..value_end].fill(color);
+        }
+        colors
+    }
+
+    fn slot_span(layout: &model::Layout, slot: Slot) -> (usize, usize) {
+        match slot {
+            Slot::Kind => layout.kind,
+            Slot::Field(i) => layout.fields.get(i).map_or((0, 0), |&(s, _, e)| (s, e)),
+            Slot::End => {
+                let n = layout.text.chars().count();
+                (n + 1, n + 2)
+            }
+        }
+    }
+
+    fn slot_at(layout: &model::Layout, col: usize) -> Slot {
+        if col < layout.kind.1 + 2 {
+            return Slot::Kind;
+        }
+        for (i, &(_, _, end)) in layout.fields.iter().enumerate() {
+            if col < end + 1 {
+                return Slot::Field(i);
+            }
+        }
+        Slot::End
+    }
+
+    fn paint_text(
+        &self,
+        painter: &egui::Painter,
+        origin: Pos2,
+        chars: &[char],
+        colors: &[Color32],
+    ) {
+        let font = FontId::monospace(FONT_SIZE);
+        let mut start = 0;
+        while start < chars.len() {
+            let mut end = start + 1;
+            while end < chars.len() && colors[end] == colors[start] {
+                end += 1;
+            }
+            let run: String = chars[start..end].iter().collect();
+            let pos = origin + Vec2::new(start as f32 * self.char_w, 0.0);
+            painter.text(pos, Align2::LEFT_TOP, run, font.clone(), colors[start]);
+            start = end;
+        }
+    }
+
+    fn show_row(&mut self, ui: &mut egui::Ui, row: usize, gutter: f32, p: &Palette) {
+        let Some(entry) = self.row_entry(row).cloned() else {
+            return;
+        };
+        let is_draft = self.row_ref(row) == RowRef::Draft;
+        let record = match self.row_ref(row) {
+            RowRef::Entry(i) => self.rows.get(i).cloned(),
+            RowRef::Draft => None,
+        };
+        let layout = model::layout(&entry);
+        let chars: Vec<char> = layout.text.chars().collect();
+        let width = ui
+            .available_width()
+            .max(gutter + (chars.len() + 60) as f32 * self.char_w);
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, self.row_h), Sense::click());
+        let painter = ui.painter_at(rect);
+        let text_x = rect.left() + gutter;
+        let origin = Pos2::new(text_x, rect.top() + 1.0);
+        let col_rect = |a: usize, b: usize| {
+            Rect::from_x_y_ranges(
+                text_x + a as f32 * self.char_w..=text_x + b as f32 * self.char_w,
+                rect.y_range(),
+            )
+        };
+
+        // Backgrounds.
+        if is_draft {
+            painter.rect_filled(rect, 0.0, p.draft_bg);
+        } else if self.anchor.is_some() && self.selected_rows().contains(&row) {
+            painter.rect_filled(rect, 0.0, p.selected_bg);
+        }
+        if !self.search.query.is_empty() && !is_draft {
+            let q = self.search.query.to_ascii_lowercase();
+            let hay = layout.text.to_ascii_lowercase();
+            let current = self
+                .search
+                .current
+                .is_some_and(|i| self.search.matches.get(i) == Some(&row));
+            for (b, m) in hay.match_indices(&q) {
+                let a = layout.text[..b].chars().count();
+                let n = layout.text[b..b + m.len()].chars().count();
+                let bg = if current {
+                    p.current_match_bg
+                } else {
+                    p.match_bg
+                };
+                painter.rect_filled(col_rect(a, a + n), 2.0, bg);
+            }
+        }
+        let on_cursor = self.cursor.row == row;
+        if on_cursor && self.edit.is_none() {
+            let (a, b) = Self::slot_span(&layout, self.cursor.slot);
+            painter.rect_filled(col_rect(a, b), 2.0, p.cursor_bg);
+        }
+
+        // Gutter: when it happened, and whether the program rejects it.
+        let rejected = record.as_ref().and_then(|r| r.failure.clone());
+        let time = match &record {
+            Some(r) => time_label(r.when, r.until),
+            None => "new".into(),
+        };
+        let gutter_color = if rejected.is_some() {
+            p.error
+        } else if on_cursor {
+            p.kind
+        } else {
+            p.gutter
+        };
+        painter.text(
+            Pos2::new(text_x - self.char_w * 2.0, origin.y),
+            Align2::RIGHT_TOP,
+            time,
+            FontId::monospace(FONT_SIZE),
+            gutter_color,
+        );
+
+        let mut colors = self.token_colors(&entry, &layout, p);
+        if rejected.is_some() {
+            colors.iter_mut().for_each(|c| *c = c.gamma_multiply(0.5));
+        }
+        let editing = on_cursor && self.edit.is_some();
+        if !editing {
+            self.paint_text(&painter, origin, &chars, &colors);
+            let mut tail = chars.len() + 2;
+            if on_cursor && self.cursor.slot == Slot::End {
+                let hint = "+ field";
+                painter.text(
+                    origin + Vec2::new(tail as f32 * self.char_w, 0.0),
+                    Align2::LEFT_TOP,
+                    hint,
+                    FontId::monospace(FONT_SIZE),
+                    p.gutter,
+                );
+                tail += hint.len() + 1;
+            }
+            let note = match (&rejected, &self.draft) {
+                (Some(why), _) => Some(format!("! rejected: {why}")),
+                (None, Some(d)) if is_draft && !entry.kind.is_empty() && !d.errors.is_empty() => {
+                    Some(format!("! {}", d.errors.join("; ")))
+                }
+                _ => None,
+            };
+            if let Some(note) = note {
+                painter.text(
+                    origin + Vec2::new(tail as f32 * self.char_w, 0.0),
+                    Align2::LEFT_TOP,
+                    note,
+                    FontId::proportional(FONT_SIZE - 1.0),
+                    p.error,
+                );
+            }
+        } else {
+            self.show_editor(ui, &painter, origin, &layout, &chars, &colors, p);
+        }
+
+        // Mouse: click focuses a slot, double click edits it.
+        if (resp.clicked() || resp.double_clicked())
+            && self.confirm.is_none()
+            && let Some(pos) = resp.interact_pointer_pos()
+        {
+            let col = ((pos.x - text_x) / self.char_w).max(0.0) as usize;
+            let slot = Self::slot_at(&layout, col);
+            if self.edit.is_some() && (row, slot) != (self.cursor.row, self.cursor.slot) {
+                self.edit = None;
+            }
+            if ui.input(|i| i.modifiers.shift) {
+                self.anchor.get_or_insert(self.cursor.row);
+            } else {
+                self.anchor = None;
+            }
+            self.cursor = Cursor { row, slot };
+            if let Some(why) = &rejected {
+                self.set_status(format!("rejected: {why}"), true);
+            }
+            if resp.double_clicked() && self.edit.is_none() {
+                self.start_edit_at_cursor(None);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn show_editor(
+        &mut self,
+        ui: &mut egui::Ui,
+        painter: &egui::Painter,
+        origin: Pos2,
+        layout: &model::Layout,
+        chars: &[char],
+        colors: &[Color32],
+        p: &Palette,
+    ) {
+        let edit = self.edit.as_ref().unwrap();
+        let n = chars.len();
+        // The row is drawn as prefix, editor, suffix; what the prefix and
+        // suffix are depends on which token is being edited.
+        let (prefix_end, suffix_start, extra): (usize, usize, String) = match &edit.target {
+            Target::Kind => (0, layout.kind.1, String::new()),
+            Target::Key => (n, n, " ".into()),
+            Target::Value { field: None, key } => (n, n, format!(" {key}=")),
+            Target::Value { field: Some(i), .. } => {
+                let (_, key_end, value_end) = layout.fields[*i];
+                (key_end + 1, value_end, String::new())
+            }
+        };
+        self.paint_text(painter, origin, &chars[..prefix_end], &colors[..prefix_end]);
+        let mut col = prefix_end;
+        if !extra.is_empty() {
+            let extra_chars: Vec<char> = extra.chars().collect();
+            let extra_colors: Vec<Color32> = extra_chars
+                .iter()
+                .map(|c| {
+                    if *c == '=' || *c == ' ' {
+                        p.punct
+                    } else {
+                        p.key
+                    }
+                })
+                .collect();
+            let o = origin + Vec2::new(col as f32 * self.char_w, 0.0);
+            self.paint_text(painter, o, &extra_chars, &extra_colors);
+            col += extra_chars.len();
+        }
+
+        let confirming = self.confirm.is_some();
+        let edit = self.edit.as_mut().unwrap();
+        let text_cols = edit.text.chars().count() + 1;
+        let editor_rect = Rect::from_min_size(
+            origin + Vec2::new(col as f32 * self.char_w - 2.0, -1.0),
+            Vec2::new(text_cols as f32 * self.char_w + 4.0, self.row_h),
+        );
+        let (frame_color, text_color) = if !edit.errors.is_empty() {
+            (p.error, p.error)
+        } else if !edit.warnings.is_empty() {
+            (p.warning, p.warning)
+        } else {
+            (p.kind, ui.visuals().strong_text_color())
+        };
+        let id = editor_id();
+        let out = egui::TextEdit::singleline(&mut edit.text)
+            .id(id)
+            .font(FontId::monospace(FONT_SIZE))
+            .text_color(text_color)
+            .frame(egui::Frame::NONE)
+            .margin(Vec2::new(2.0, 1.0))
+            .desired_width(text_cols as f32 * self.char_w)
+            .show(&mut ui.new_child(egui::UiBuilder::new().max_rect(editor_rect)));
+        painter.rect_stroke(
+            editor_rect,
+            2.0,
+            egui::Stroke::new(1.0, frame_color),
+            egui::StrokeKind::Outside,
+        );
+        let nothing_focused = ui.ctx().memory(|m| m.focused()).is_none();
+        if edit.focus_pending && !confirming {
+            out.response.request_focus();
+            let mut state = TextEditState::load(ui.ctx(), id).unwrap_or_default();
+            let end = edit.text.chars().count();
+            state
+                .cursor
+                .set_char_range(Some(CCursorRange::one(CCursor::new(end))));
+            state.store(ui.ctx(), id);
+            edit.focus_pending = false;
+        } else if nothing_focused && !confirming {
+            out.response.request_focus();
+        }
+        let suffix_origin = Pos2::new(editor_rect.right() + 2.0, origin.y);
+        self.paint_text(
+            painter,
+            suffix_origin,
+            &chars[suffix_start..],
+            &colors[suffix_start..],
+        );
+
+        self.refresh_edit();
+        if let Some(at) = self.edit.as_ref().and_then(|e| e.check_at) {
+            ui.ctx()
+                .request_repaint_after(at.saturating_duration_since(Instant::now()));
+        }
+        self.show_suggestions(ui.ctx(), editor_rect, p);
+    }
+
+    fn show_suggestions(&mut self, ctx: &egui::Context, anchor: Rect, p: &Palette) {
+        let Some(edit) = self.edit.as_ref() else {
+            return;
+        };
+        if edit.suggestions.is_empty() && edit.errors.is_empty() && edit.warnings.is_empty() {
+            return;
+        }
+        let mut clicked = None;
+        egui::Area::new(egui::Id::unique("suggestions"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(anchor.left_bottom() + Vec2::new(0.0, 2.0))
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_min_width(220.0);
+                    for e in &edit.errors {
+                        ui.colored_label(p.error, format!("! {e}"));
+                    }
+                    if !edit.warnings.is_empty() {
+                        ui.colored_label(p.warning, "saving this breaks:");
+                        for w in &edit.warnings {
+                            ui.colored_label(p.warning, format!("  {w}"));
+                        }
+                    }
+                    // A window of suggestions around the selected one.
+                    let sel = edit.selected.unwrap_or(0);
+                    let start = sel.saturating_sub(MAX_SUGGESTIONS - 1);
+                    let end = (start + MAX_SUGGESTIONS).min(edit.suggestions.len());
+                    for (i, s) in edit.suggestions[start..end].iter().enumerate() {
+                        let i = start + i;
+                        ui.horizontal(|ui| {
+                            let label = egui::RichText::new(&s.text).monospace();
+                            if ui
+                                .selectable_label(edit.selected == Some(i), label)
+                                .clicked()
+                            {
+                                clicked = Some(i);
+                            }
+                            if let Some(l) = &s.label {
+                                ui.label(l);
+                            }
+                            ui.weak(s.hint);
+                        });
+                    }
+                    if edit.suggestions.len() > end {
+                        ui.weak(format!("... {} more", edit.suggestions.len() - end));
+                    }
+                    if edit.constrained {
+                        ui.weak("only these are allowed");
+                    }
+                });
+            });
+        if let Some(i) = clicked {
+            self.edit.as_mut().unwrap().selected = Some(i);
+            self.commit_edit();
+        }
+    }
+
+    fn show_confirm(&mut self, ctx: &egui::Context, p: &Palette) {
+        let Some(confirm) = &self.confirm else { return };
+        let mut answer = None;
+        egui::Modal::new(egui::Id::unique("confirm")).show(ctx, |ui| {
+            ui.set_max_width(640.0);
+            let what = match confirm.change {
+                Change::Add(_) => "Adding this entry",
+                Change::Edit(..) => "This change",
+                Change::Delete(_) => "Deleting this entry",
+            };
+            ui.heading(format!("{what} breaks other entries"));
+            ui.label("They'd have no effect anymore, for every member:");
+            for line in &confirm.consequences {
+                ui.colored_label(p.warning, line);
+            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("Do it anyway (Enter)").clicked() {
+                    answer = Some(true);
+                }
+                if ui.button("Cancel (Esc)").clicked() {
+                    answer = Some(false);
+                }
+            });
+        });
+        if let Some(apply) = answer {
+            self.confirm_change(apply);
+        }
+    }
+
+    fn show_top_bar(&mut self, ui: &mut egui::Ui) {
+        let mut pick = None;
+        ui.horizontal(|ui| {
+            let ledgers = self
+                .node
+                .as_ref()
+                .map(|n| n.library.list())
+                .unwrap_or_default();
+            let current = self.book.as_ref().map(|b| b.ledger.id);
+            let name = self.book.as_ref().map(|b| b.name()).unwrap_or_default();
+            if ledgers.len() > 1 {
+                egui::ComboBox::from_id_salt("ledger")
+                    .selected_text(&name)
+                    .show_ui(ui, |ui| {
+                        for l in &ledgers {
+                            if ui
+                                .selectable_label(Some(l.id) == current, l.name())
+                                .clicked()
+                            {
+                                pick = Some(l.clone());
+                            }
+                        }
+                    });
+            } else {
+                ui.strong(&name);
+            }
+            ui.separator();
+            let resp = ui.add(
+                egui::TextEdit::singleline(&mut self.filter.query)
+                    .id(filter_id())
+                    .hint_text("Filter: text  key=value  key:text  kind/")
+                    .desired_width(320.0),
+            );
+            if self.filter.focus_pending {
+                resp.request_focus();
+                self.filter.focus_pending = false;
+            }
+            self.filter.has_focus = resp.has_focus();
+            if resp.changed() {
+                self.set_filter();
+            }
+            if !self.filter.query.is_empty() && ui.small_button("x").clicked() {
+                self.filter.query.clear();
+                self.set_filter();
+            }
+            if let Some(node) = &self.node {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let peers = format!("Peers ({} connected)", node.connected());
+                    if ui.selectable_label(self.forms.peers_open, peers).clicked() {
+                        self.forms.peers_open = !self.forms.peers_open;
+                    }
+                });
+            }
+        });
+        if let Some(ledger) = pick {
+            self.open_book(Book::open(ledger));
+        }
+    }
+
+    fn open_book(&mut self, book: Book) {
+        self.book = Some(book);
+        self.draft = None;
+        self.edit = None;
+        self.anchor = None;
+        self.rows.clear();
+        self.shown.clear();
+        self.filter.kept = None;
+        self.reload();
+        self.move_to(self.shown.len().saturating_sub(1), Slot::Kind);
+    }
+
+    fn show_peers(&mut self, ctx: &egui::Context) {
+        let Some(node) = &self.node else { return };
+        let mut open = self.forms.peers_open;
+        let mut message = None;
+        let forms = &mut self.forms;
+        egui::Window::new("Peers").open(&mut open).show(ctx, |ui| {
+            ui.label("This peer's id, for a ledger's leader to add it:");
+            ui.horizontal(|ui| {
+                ui.monospace(node.id().to_string());
+                if ui.button("Copy").clicked() {
+                    ctx.copy_text(node.id().to_string());
+                }
+                if ui.button("Copy ticket").clicked() {
+                    ctx.copy_text(node.ticket());
+                }
+            });
+            ui.separator();
+            ui.label("Connect to a peer (its id or ticket):");
+            ui.horizontal(|ui| {
+                ui.text_edit_singleline(&mut forms.peer);
+                if ui.button("Connect").clicked() {
+                    message = Some(match node.connect(&forms.peer) {
+                        Ok(()) => ("connecting...".to_string(), false),
+                        Err(err) => (format!("{err:#}"), true),
+                    });
+                }
+            });
+            if let Some(book) = &self.book {
+                ui.separator();
+                let config = book.ledger.config();
+                ui.label(format!("Members of {}:", config.name));
+                for m in &config.members {
+                    let role = if m.key == config.leader {
+                        " (leader)"
+                    } else if config.offered_to == Some(m.key) {
+                        " (offered to lead)"
+                    } else {
+                        ""
+                    };
+                    let id = iroh::PublicKey::from_bytes(&m.key)
+                        .map(|k| k.fmt_short().to_string())
+                        .unwrap_or_default();
+                    ui.label(format!("{id} {}{role}", m.name));
+                }
+                // this app never leads: the leader changes the config, in a rigatonn app
+                if config.offered_to == Some(*node.id().as_bytes()) {
+                    ui.weak(
+                        "The leader offers this peer to lead the ledger, which it doesn't do: \
+                         it stays a member, and the leader goes on leading.",
+                    );
+                }
+            }
+            ui.separator();
+            for line in node.log().iter().take(12) {
+                ui.weak(line);
+            }
+        });
+        self.forms.peers_open = open;
+        if let Some((text, error)) = message {
+            self.set_status(text, error);
+        }
+    }
+
+    /// With no ledger yet: this peer joins one made in a rigatonn app once its leader makes
+    /// it a member.
+    fn show_welcome(&mut self, ui: &mut egui::Ui) {
+        let Some(node) = &self.node else { return };
+        let mut message = None;
+        let forms = &mut self.forms;
+        ui.heading("No ledger yet");
+        ui.add_space(8.0);
+        ui.label("Have a ledger's leader add this peer as a member, in a rigatonn app, by its id:");
+        ui.horizontal(|ui| {
+            ui.monospace(node.id().to_string());
+            if ui.button("Copy").clicked() {
+                ui.ctx().copy_text(node.id().to_string());
+            }
+        });
+        ui.label("then connect to the leader (its id or ticket), and the ledger comes:");
+        ui.horizontal(|ui| {
+            ui.text_edit_singleline(&mut forms.peer);
+            if ui.button("Connect").clicked() {
+                message = node.connect(&forms.peer).err().map(|e| format!("{e:#}"));
+            }
+        });
+        ui.add_space(16.0);
+        for line in node.log().iter().take(12) {
+            ui.weak(line);
+        }
+        if let Some(message) = message {
+            self.set_status(message, true);
+        }
+    }
+
+    fn show_status(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        let mut text = egui::RichText::new(&self.status.text);
+        if self.status.error {
+            text = text.color(p.error);
+        }
+        ui.label(text);
+        let count = match self.filter.parsed.is_empty() {
+            true => format!("{} entries", self.rows.len()),
+            false => format!("{} of {} entries", self.shown.len(), self.rows.len()),
+        };
+        ui.weak(format!(
+            "{count} · Up/Down rows · Left/Right/Tab fields · Enter edit · type to replace · \
+             Del remove field · Shift+Del delete entry · Ctrl+Enter new/add entry · \
+             Ctrl+C/V copy/paste rows · Ctrl+L filter",
+        ));
+    }
+}
+
+/// Says what a change would break, by the entries' lines.
+fn describe(rows: &[Row], book: &Book, impact: &Impact) -> Vec<String> {
+    let named = book.ledger.config().programs.len() > 1;
+    let line = |id: EntryId| {
+        rows.iter().find(|r| r.id == id).map_or_else(
+            || "this entry".to_string(),
+            |r| {
+                format!(
+                    "{}  {}",
+                    time_label(r.when, r.until),
+                    model::layout(&r.entry).text
+                )
+            },
+        )
+    };
+    let by = |program| match named {
+        true => format!(" ({})", book.program_name(program)),
+        false => String::new(),
+    };
+    let mut out: Vec<String> = impact
+        .rejected
+        .iter()
+        .map(|(program, id, why)| format!("{}: {why}{}", line(*id), by(program)))
+        .collect();
+    out.extend(impact.halted.iter().map(|(program, id, why)| {
+        format!(
+            "{}: {why}; it'd stop the program{} there",
+            line(*id),
+            by(program)
+        )
+    }));
+    out
+}
+
+#[cfg(test)]
+impl App {
+    pub fn rows(&self) -> &[Row] {
+        &self.rows
+    }
+
+    pub fn status(&self) -> &str {
+        &self.status.text
+    }
+
+    pub fn edit_errors(&self) -> Vec<String> {
+        self.edit.as_ref().map_or(Vec::new(), |e| e.errors.clone())
+    }
+
+    pub fn suggestions(&self) -> Vec<(String, Option<String>)> {
+        self.edit.as_ref().map_or(Vec::new(), |e| {
+            e.suggestions
+                .iter()
+                .map(|s| (s.text.clone(), s.label.clone()))
+                .collect()
+        })
+    }
+
+    pub fn confirming(&self) -> Option<&[String]> {
+        self.confirm.as_ref().map(|c| &c.consequences[..])
+    }
+
+    /// The entries shown, as their lines.
+    pub fn shown(&self) -> Vec<String> {
+        (self.shown.iter())
+            .map(|&i| model::layout(&self.rows[i].entry).text)
+            .collect()
+    }
+
+    pub fn search_matches(&self) -> usize {
+        self.search.matches.len()
+    }
+
+    /// Runs the check of the edit now, rather than once typing pauses.
+    pub fn check_now(&mut self) {
+        if self.edit.as_ref().is_some_and(|e| e.check_at.is_some()) {
+            self.check_edit();
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let p = Palette::new(ui.visuals().dark_mode);
+        let font = FontId::monospace(FONT_SIZE);
+        self.char_w = ctx.fonts_mut(|f| f.glyph_width(&font, 'x'));
+        self.row_h = ctx.fonts_mut(|f| f.row_height(&font)) + 4.0;
+
+        if let Some(node) = &self.node
+            && node.take_changed()
+        {
+            let first = node.library.list().into_iter().next();
+            match first {
+                Some(ledger) if self.book.is_none() => self.open_book(Book::open(ledger)),
+                _ => self.reload(),
+            }
+        }
+
+        self.handle_input(&ctx);
+
+        egui::Panel::top("top").show(ui, |ui| self.show_top_bar(ui));
+        egui::Panel::bottom("status").show(ui, |ui| self.show_status(ui, &p));
+        if self.search.open {
+            egui::Panel::top("search").show(ui, |ui| self.show_search_bar(ui));
+        } else {
+            self.search.has_focus = false;
+        }
+        self.show_peers(&ctx);
+        self.show_confirm(&ctx, &p);
+
+        egui::CentralPanel::default().show(ui, |ui| {
+            if self.book.is_none() {
+                self.show_welcome(ui);
+                return;
+            }
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let n = self.row_count();
+            let gutter = (TIME_COLS + 3) as f32 * self.char_w;
+            let mut area = egui::ScrollArea::both().auto_shrink(false);
+            if let Some(row) = self.scroll_to.take() {
+                let top = row as f32 * self.row_h;
+                let bottom = top + self.row_h;
+                if top < self.view_offset {
+                    area = area.vertical_scroll_offset(top);
+                } else if bottom > self.view_offset + self.view_height {
+                    area = area.vertical_scroll_offset(bottom - self.view_height);
+                }
+            }
+            let out = area.show_rows(ui, self.row_h, n, |ui, range| {
+                for row in range {
+                    self.show_row(ui, row, gutter, &p);
+                }
+            });
+            self.view_offset = out.state.clamped_offset().y;
+            self.view_height = out.inner_rect.height();
+            if n == 0 && self.rows.is_empty() {
+                ui.weak("No entries yet. Press Ctrl+Enter to add one.");
+            } else if n == 0 {
+                ui.weak("No entries match the filter.");
+            }
+        });
+    }
+}

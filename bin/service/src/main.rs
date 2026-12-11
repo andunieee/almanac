@@ -1,0 +1,239 @@
+//! A hosted Rigatonn peer: it holds ledgers for many users, syncing them with their members
+//! over iroh as any peer does. Its users make ledgers in a web dashboard (from templates, copies
+//! of their programs, their own source, or a model writing one), publish views of them, and
+//! reach them with the Rigatonn server's HTTP API, with their own keys. They pay for what their
+//! programs and views burn, what their ledgers keep, and what models write for them (see
+//! `billing`), up to a limit they set.
+
+use axum::{
+    Router,
+    extract::DefaultBodyLimit,
+    routing::{any, get, post, put},
+};
+use rigatonn::MdbxStore;
+use rigatonn_node::{Library, net};
+use rigatonn_serve::{ledgers::Peer, llm::Client, views::Views};
+use std::{net::SocketAddr, sync::Arc};
+
+mod api;
+mod auth;
+mod billing;
+mod config;
+mod db;
+mod google;
+mod jobs;
+mod meter;
+mod programs;
+mod state;
+mod views;
+mod web;
+
+use state::AppState;
+
+const MAX_WASM_SIZE: usize = 64 * 1024 * 1024;
+/// the most source the dashboard sends
+const MAX_JSON: usize = 2 * 1024 * 1024;
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let config = config::Config::from_env()?;
+    let addr: SocketAddr = format!("{}:{}", config.host, config.port).parse()?;
+    let state = start(config)?;
+    meter::spawn(state.clone());
+    if state.config.provider().is_none() {
+        println!(
+            "no model set up (RIGATONN_SERVICE_LLM_PROVIDER): models won't write programs or views"
+        );
+    }
+    println!("iroh node id: {}", state.peer.node.node_id);
+
+    let app = router(state);
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    println!("listening on http://{addr}");
+    axum::serve(listener, app).await?;
+    Ok(())
+}
+
+/// Opens what's in the data dir, and starts the node.
+fn start(config: config::Config) -> anyhow::Result<Arc<AppState>> {
+    let data_dir = config.data_dir.clone();
+    std::fs::create_dir_all(&data_dir)?;
+    let modules_dir = data_dir.join("modules");
+    std::fs::create_dir_all(&modules_dir)?;
+
+    let secret = net::load_or_create_secret(&data_dir)?;
+    let (library, problems) =
+        Library::<MdbxStore>::open(&data_dir.join("ledgers"), net::author_of(&secret))?;
+    for problem in problems {
+        eprintln!("{problem}");
+    }
+    let library = Arc::new(library);
+    let options = net::Options {
+        name: config.name.clone(),
+        mdns: config.mdns,
+        ble: false,
+    };
+    let (node, events) = net::spawn(library.clone(), secret, options);
+
+    let state = Arc::new(AppState {
+        db: db::Db::open(&data_dir.join("service.db"))?,
+        peer: Peer {
+            library,
+            node,
+            name: config.name.clone(),
+        },
+        views: Arc::new(Views::new(&data_dir.join("views"))?),
+        llm: Arc::new(Client::new("rigatonn-service")),
+        http: google::http_client(),
+        jobs: jobs::Jobs::default(),
+        modules_dir,
+        peers_path: data_dir.join("peers"),
+        config,
+    });
+    {
+        let state = state.clone();
+        std::thread::spawn(move || handle_events(events, &state));
+    }
+    for peer in std::fs::read_to_string(&state.peers_path)
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+    {
+        let peer = peer.trim().to_string();
+        state.peer.node.cmd_tx.send(net::Cmd::Connect { peer }).ok();
+    }
+    Ok(state)
+}
+
+fn router(state: Arc<AppState>) -> Router {
+    let wasm = DefaultBodyLimit::max(MAX_WASM_SIZE);
+    let view_body = DefaultBodyLimit::max(rigatonn_serve::views::MAX_BODY);
+    Router::new()
+        // the pages
+        .route("/", get(web::page))
+        .route("/login", get(web::page))
+        .route("/signup", get(web::page))
+        .route("/app", get(web::page))
+        .route("/app/{*path}", get(web::app))
+        // the ledger API
+        .route(
+            "/api/ledgers",
+            get(api::ledgers).post(api::found).layer(wasm),
+        )
+        .route("/api/node", get(api::node))
+        .route("/api/peers", post(api::add_peer))
+        .route("/api/{ledger}", axum::routing::delete(api::remove_ledger))
+        .route("/api/{ledger}/join", post(api::join))
+        .route("/api/{ledger}/config", put(api::configure))
+        .route("/api/{ledger}/programs", post(api::add_program).layer(wasm))
+        .route(
+            "/api/{ledger}/programs/{program}",
+            put(api::update_program)
+                .delete(api::remove_program)
+                .layer(wasm),
+        )
+        .route("/api/{ledger}/entry", post(api::entry))
+        .route("/api/{ledger}/state", get(api::state))
+        .route("/api/{ledger}/entries", get(api::entries))
+        .route("/api/{ledger}/form", get(api::form))
+        .route("/api/usage", get(api::usage))
+        // the dashboard's
+        .route("/app/api/info", get(api::info))
+        .route("/app/api/signup", post(auth::sign_up))
+        .route("/app/api/login", post(auth::sign_in))
+        .route("/app/api/logout", post(auth::sign_out))
+        .route("/app/api/me", get(auth::me))
+        .route("/app/api/secret", post(auth::new_secret_for))
+        .route("/app/auth/google", get(google::start))
+        .route("/app/auth/google/callback", get(google::callback))
+        .route("/app/api/templates/{id}", get(api::template_source))
+        .route("/app/api/ledgers", post(api::new_ledger))
+        .route("/app/api/ledgers/{ledger}", get(api::ledger_detail))
+        .route("/app/api/ledgers/{ledger}/programs", post(api::new_program))
+        .route(
+            "/app/api/ledgers/{ledger}/programs/{program}",
+            put(api::change_program),
+        )
+        .route(
+            "/app/api/ledgers/{ledger}/programs/{program}/source",
+            get(api::program_source),
+        )
+        .route("/app/api/compile", post(api::compile))
+        .route("/app/api/jobs", post(api::start_job))
+        .route("/app/api/jobs/{id}", get(api::job))
+        .route("/app/api/views", get(api::list_views).put(api::put_view))
+        .route(
+            "/app/api/views/{id}",
+            axum::routing::delete(api::remove_view),
+        )
+        .route("/app/api/views/{id}/link", post(api::new_link))
+        .route("/app/api/keys", get(api::list_keys).post(api::new_key))
+        .route("/app/api/keys/{id}", axum::routing::delete(api::remove_key))
+        .route("/app/api/usage", get(api::usage))
+        .route("/app/api/limit", put(api::set_limit))
+        .layer(DefaultBodyLimit::max(MAX_JSON))
+        // the views
+        .route("/v/{id}", any(views::root).layer(view_body))
+        .route("/v/{id}/", any(views::root).layer(view_body))
+        .route("/v/{id}/{*path}", any(views::under).layer(view_body))
+        .with_state(state)
+}
+
+/// Logs what the node does. Unlike a server with one admin, it only joins the ledgers its
+/// users asked it to (see `api::join`): what peers share with it is no one's to pay for.
+fn handle_events(events: std::sync::mpsc::Receiver<net::Event>, state: &AppState) {
+    for event in events {
+        match event {
+            net::Event::Catalog { peer, catalog } => {
+                for ledger in &catalog.ledgers {
+                    let wanted = state
+                        .db
+                        .ledger_owner(&ledger.id.to_hex())
+                        .ok()
+                        .flatten()
+                        .is_some();
+                    if wanted && !state.peer.library.contains(&ledger.id) {
+                        println!(
+                            "joining {} ({}) from {peer}",
+                            ledger.name,
+                            ledger.id.short()
+                        );
+                        let ledger = ledger.id;
+                        state
+                            .peer
+                            .node
+                            .cmd_tx
+                            .send(net::Cmd::Fetch { peer, ledger })
+                            .ok();
+                    }
+                }
+            }
+            net::Event::PeerConnected(peer) => println!("peer connected: {peer}"),
+            net::Event::PeerDisconnected(peer) => println!("peer disconnected: {peer}"),
+            net::Event::Synced {
+                peer,
+                ledger,
+                received,
+                sent,
+                ..
+            } => println!(
+                "synced {} with {peer}: {received} in, {sent} out",
+                ledger.short()
+            ),
+            net::Event::Fetched {
+                peer,
+                ledger,
+                result,
+            } => match result {
+                Ok(()) => println!("joined {} from {peer}", ledger.short()),
+                Err(err) => eprintln!("joining {} from {peer}: {err}", ledger.short()),
+            },
+            net::Event::Unreachable { peer, error } => eprintln!("{peer} unreachable: {error}"),
+            net::Event::Error(err) => eprintln!("sync: {err}"),
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

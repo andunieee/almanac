@@ -1,0 +1,30 @@
+[package]
+name = "rigatonn_server"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+gethostname = "1"
+anyhow = { workspace = true }
+axum = "0.8"
+envy = "0.4"
+maud = "0.26"
+rigatonn = { path = "../../lib/core" }
+rigatonn_common = { path = "../../lib/common" }
+rigatonn_node = { path = "../../lib/node" }
+# what it serves, which other servers serve too
+rigatonn_serve = { path = "../../lib/serve" }
+iroh = "1.3"
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+# the admin dashboard: a hyperb app, over HTTP and over iroh
+hyperserve = { version = "0.1", features = ["iroh"] }
+hypereffect = "0.8"
+argon2 = "0.5"
+futures-util = "0.3"
+# talks to the LLM providers
+rigatonn_llm = { path = "../../lib/llm" }
+
+[dev-dependencies]
+tempfile = "3"

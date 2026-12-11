@@ -12,16 +12,22 @@ reach the same state. A program can also have a UI that asks for new entries.
 - **ledger**: a log of entries plus a **config**: its leader, members, programs and a rule
   saying who may write what.
 
-| crate             | what it is                                                                              |
-| ---               | ---                                                                                     |
-| `common`          | entries, state keys and values, and what programs, UIs and views exchange with the host |
-| `wasm_shared`     | the program side: host calls, the `Ui` trait and `ui_app!`                              |
-| `core`            | runs programs over entries (wasmtime), stores everything, applies the config and rule   |
-| `node`            | the ledgers a peer holds, and syncing them over iroh                                    |
-| `cli`             | a command line peer, used in this guide                                                 |
-| `app_core`, `app` | the desktop and Android app                                                             |
-| `server`, `views` | a server peer, and views that answer HTTP from a ledger                                 |
-| `examples`        | example programs: `counter`, `shop`, `expense_report`, `expense_stats`                  |
+| path               | crate                  | what it is                                                                              |
+| ---                | ---                    | ---                                                                                     |
+| `lib/common`       | `rigatonn_common`      | entries, state keys and values, and what programs, UIs and views exchange with the host |
+| `lib/core`         | `rigatonn`             | runs programs over entries (wasmtime), stores everything, applies the config and rule   |
+| `lib/node`         | `rigatonn_node`        | the ledgers a peer holds, and syncing them over iroh                                    |
+| `lib/serve`        | `rigatonn_serve`       | what servers share: the HTTP API's ledger operations, views, compiling Rust into them   |
+| `lib/llm`          | `rigatonn_llm`         | the models the server's assistant and the app's dictation use                           |
+| `lib/app_core`     | `rigatonn_app_core`    | everything the app does, for its UI to call                                             |
+| `bin/cli`          | `rigatonn_cli`         | a command line peer, used in this guide                                                 |
+| `bin/app`          | `rigatonn_app`         | the desktop and Android app                                                             |
+| `bin/server`       | `rigatonn_server`      | a self-hosted peer, with an HTTP API and views for whoever its admins let in            |
+| `bin/service`      | `rigatonn_service`     | a hosted peer for many users, who pay for what they use (see its README)                |
+| `bin/entries`      | `rigatonn_entries`     | a desktop app to look at, add and edit a ledger's entries                               |
+| `wasm/sdk`         | `rigatonn_wasm_shared` | the program side: host calls, the `Ui` trait and `ui_app!`                              |
+| `wasm/programs`    | `example_*`            | example programs: `counter`, `shop`, `expense_report`, `expense_stats`                  |
+| `wasm/views`       | `view_*`               | example views                                                                           |
 
 ## A new ledger with a new program, from scratch
 
@@ -31,9 +37,9 @@ the wasm target (`rustup target add wasm32-unknown-unknown`).
 
 ### 1. Write the program
 
-Crates under `examples/` are workspace members.
+Crates under `wasm/programs/` are workspace members.
 
-`examples/tally/Cargo.toml`:
+`wasm/programs/tally/Cargo.toml`:
 
 ```toml
 [package]
@@ -45,14 +51,14 @@ edition.workspace = true
 crate-type = ["cdylib"]
 
 [dependencies]
-rigatonn_common = { path = "../../common" }
-rigatonn_wasm_shared = { path = "../../wasm_shared" }
+rigatonn_common = { path = "../../../lib/common" }
+rigatonn_wasm_shared = { path = "../../sdk" }
 rmp-serde = { workspace = true }
 anyhow = { workspace = true }
 log = { workspace = true }
 ```
 
-`examples/tally/src/lib.rs`:
+`wasm/programs/tally/src/lib.rs`:
 
 ```rust
 use anyhow::{anyhow, bail};
@@ -102,8 +108,8 @@ fn apply(entry: &Entry) -> anyhow::Result<()> {
 }
 ```
 
-**Inside:** the host requires four exports: `memory`, `malloc` (from `wasm_shared`), `init` and
-`process`. It calls `process` with each entry encoded with MessagePack. State host calls write
+**Inside:** the host requires four exports: `memory`, `malloc` (from `rigatonn_wasm_shared`),
+`init` and `process`. It calls `process` with each entry encoded with MessagePack. State host calls write
 under a path (`items.apples`); the writes stay pending until the entry is done, so a failed
 entry leaves no trace. Each entry runs on limited fuel (about 10⁹ instructions) and memory
 (256 MiB).
@@ -116,7 +122,7 @@ step 7).
 
 ```sh
 cargo build --release -p example_tally --target wasm32-unknown-unknown
-cargo build -p cli
+cargo build -p rigatonn_cli
 ```
 
 The module is at `target/wasm32-unknown-unknown/release/example_tally.wasm`.
@@ -330,7 +336,7 @@ cargo run -p rigatonn_app
 In the settings, pick the program's `.wasm` file to found a ledger running it. The app renders
 the program's UI and lists the entries with their times ("around 9h").
 
-For Android, build the APK with `./gradlew assembleDebug` in `app/android`, and copy the module
+For Android, build the APK with `./gradlew assembleDebug` in `bin/app/android`, and copy the module
 to the device with `adb push <file>.wasm /sdcard/Download/` to pick it there.
 
 ### 9. Share the ledger

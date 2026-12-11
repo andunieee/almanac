@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rigatonn hosted</title>
+<meta name="description" content="Rigatonn ledgers, kept for you: shared logs of signed entries, run through your own programs, synced with your apps around the clock.">
+<style>
+:root {
+  --bg: #f7f5f2; --card: #ffffff; --text: #1d1b19; --muted: #6d6862; --line: #e4dfd8;
+  --accent: #b9410f; --accent-text: #ffffff; --accent-soft: #fbeee6;
+  --success: #2f7a3a; --error: #b3261e; --key: #6a3fa0;
+  --radius: 10px; --shadow: 0 1px 2px rgb(0 0 0 / 5%), 0 2px 8px rgb(0 0 0 / 4%);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #141312; --card: #1e1c1a; --text: #ece8e3; --muted: #a29b93; --line: #34302c;
+    --accent: #f08a4b; --accent-text: #1a0d05; --accent-soft: #3a2418;
+    --success: #7fc98a; --error: #f2b8b5; --key: #c9a6f2;
+    --shadow: none;
+  }
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+h1 { font-size: 1.7rem; margin: 0 0 1rem; letter-spacing: -0.01em; }
+h2 { font-size: 1.15rem; margin: 0 0 .75rem; }
+h3 { font-size: 1rem; margin: 0 0 .25rem; }
+code, .mono, .code, pre { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: .88em; }
+.mono { overflow-wrap: anywhere; }
+pre { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: .85rem 1rem; overflow-x: auto; white-space: pre; }
+.muted { color: var(--muted); }
+.small { font-size: .82rem; }
+.big { font-size: 1.4rem; }
+.error { color: var(--error); white-space: pre-wrap; }
+.success { color: var(--success); }
+.nowrap { white-space: nowrap; }
+
+main { max-width: 64rem; margin: 0 auto; padding: 1.5rem 1rem 4rem; }
+main.narrow { max-width: 26rem; padding-top: 3rem; }
+
+/* the bar */
+.topbar { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap;
+  padding: .7rem 1.25rem; border-bottom: 1px solid var(--line); background: var(--card); position: sticky; top: 0; z-index: 5; }
+.brand { font-weight: 800; font-size: 1.1rem; color: var(--text); letter-spacing: -0.02em; }
+.brand span { color: var(--accent); font-weight: 600; }
+.brand:hover { text-decoration: none; }
+.topbar nav { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; }
+.topbar nav a { color: var(--muted); font-weight: 500; }
+.topbar nav a.on { color: var(--text); }
+.topbar nav a.button { color: var(--accent-text); }
+.who { color: var(--muted); font-size: .85rem; border-left: 1px solid var(--line); padding-left: 1rem; }
+
+/* controls */
+label { display: flex; flex-direction: column; gap: .3rem; font-size: .82rem; color: var(--muted); font-weight: 500; }
+label.check { flex-direction: row; align-items: center; gap: .5rem; color: var(--text); font-size: .9rem; font-weight: 400; }
+input, select, textarea { font: inherit; font-size: .95rem; color: var(--text); background: var(--bg); border: 1px solid var(--line);
+  border-radius: 8px; padding: .5rem .65rem; min-width: 0; }
+input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+textarea { resize: vertical; }
+textarea.code { width: 100%; font-size: .85rem; line-height: 1.45; tab-size: 4; }
+input.short { width: 7rem; }
+button, .button { font: inherit; font-weight: 600; cursor: pointer; border: none; border-radius: 8px; padding: .5rem 1rem;
+  background: var(--accent); color: var(--accent-text); display: inline-block; text-align: center; }
+.button:hover { text-decoration: none; filter: brightness(1.05); }
+button:disabled { opacity: .5; cursor: default; }
+button.plain, .button.plain { background: transparent; color: var(--accent); border: 1px solid var(--line); }
+button.danger { background: var(--error); color: var(--card); }
+button.plain.danger { background: transparent; color: var(--error); }
+button.small { padding: .25rem .6rem; font-size: .82rem; }
+.button.big { padding: .75rem 1.4rem; font-size: 1.05rem; }
+fieldset { border: 1px solid var(--line); border-radius: var(--radius); padding: .75rem 1rem 1rem; margin: 0; display: flex; flex-direction: column; gap: .75rem; }
+legend { font-weight: 600; padding: 0 .35rem; }
+.prefixed { display: flex; align-items: center; gap: .35rem; }
+.prefixed input { flex: 1; }
+
+/* layout */
+.heading { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; flex-wrap: wrap; margin-bottom: .5rem; }
+.heading h1 { margin: 0; }
+.stack { display: flex; flex-direction: column; gap: 1rem; }
+.stack > button, .stack > .button { align-self: flex-start; }
+.stack > h2, .stack > p { margin: 0; }
+.row { display: flex; flex-wrap: wrap; gap: .75rem; align-items: end; }
+.grow { flex: 1 1 14rem; }
+.panel { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 1.1rem 1.25rem; margin: 1rem 0; box-shadow: var(--shadow); }
+.panel.notice { border-color: var(--accent); background: var(--accent-soft); }
+.danger-zone { border-color: color-mix(in srgb, var(--error) 40%, var(--line)); }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); gap: .85rem; margin: 1rem 0; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 1rem 1.1rem; box-shadow: var(--shadow); text-align: left; color: var(--text); font-weight: 400; }
+.card p { margin: .35rem 0 0; }
+a.card:hover, button.card:hover { border-color: var(--accent); text-decoration: none; }
+.cards.pick .card { display: flex; flex-direction: column; justify-content: flex-start; cursor: pointer; font: inherit; }
+.cards.pick .card.on { border-color: var(--accent); outline: 2px solid var(--accent); }
+.empty { text-align: center; padding: 3rem 1rem; }
+.tabs { display: flex; gap: .25rem; border-bottom: 1px solid var(--line); margin: .5rem 0 1rem; flex-wrap: wrap; }
+.tabs button { background: none; color: var(--muted); border-radius: 0; border-bottom: 3px solid transparent; padding: .5rem .8rem; }
+.tabs button.on { color: var(--text); border-color: var(--accent); }
+.list { display: flex; flex-direction: column; gap: .75rem; margin: 1rem 0; }
+.item, .program { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: .9rem 1.1rem; display: flex; flex-direction: column; gap: .6rem; }
+.program { margin: .75rem 0; }
+.item header, .program header { display: flex; align-items: baseline; justify-content: space-between; gap: .75rem; flex-wrap: wrap; }
+.values { display: flex; flex-wrap: wrap; gap: .75rem; align-items: end; }
+.values label { flex: 1 1 10rem; }
+
+/* tables */
+table { width: 100%; border-collapse: collapse; font-size: .92rem; }
+th { text-align: left; color: var(--muted); font-weight: 500; font-size: .8rem; }
+th, td { padding: .5rem .5rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+td.num, th.num { text-align: right; white-space: nowrap; }
+tr.idle td { color: var(--muted); }
+tfoot td { border: none; padding-top: .35rem; }
+tfoot tr.due td { font-weight: 700; font-size: 1.05rem; border-top: 2px solid var(--line); }
+.entries .pair { margin-right: .75rem; display: inline-block; overflow-wrap: anywhere; }
+.key { color: var(--key); }
+.json { max-height: 34rem; }
+.meter { height: .5rem; border-radius: 1rem; background: var(--line); overflow: hidden; margin-bottom: .75rem; }
+.meter div { height: 100%; background: var(--accent); }
+
+/* a model at work */
+.job { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: .75rem 1.1rem; margin: 1rem 0; }
+.steps { margin: 0; padding-left: 1.1rem; display: flex; flex-direction: column; gap: .3rem; font-size: .9rem; }
+.steps li { color: var(--muted); }
+.steps li.said { color: var(--text); list-style: none; margin-left: -1.1rem; white-space: pre-wrap; }
+.working::after { content: ""; display: inline-block; width: .6rem; height: .6rem; margin-left: .5rem; border-radius: 50%; background: var(--accent); animation: pulse 1s infinite alternate; }
+@keyframes pulse { from { opacity: .2; } to { opacity: 1; } }
+
+/* signing in */
+.account .brand { display: inline-block; margin-bottom: 1.5rem; }
+.account form { display: flex; flex-direction: column; gap: 1rem; }
+.account button, .account .button { align-self: stretch; padding: .65rem; text-align: center; }
+.account .or { text-align: center; margin: 1rem 0 .5rem; }
+.account .google { display: block; }
+
+/* the landing page */
+.landing { max-width: 68rem; }
+.hero { padding: 4rem 0 2.5rem; max-width: 46rem; }
+.hero h1 { font-size: clamp(2.1rem, 5vw, 3.2rem); line-height: 1.1; letter-spacing: -0.03em; margin-bottom: 1.25rem; }
+.lead { font-size: 1.15rem; color: var(--muted); }
+.actions { display: flex; gap: .75rem; flex-wrap: wrap; margin-top: 1.75rem; }
+.features { display: grid; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); gap: 1rem; margin: 1rem 0 3rem; }
+.features article { border-top: 3px solid var(--accent); padding-top: .85rem; }
+.features p { color: var(--muted); margin: .25rem 0 0; }
+.landing section { margin-bottom: 3rem; }
+.how ol { padding-left: 1.25rem; display: flex; flex-direction: column; gap: .6rem; max-width: 46rem; }
+.prices { max-width: 40rem; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); }
+.prices td:last-child { text-align: right; }
+.prices tr.free td { font-weight: 600; color: var(--success); border-bottom: none; }
+
+@media (max-width: 40rem) {
+  .who { display: none; }
+  .topbar nav { gap: .7rem; }
+  .panel { padding: .9rem; }
+  .entries td:first-child { white-space: normal; }
+}
+</style>
+<link rel="modulepreload" href="/app/pkg/rigatonn_service_web.js">
+<link rel="preload" href="/app/pkg/rigatonn_service_web_bg.wasm" as="fetch" type="application/wasm" crossorigin>
+</head>
+<body>
+<script type="module">
+  import init from "/app/pkg/rigatonn_service_web.js";
+  init({ module_or_path: "/app/pkg/rigatonn_service_web_bg.wasm" });
+</script>
+</body>
+</html>
