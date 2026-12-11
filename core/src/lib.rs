@@ -20,7 +20,8 @@ pub use ledger::{
 pub use program::{LedgerId, ModuleHash, ParseHexError, ProgramId};
 pub use run::{
     ApplyReport, DEFAULT_FUEL_PER_ENTRY, DEFAULT_MAX_MEMORY, DEFAULT_MAX_SNAPSHOTS,
-    DEFAULT_SNAPSHOT_INTERVAL, Modules, Query, RawEntry, RunEnvironment, RunError, now_secs,
+    DEFAULT_SNAPSHOT_INTERVAL, Impact, Modules, Query, RawEntry, RunEnvironment, RunError,
+    now_secs,
 };
 pub use store::{ReadTxn, Row, Store, Table, WriteTxn};
 pub use store_mem::MemStore;

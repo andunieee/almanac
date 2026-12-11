@@ -133,6 +133,27 @@ pub struct ApplyReport {
     pub halted: Vec<(ProgramId, EntryId, String)>,
 }
 
+/// What a change (a new entry, an edit, a deletion) does to the entries besides the one it
+/// changes, which it can't tell from the entry itself: an entry after it that needed what it
+/// changes is now rejected, say. Found with [`RunEnvironment::check_add`] and the like, which
+/// run the change and replay what follows without storing anything.
+///
+/// Entries stored but not applied yet (that arrived while a program was halted, say) are
+/// applied too, and count if a program rejects them.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Impact {
+    /// entries a program would reject, which it didn't the last time it applied them, and why
+    pub rejected: Vec<(ProgramId, EntryId, String)>,
+    /// programs that would halt at an entry, which aren't halted at it now, and why
+    pub halted: Vec<(ProgramId, EntryId, String)>,
+}
+
+impl Impact {
+    pub fn is_empty(&self) -> bool {
+        self.rejected.is_empty() && self.halted.is_empty()
+    }
+}
+
 impl ApplyReport {
     /// How many entries a program rejected.
     pub fn rejected_by(&self, program: &ProgramId) -> usize {
@@ -479,6 +500,16 @@ fn build_linker<S: Store + 'static>(engine: &Engine) -> Result<Linker<WasmData<S
             |_: Caller<'_, WasmData<S>>, _: i32, _: i32| -> wasmtime::Result<()> {
                 Err(wasmtime::Error::msg(
                     "entries can only be asked for from the UI handlers, not from process",
+                ))
+            },
+        )
+        .map_err(RunError::Linking)?
+        .func_wrap(
+            "env",
+            "form_reply",
+            |_: Caller<'_, WasmData<S>>, _: i32, _: i32| -> wasmtime::Result<()> {
+                Err(wasmtime::Error::msg(
+                    "forms can only be answered from the form handlers, not from process",
                 ))
             },
         )
@@ -1241,6 +1272,33 @@ impl<S: Store + 'static> RunEnvironment<S> {
         when: Option<u64>,
         until: Option<u64>,
     ) -> Result<(Entry, ApplyReport), RunError> {
+        let entry = self.added(kind, values, when, until)?;
+        let report = self.process(std::slice::from_ref(&entry), Some(through))?;
+        Ok((entry, report))
+    }
+
+    /// What adding an entry would do to the others (see [`Impact`]), without adding it. Fails
+    /// as [`Self::add_with_report`] would.
+    pub fn check_add(
+        &mut self,
+        through: &ProgramId,
+        kind: String,
+        values: Vec<(String, rmpv::Value)>,
+        when: Option<u64>,
+        until: Option<u64>,
+    ) -> Result<Impact, RunError> {
+        let entry = self.added(kind, values, when, until)?;
+        Ok(self.run_new(&[entry], Some(through), false)?.1)
+    }
+
+    /// The first version of a new entry.
+    fn added(
+        &mut self,
+        kind: String,
+        values: Vec<(String, rmpv::Value)>,
+        when: Option<u64>,
+        until: Option<u64>,
+    ) -> Result<Entry, RunError> {
         let id = self.new_id(when)?;
         check_time(id, until)?;
         // made as its event happens, it's published then
@@ -1248,9 +1306,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
             None => id,
             Some(_) => self.clock.next(now_secs()),
         };
-        let entry = self.version(id, until, version, kind, values, false);
-        let report = self.process(std::slice::from_ref(&entry), Some(through))?;
-        Ok((entry, report))
+        Ok(self.version(id, until, version, kind, values, false))
     }
 
     /// A version made here, signed.
@@ -1305,23 +1361,60 @@ impl<S: Store + 'static> RunEnvironment<S> {
         kind: String,
         values: Vec<(String, rmpv::Value)>,
     ) -> Result<(Entry, ApplyReport), RunError> {
-        let current = self.get_entry(id)?.ok_or(RunError::NotFound(id))?;
-        check_time(id, until)?;
-        let version = self.clock.next_after(current.version, now_secs());
-        let edit = self.version(id, until, version, kind, values, false);
+        let edit = self.edited(id, until, kind, values)?;
         let report = self.process(std::slice::from_ref(&edit), Some(through))?;
         Ok((edit, report))
     }
 
+    /// What editing an entry would do to the others (see [`Impact`]), without editing it.
+    /// Fails as [`Self::edit`] would.
+    pub fn check_edit(
+        &mut self,
+        through: &ProgramId,
+        id: EntryId,
+        until: Option<u64>,
+        kind: String,
+        values: Vec<(String, rmpv::Value)>,
+    ) -> Result<Impact, RunError> {
+        let edit = self.edited(id, until, kind, values)?;
+        Ok(self.run_new(&[edit], Some(through), false)?.1)
+    }
+
+    /// A new version of an entry with these contents.
+    fn edited(
+        &mut self,
+        id: EntryId,
+        until: Option<u64>,
+        kind: String,
+        values: Vec<(String, rmpv::Value)>,
+    ) -> Result<Entry, RunError> {
+        let current = self.get_entry(id)?.ok_or(RunError::NotFound(id))?;
+        check_time(id, until)?;
+        let version = self.clock.next_after(current.version, now_secs());
+        Ok(self.version(id, until, version, kind, values, false))
+    }
+
     /// Deletes an entry by adding a void version of it.
     pub fn delete(&mut self, id: EntryId) -> Result<ApplyReport, RunError> {
+        let void = self.deleted(id)?;
+        self.process(&[void], None)
+    }
+
+    /// What deleting an entry would do to the others (see [`Impact`]), without deleting it.
+    /// Fails as [`Self::delete`] would.
+    pub fn check_delete(&mut self, id: EntryId) -> Result<Impact, RunError> {
+        let void = self.deleted(id)?;
+        Ok(self.run_new(&[void], None, false)?.1)
+    }
+
+    /// The void version of an entry, which deletes it.
+    fn deleted(&mut self, id: EntryId) -> Result<Entry, RunError> {
         let current = match self.get_entry(id)? {
             Some(entry) if !entry.void => entry,
             _ => return Err(RunError::NotFound(id)),
         };
         let version = self.clock.next_after(current.version, now_secs());
-        let void = self.version(id, None, version, String::new(), Vec::new(), true);
-        self.process(&[void], None)
+        Ok(self.version(id, None, version, String::new(), Vec::new(), true))
     }
 
     /// Makes an older version (by its [`Entry::version_key`]) the entry again, by adding a
@@ -1523,6 +1616,17 @@ impl<S: Store + 'static> RunEnvironment<S> {
         new: &[Entry],
         through: Option<&ProgramId>,
     ) -> Result<ApplyReport, RunError> {
+        Ok(self.run_new(new, through, true)?.0)
+    }
+
+    /// [`Self::process`], which commits nothing unless `commit`, also telling the [`Impact`]
+    /// of the `new` versions.
+    fn run_new(
+        &mut self,
+        new: &[Entry],
+        through: Option<&ProgramId>,
+        commit: bool,
+    ) -> Result<(ApplyReport, Impact), RunError> {
         for entry in new {
             let history = self.history(entry.id)?;
             let current = self.in_effect(history.iter().map(|s| &s.entry));
@@ -1545,6 +1649,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
         let named = self.programs.len() > 1;
 
         let mut report = ApplyReport::default();
+        let mut impact = Impact::default();
         // what's committed with the new entries, all at once
         let mut done = Vec::new();
         for (n, i) in order.into_iter().enumerate() {
@@ -1570,6 +1675,25 @@ impl<S: Store + 'static> RunEnvironment<S> {
             self.base = Overlay::default();
             result?;
 
+            // what changed from what's stored, as the program applied it last
+            {
+                let txn = self.db().read()?;
+                for (id, why) in &part.failed {
+                    if let Failure::Rejected(why) = why
+                        && txn
+                            .get(Table::Meta, &failed_key(&program.id, *id))?
+                            .is_none()
+                    {
+                        impact.rejected.push((program.id, *id, why.clone()));
+                    }
+                }
+                if let Some((id, why)) = &part.halted
+                    && halted_in(&txn, &program.id)?.is_none_or(|(at, _)| at != *id)
+                {
+                    impact.halted.push((program.id, *id, why.clone()));
+                }
+            }
+
             // every program sees the same versions in effect: their denials are told once
             if n == 0 {
                 report.applied = part.applied;
@@ -1591,7 +1715,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
                 }
             }
         }
-        if !new.is_empty() {
+        if !new.is_empty() && commit {
             let txn = self.db().write()?;
             for (program, mut progress, base) in done {
                 Self::write_progress(&txn, &program, &mut progress, base, self.max_snapshots)?;
@@ -1608,7 +1732,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
             self.save_clock(&txn)?;
             txn.commit()?;
         }
-        Ok(report)
+        Ok((report, impact))
     }
 
     /// Runs the entries after `progress` through the program `program` (an index), and the
@@ -2728,5 +2852,108 @@ mod tests {
                 (path(&[KeyPart::Field("b")]), b"2".to_vec()),
             ]
         );
+    }
+
+    /// A program where entries depend on others: an "open" entry (one that encodes to more
+    /// than 60 bytes) sets `c`, and the others are skipped unless one was applied before them.
+    const GATE_WAT: &str = r#"
+(module
+  (import "env" "state_get_internal" (func $get (param i32 i32) (result i32)))
+  (import "env" "state_modify_internal" (func $modify (param i32 i32 i32 i32 i32) (result i32)))
+  (import "env" "return_err" (func $err (param i32 i32)))
+  (import "env" "return_skip" (func $skip (param i32 i32)))
+  (memory (export "memory") 2)
+  (global $heap (mut i32) (i32.const 4096))
+  ;; path "c"
+  (data (i32.const 0) "\81c")
+  ;; a row blob: one row, empty relative key, 1-byte value
+  (data (i32.const 16) "\01\00\00\00\00\00\01\00\00\00\01")
+  (data (i32.const 64) "nothing is open")
+  (func (export "malloc") (param $size i32) (result i32)
+    (local $p i32)
+    (local.set $p (global.get $heap))
+    (global.set $heap (i32.add (global.get $heap) (local.get $size)))
+    (local.get $p))
+  (func (export "init"))
+  (func (export "process") (param $ptr i32) (param $len i32)
+    (if (i32.gt_u (local.get $len) (i32.const 60))
+      (then
+        (drop (call $modify (i32.const 0) (i32.const 2) (i32.const 16) (i32.const 11) (i32.const 7)))
+        (return)))
+    ;; the rows of "c": [u32 blob length][u32 row count]...
+    (if (i32.eqz (i32.load (i32.add (call $get (i32.const 0) (i32.const 2)) (i32.const 4))))
+      (then (call $skip (i32.const 64) (i32.const 15))))))
+"#;
+
+    fn gate_env() -> RunEnvironment<MemStore> {
+        RunEnvironment::join(
+            std::path::Path::new(""),
+            &modules(&[GATE_WAT]),
+            Author::from_secret([1; 32]),
+            crate::testing::ledger(&Author::from_secret([1; 32]), GATE_WAT.as_bytes()),
+        )
+        .unwrap()
+    }
+
+    fn open_values() -> Vec<(String, rmpv::Value)> {
+        vec![("note".into(), "x".repeat(40).into())]
+    }
+
+    #[test]
+    fn checks_tell_what_a_change_breaks_after_it() {
+        let mut env = gate_env();
+        let open = env
+            .add(&PROGRAM, "open".into(), open_values(), Some(1000))
+            .unwrap();
+        let after = env.add(&PROGRAM, "x".into(), vec![], Some(2000)).unwrap();
+        // an entry that's already rejected isn't news
+        let mut early = env
+            .add(&PROGRAM, "open".into(), open_values(), Some(500))
+            .unwrap();
+        let rejected = remote(400, "x");
+        env.store_log(vec![rejected.clone()], REMOTE).unwrap();
+        env.catch_up().unwrap();
+        assert_eq!(env.failures(rejected.id).unwrap().len(), 1);
+        early = env.get_entry(early.id).unwrap().unwrap();
+
+        // deleting the open entry before `after` breaks it, but the earlier one still opens
+        assert!(env.check_delete(open.id).unwrap().is_empty());
+        env.delete(early.id).unwrap();
+        let impact = env.check_delete(open.id).unwrap();
+        assert_eq!(
+            impact.rejected,
+            vec![(PROGRAM, after.id, "nothing is open".to_string())]
+        );
+        assert!(impact.halted.is_empty());
+
+        // so does editing it into one that doesn't open, but not into one that still does
+        let impact = env
+            .check_edit(&PROGRAM, open.id, None, "x".into(), vec![])
+            .unwrap_err();
+        assert!(matches!(impact, RunError::Rejected(_)), "{impact:?}");
+        assert!(
+            env.check_edit(&PROGRAM, open.id, None, "open".into(), open_values())
+                .unwrap()
+                .is_empty()
+        );
+
+        // a new entry is checked as adding it is
+        assert!(matches!(
+            env.check_add(&PROGRAM, "x".into(), vec![], Some(100), None),
+            Err(RunError::Rejected(_))
+        ));
+        assert!(
+            env.check_add(&PROGRAM, "x".into(), vec![], Some(3000), None)
+                .unwrap()
+                .is_empty()
+        );
+
+        // checking stores nothing
+        assert_eq!(env.entries(Query::ALL).unwrap().len(), 3);
+        assert!(env.failures(after.id).unwrap().is_empty());
+        let impact = env.check_delete(open.id).unwrap();
+        assert_eq!(impact.rejected.len(), 1);
+        env.delete(open.id).unwrap();
+        assert_eq!(env.failures(after.id).unwrap().len(), 1);
     }
 }

@@ -1,6 +1,7 @@
 #[macro_use]
 pub mod key;
 pub mod entry;
+pub mod form;
 pub mod rmp_json;
 pub mod state;
 pub mod ui;

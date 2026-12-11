@@ -18,11 +18,15 @@
 //! handler returns. They run in one long-lived instance, separate from the ones entries are
 //! processed in, so the program can keep view state (a cart, the selected tab) in its memory
 //! between calls.
+//!
+//! A program's entry forms (see [`rigatonn_common::form`]) run in a session of their own, from
+//! [`RunEnvironment::form_session`], in the same way.
 
 use crate::program::ProgramId;
 use crate::run::{RunEnvironment, RunError, give_rows, guest_bytes, stored_state};
 use crate::store::Store;
 use hypereffect::{Action, LineBuffer, Map, ServerMessage, Value};
+use rigatonn_common::form::{self, FormSchema, SuggestRequest, Suggestion};
 use rigatonn_common::rmp_json;
 use rigatonn_common::ui::{EntryOutcome, EntryRequest, EntryResult, EntryValues};
 use std::sync::Arc;
@@ -64,6 +68,8 @@ pub struct UiOutput {
     /// what the program reported with `return_err` (or `return_skip`), and what it sent that
     /// wasn't valid
     pub errors: Vec<String>,
+    /// what form handlers answered with `form_reply`
+    pub replies: Vec<Vec<u8>>,
 }
 
 #[derive(thiserror::Error, Debug)]
@@ -92,10 +98,22 @@ impl<S: Store + 'static> RunEnvironment<S> {
     /// Starts an instance of a program's UI handlers. `None` if the program has no UI. Say
     /// [`UiSession::hello`] to it next.
     pub fn ui_session(&self, program: &ProgramId) -> Result<Option<UiSession<S>>, RunError> {
+        self.session(program, HELLO_EXPORT)
+    }
+
+    /// Starts an instance of a program's entry form handlers, to call
+    /// [`UiSession::form_schema`] and [`UiSession::form_suggest`] on. `None` if the program
+    /// doesn't describe its entries.
+    pub fn form_session(&self, program: &ProgramId) -> Result<Option<UiSession<S>>, RunError> {
+        self.session(program, form::SCHEMA_EXPORT)
+    }
+
+    /// An instance of a program to call handlers of, if it exports `export`.
+    fn session(&self, program: &ProgramId, export: &str) -> Result<Option<UiSession<S>>, RunError> {
         let Some(runner) = self.programs.iter().find(|r| r.program.id == *program) else {
             return Err(RunError::NoProgram(*program));
         };
-        if !self.has_ui(program) {
+        if !runner.module.exports().any(|e| e.name() == export) {
             return Ok(None);
         }
         let mut store = wasmtime::Store::new(
@@ -193,6 +211,29 @@ impl<S: Store + 'static> UiSession<S> {
         self.call_with_json(ENTRY_EXPORT, result)
     }
 
+    /// The kinds of entries the program takes, as it describes them.
+    pub fn form_schema(&mut self) -> Result<FormSchema, UiError> {
+        let output = self.call(|instance, store| {
+            instance
+                .get_typed_func::<(), ()>(&mut *store, form::SCHEMA_EXPORT)?
+                .call(&mut *store, ())
+        })?;
+        reply(output)
+    }
+
+    /// Values to suggest for one being typed, best first; none if the program doesn't
+    /// suggest any.
+    pub fn form_suggest(&mut self, request: &SuggestRequest) -> Result<Vec<Suggestion>, UiError> {
+        if self
+            .instance
+            .get_export(&mut self.store, form::SUGGEST_EXPORT)
+            .is_none()
+        {
+            return Ok(Vec::new());
+        }
+        reply(self.call_with_json(form::SUGGEST_EXPORT, request)?)
+    }
+
     /// Plays out what a handler produced: messages go to `apply`, errors to `on_error`, and
     /// the entries the program asked for are added, after which the program is told how that
     /// went (which may produce more of everything). Returns whether any entry was added, in
@@ -276,6 +317,16 @@ impl<S: Store + 'static> UiSession<S> {
             }
         }
     }
+}
+
+/// The answer of a form handler, as JSON: the last reply, if it gave one.
+fn reply<T: serde::de::DeserializeOwned>(output: UiOutput) -> Result<T, UiError> {
+    let bytes = output.replies.last().ok_or_else(|| {
+        let why = output.errors.join("; ");
+        RunError::BadWasm(format!("the program didn't answer: {why}"))
+    })?;
+    serde_json::from_slice(bytes)
+        .map_err(|e| RunError::BadWasm(format!("the program's answer isn't valid: {e}")).into())
 }
 
 /// Copies `bytes` into a buffer allocated with the guest's `malloc`, from outside a host call.
@@ -390,6 +441,16 @@ fn ui_linker<S: Store + 'static>(engine: &wasmtime::Engine) -> Result<Linker<UiD
                             .push(format!("invalid UI message ({err}): {line}")),
                     }
                 }
+                Ok(())
+            },
+        )
+        .map_err(RunError::Linking)?
+        .func_wrap(
+            "env",
+            "form_reply",
+            |mut caller: Caller<'_, UiData<S>>, ptr: i32, len: i32| -> wasmtime::Result<()> {
+                let bytes = guest_bytes(&mut caller, ptr, len)?;
+                caller.data_mut().output.replies.push(bytes);
                 Ok(())
             },
         )
@@ -552,6 +613,58 @@ mod tests {
         assert_eq!(
             entry_values(&values),
             vec![("amount".to_string(), rmpv::Value::from(5))]
+        );
+    }
+
+    /// A program that describes its entries: one kind, `k`, whose `a` is 1 or 2, of which it
+    /// suggests 1. `process` takes everything.
+    const FORM_WAT: &str = r#"
+(module
+  (import "env" "form_reply" (func $reply (param i32 i32)))
+  (memory (export "memory") 2)
+  (global $heap (mut i32) (i32.const 4096))
+  (data (i32.const 0) "{\"kinds\":[{\"name\":\"k\",\"keys\":[{\"name\":\"a\",\"choices\":[1,2]}]}]}")
+  (data (i32.const 128) "[{\"value\":1,\"label\":\"one\"}]")
+  (func (export "malloc") (param $size i32) (result i32)
+    (local $p i32)
+    (local.set $p (global.get $heap))
+    (global.set $heap (i32.add (global.get $heap) (local.get $size)))
+    (local.get $p))
+  (func (export "init"))
+  (func (export "process") (param $ptr i32) (param $len i32))
+  (func (export "form_schema")
+    (call $reply (i32.const 0) (i32.const 62)))
+  (func (export "form_suggest") (param $ptr i32) (param $len i32)
+    (call $reply (i32.const 128) (i32.const 27))))
+"#;
+
+    #[test]
+    fn forms_describe_entries_and_suggest_values() {
+        let env = env_running(FORM_WAT);
+        assert!(env.ui_session(&PROGRAM).unwrap().is_none());
+        let mut form = env.form_session(&PROGRAM).unwrap().unwrap();
+        let schema = form.form_schema().unwrap();
+        assert_eq!(
+            schema.key("k", "a").unwrap().choices,
+            Some(vec![1.into(), 2.into()])
+        );
+
+        let request = SuggestRequest {
+            kind: "k".into(),
+            key: "a".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            form.form_suggest(&request).unwrap(),
+            vec![Suggestion::new(1).label("one")]
+        );
+
+        // programs that don't describe their entries have no form session
+        assert!(
+            env_running(UI_WAT)
+                .form_session(&PROGRAM)
+                .unwrap()
+                .is_none()
         );
     }
 }

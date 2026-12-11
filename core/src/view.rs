@@ -230,7 +230,7 @@ fn linker(engine: &Engine) -> wasmtime::Result<Linker<ViewData>> {
             },
         )?;
     // views built with the programs' helpers may import the UI's functions too
-    for name in ["ui_send", "ui_add_entry"] {
+    for name in ["ui_send", "ui_add_entry", "form_reply"] {
         linker.func_wrap(
             "env",
             name,

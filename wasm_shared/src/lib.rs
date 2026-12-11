@@ -1,6 +1,7 @@
 #![allow(static_mut_refs)]
 use std::alloc::{Layout, alloc, dealloc};
 
+pub mod form;
 pub mod logger;
 pub mod ui;
 pub mod view;
@@ -53,6 +54,7 @@ unsafe extern "C" {
     ) -> i32;
     pub fn ui_send(ptr: *const u8, len: usize);
     pub fn ui_add_entry(ptr: *const u8, len: usize);
+    pub fn form_reply(ptr: *const u8, len: usize);
 }
 
 pub fn external_println(str: String) {
