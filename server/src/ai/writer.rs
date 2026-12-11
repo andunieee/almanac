@@ -418,6 +418,7 @@ async fn use_tool(
                         params: params.clone(),
                         // only for the users the admin picks, until they say otherwise
                         users: Some(Vec::new()),
+                        link: None,
                         session_days: 7,
                     }),
                 }

@@ -617,11 +617,44 @@ impl Dashboard {
             );
         }
         children.push(
-            vtree::checkbox(el("anyone"))
-                .label("Anyone may open it")
-                .bind(format!("{at}.anyone")),
+            vtree::select(el("access"))
+                .label("Who may open it")
+                .options(json!([
+                    { "value": "anyone", "label": "Anyone" },
+                    { "value": "link", "label": "Anyone with the link" },
+                    { "value": "users", "label": "Some users" },
+                ]))
+                .bind(format!("{at}.access")),
         );
-        let only = cel(format!("!s.{at}.anyone"));
+        if let Some(link) = &view.link {
+            let link = format!("{}/v/{}#{link}", self.shared.public, view.id);
+            let shown = cel(format!("s.{at}.access == 'link'"));
+            children.push(
+                vtree::text(el("link-about"))
+                    .variant("caption")
+                    .visible(shown.clone())
+                    .text(
+                        "Anyone with this link may open it. A new one stops this one from working.",
+                    ),
+            );
+            children.push(
+                vtree::row(el("link")).wrap(true).visible(shown).children([
+                    vtree::text(el("link-url"))
+                        .variant("code")
+                        .text(link.clone()),
+                    vtree::button(el("link-open"))
+                        .label("Open")
+                        .variant("plain")
+                        .visible(view.enabled)
+                        .on_press(Handler::open(link)),
+                    vtree::button(el("link-new"))
+                        .label("New link")
+                        .variant("plain")
+                        .on_press(on("new_link")),
+                ]),
+            );
+        }
+        let only = cel(format!("s.{at}.access == 'users'"));
         if settings.users.is_empty() {
             children.push(
                 vtree::text(el("no-users"))
@@ -640,9 +673,9 @@ impl Dashboard {
         }
         children.push(
             vtree::input(el("days"))
-                .label("Days a sign-in lasts")
+                .label("Days a sign-in, or a visit with the link, lasts")
                 .variant("number")
-                .visible(only)
+                .visible(cel(format!("s.{at}.access != 'anyone'")))
                 .bind(format!("{at}.days")),
         );
         if deletable {
@@ -729,6 +762,7 @@ impl Dashboard {
                     program: None,
                     params: BTreeMap::new(),
                     users: Some(Vec::new()),
+                    link: None,
                     session_days: 7,
                 });
                 Ok(id)
@@ -821,7 +855,12 @@ impl Dashboard {
                     .map(|(name, value)| (name.to_string(), value))
                     .collect();
             }
-            view.users = (!flag(action, &format!("{at}.anyone"))).then_some(users);
+            let access = field("access");
+            view.users = (access == "users").then_some(users);
+            view.link = match access.as_str() {
+                "link" => view.link.take().or_else(|| Some(settings::random_hex(16))),
+                _ => None,
+            };
             view.session_days = field("days").parse().unwrap_or(7).clamp(1, 366);
             if let Some(hash) = &replaced {
                 view.kind = ViewKind::Wasm(hash.clone());
@@ -836,6 +875,38 @@ impl Dashboard {
                     .views
                     .keep(&self.shared.state.settings.get().views);
                 out.signal(json!({ "views": { &k: { "module": [], "result": feedback("success", "Saved.") } } }));
+                self.draw(out);
+            }
+            Err(err) => {
+                out.signal(json!({ "views": { &k: { "result": feedback("failure", err) } } }))
+            }
+        }
+    }
+
+    /// Gives a view open to anyone with its link another one, which the old one stops working
+    /// for.
+    fn new_link(&mut self, out: &mut Outbox, action: &Action) {
+        let Some(id) = action
+            .payload
+            .as_ref()
+            .and_then(Value::as_str)
+            .map(String::from)
+        else {
+            return;
+        };
+        let result = self.shared.state.settings.change(|s| {
+            let view = s
+                .views
+                .iter_mut()
+                .find(|v| v.id == id && v.link.is_some())
+                .ok_or("That view isn't open to anyone with its link.")?;
+            view.link = Some(settings::random_hex(16));
+            Ok(())
+        });
+        let k = view_key(&id);
+        match result {
+            Ok(()) => {
+                out.signal(json!({ "views": { &k: { "result": feedback("success", "The old link doesn't work anymore.") } } }));
                 self.draw(out);
             }
             Err(err) => {
@@ -1269,7 +1340,11 @@ fn view_fields(view: &View, users: &[User]) -> Value {
         "ledger": view.ledger.clone().unwrap_or_default(),
         "program": view.program.clone().unwrap_or_default(),
         "params": view.params.iter().map(|(k, v)| format!("{k} = {v}")).collect::<Vec<_>>().join("\n"),
-        "anyone": view.users.is_none(),
+        "access": match (&view.link, &view.users) {
+            (Some(_), _) => "link",
+            (None, Some(_)) => "users",
+            (None, None) => "anyone",
+        },
         "users": checked,
         "days": view.session_days,
         "model": view.params.get("model").cloned().unwrap_or_default(),
@@ -1304,6 +1379,7 @@ impl App for Dashboard {
             "add_view" => self.add_view(out, action),
             "save_view" => self.save_view(out, action),
             "delete_view" => self.delete_view(out, action),
+            "new_link" => self.new_link(out, action),
             "add_user" => self.add_user(out, action),
             "set_password" => self.set_password(out, action),
             "remove_user" => self.remove_user(out, action),

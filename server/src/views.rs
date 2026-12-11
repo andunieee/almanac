@@ -2,8 +2,9 @@
 //! Some are built in (they can be turned off, not deleted); the others are wasm modules that
 //! answer HTTP requests from what a ledger holds (see `rigatonn::ViewHost`).
 //!
-//! A view is open to anyone, or to some users only: they sign in with HTTP's basic
-//! authentication, and get a cookie that keeps them signed in for as many days as the view says.
+//! A view is open to anyone, to anyone with its link (`/v/<id>#<token>`), or to some users
+//! only: they sign in with HTTP's basic authentication, and get a cookie that keeps them signed
+//! in for as many days as the view says.
 
 use crate::{
     api::AppState,
@@ -291,6 +292,9 @@ fn signed_in(
     view: &View,
     headers: &HeaderMap,
 ) -> Result<(Option<String>, Option<String>), Response> {
+    if let Some(link) = &view.link {
+        return with_link(view, link, headers);
+    }
     let Some(allowed) = &view.users else {
         return Ok((None, None));
     };
@@ -335,6 +339,86 @@ fn signed_in(
         .into_response())
 }
 
+/// For a view open to anyone with its link: whether they came with it. Browsers don't send
+/// what's after the `#`, so a page without the cookie gets one that keeps the link's token in
+/// it (for the view's path only) and reloads.
+fn with_link(
+    view: &View,
+    link: &str,
+    headers: &HeaderMap,
+) -> Result<(Option<String>, Option<String>), Response> {
+    let name = link_cookie(&view.id);
+    if cookie(headers, &name).is_some_and(|token| same(token, link)) {
+        return Ok((None, None));
+    }
+    let page = LINK_PAGE
+        .replace("{title}", &escape_html(view.title()))
+        .replace("{cookie}", &name)
+        .replace("{id}", &view.id)
+        .replace(
+            "{age}",
+            &(u64::from(view.session_days.max(1)) * 86_400).to_string(),
+        );
+    Err((
+        StatusCode::UNAUTHORIZED,
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        page,
+    )
+        .into_response())
+}
+
+/// What a view's link keeps its token in: views' ids are made of what cookies' names may have.
+fn link_cookie(view: &str) -> String {
+    format!("rigatonn_link_{view}")
+}
+
+const LINK_PAGE: &str = r#"<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title}</title>
+<p id="why">This view opens with its link.</p>
+<script>
+  const token = location.hash.slice(1);
+  const cookie = "{cookie}=" + token;
+  if (/^[0-9a-f]{1,128}$/.test(token) && !document.cookie.split("; ").includes(cookie)) {
+    document.cookie = cookie + "; Path=/v/{id}; Max-Age={age}; SameSite=Lax";
+    location.reload();
+  } else if (token) {
+    document.getElementById("why").textContent =
+      "This link doesn't open this view anymore: ask for a new one.";
+  }
+</script>
+"#;
+
+fn escape_html(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// Whether `a` and `b` are the same, taking as long whatever they share.
+fn same(a: &str, b: &str) -> bool {
+    a.len() == b.len()
+        && a.bytes()
+            .zip(b.bytes())
+            .fold(0, |acc, (a, b)| acc | (a ^ b))
+            == 0
+}
+
+/// The value of the cookie called `name`.
+fn cookie<'h>(headers: &'h HeaderMap, name: &str) -> Option<&'h str> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .find_map(|c| c.trim().strip_prefix(name)?.strip_prefix('='))
+}
+
 type HmacSha256 = Hmac<Sha256>;
 
 fn mac(payload: &str, secret: &str) -> String {
@@ -351,21 +435,8 @@ fn sign_cookie(user: &str, until: u64, secret: &str) -> String {
 }
 
 fn cookie_user(headers: &HeaderMap, secret: &str) -> Option<String> {
-    let value = headers
-        .get_all(header::COOKIE)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split(';'))
-        .find_map(|c| c.trim().strip_prefix(&format!("{COOKIE}=")))?;
-    let (payload, signature) = value.rsplit_once('.')?;
-    let expected = mac(payload, secret);
-    if expected.len() != signature.len()
-        || expected
-            .bytes()
-            .zip(signature.bytes())
-            .fold(0, |acc, (a, b)| acc | (a ^ b))
-            != 0
-    {
+    let (payload, signature) = cookie(headers, COOKIE)?.rsplit_once('.')?;
+    if !same(&mac(payload, secret), signature) {
         return None;
     }
     let (user, until) = payload.split_once('.')?;
@@ -569,5 +640,34 @@ mod tests {
         let stale = sign_cookie("ana", rigatonn::now_secs() - 1, "secret");
         headers.insert(header::COOKIE, format!("{COOKIE}={stale}").parse().unwrap());
         assert_eq!(cookie_user(&headers, "secret"), None);
+    }
+
+    #[tokio::test]
+    async fn links_open_views_once_their_token_is_kept() {
+        let view: View = serde_json::from_value(serde_json::json!({
+            "id": "sales",
+            "kind": { "wasm": "00" },
+            "link": "c0ffee",
+        }))
+        .unwrap();
+        let with = |cookie: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::COOKIE, cookie.parse().unwrap());
+            with_link(&view, "c0ffee", &headers)
+        };
+        // the page that keeps the token from the link, for this view
+        let Err(page) = with("other=1") else {
+            panic!("opened without the link");
+        };
+        assert_eq!(page.status(), StatusCode::UNAUTHORIZED);
+        let page = axum::body::to_bytes(page.into_body(), 1 << 20).await;
+        let page = String::from_utf8(page.unwrap().to_vec()).unwrap();
+        assert!(page.contains("\"rigatonn_link_sales=\" + token"));
+        assert!(page.contains("Path=/v/sales; Max-Age=604800"));
+
+        assert!(with("other=1; rigatonn_link_sales=c0ffee").is_ok());
+        assert!(with("rigatonn_link_sales=c0ffef").is_err());
+        assert!(with("rigatonn_link_sales2=c0ffee").is_err());
+        assert!(with("rigatonn_link_salesrigatonn=c0ffee").is_err());
     }
 }

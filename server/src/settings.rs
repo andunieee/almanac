@@ -117,10 +117,14 @@ pub struct View {
     /// its own settings, which it reads
     #[serde(default)]
     pub params: BTreeMap<String, String>,
-    /// the users who may open it; anyone when missing
+    /// the users who may open it; anyone when missing (and there's no `link`)
     #[serde(default)]
     pub users: Option<Vec<String>>,
-    /// how long a sign-in lasts, in days
+    /// opens it to anyone with its link, `/v/<id>#<link>`, instead of to `users`; a new one
+    /// stops the old one from working
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+    /// how long a sign-in (or a visit with the link) lasts, in days
     #[serde(default = "default_session_days")]
     pub session_days: u32,
 }
@@ -224,6 +228,7 @@ impl Store {
                         params: BTreeMap::new(),
                         // asking spends on a model: nobody may until the admin says who
                         users: (*id == "ask").then(Vec::new),
+                        link: None,
                         session_days: default_session_days(),
                     },
                 );
