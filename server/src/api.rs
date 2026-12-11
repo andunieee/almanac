@@ -120,6 +120,8 @@ pub struct LedgerOutput {
     leader: String,
     /// whether the server leads it
     leads: bool,
+    /// the member the leader offers to lead, if it offers it to one
+    offered_to: Option<String>,
     members: Vec<MemberOutput>,
     rule: String,
 }
@@ -157,6 +159,7 @@ fn ledger_output(ledger: &Ledger<MdbxStore>) -> LedgerOutput {
             .collect(),
         leader: to_hex(&config.leader),
         leads: env.leads(),
+        offered_to: config.offered_to.map(|k| to_hex(&k)),
         members: config
             .members
             .iter()
@@ -310,8 +313,12 @@ pub struct ConfigRequest {
     name: Option<String>,
     rule: Option<String>,
     members: Option<Vec<MemberOutput>>,
-    /// a member's key, which leads it from then on
+    /// a member's key, offered to lead it: it leads once it takes over; empty takes the offer
+    /// back
     leader: Option<String>,
+    /// take over the ledger, which its leader offers this server to lead, before the rest
+    #[serde(default)]
+    take_over: bool,
 }
 
 #[derive(Serialize)]
@@ -327,7 +334,7 @@ fn key(hex: &str) -> Result<[u8; 32], ApiError> {
         .ok_or_else(|| ApiError::bad_request(format!("not a key: {hex}")))
 }
 
-/// Changes a ledger's config, which only works if the server leads it.
+/// Changes a ledger's config, which only works if the server leads it, or takes it over.
 pub(crate) async fn configure(
     AxumState(state): AxumState<Arc<AppState>>,
     Path(ledger): Path<String>,
@@ -352,10 +359,24 @@ pub(crate) async fn configure(
                 .collect::<Result<Vec<_>, ApiError>>()
         })
         .transpose()?;
-    let leader = request.leader.as_deref().map(key).transpose()?;
+    let offer = match request.leader.as_deref().map(str::trim) {
+        None => None,
+        Some("") => Some(None),
+        Some(hex) => Some(Some(key(hex)?)),
+    };
     let id = state.ledger(&ledger)?.id;
     let library = state.library.clone();
     let report = tokio::task::spawn_blocking(move || {
+        if request.take_over {
+            library.take_over(&id)?;
+        }
+        let changes = request.name.is_some()
+            || request.rule.is_some()
+            || members.is_some()
+            || offer.is_some();
+        if !changes {
+            return Ok(ApplyReport::default());
+        }
         library.reconfigure(
             &id,
             |c| {
@@ -368,16 +389,17 @@ pub(crate) async fn configure(
                 if let Some(members) = members {
                     c.members = members;
                 }
-                if let Some(leader) = leader {
-                    // the leader steps down to a member
-                    c.leader = leader;
+                if let Some(offer) = offer {
+                    c.offered_to = offer;
                 }
-                // the leader is always a member
-                if !c.members.iter().any(|m| m.key == c.leader) {
-                    c.members.push(Member {
-                        key: c.leader,
-                        name: String::new(),
-                    });
+                // whoever it's offered to is a member, as the leader always is
+                for key in [Some(c.leader), c.offered_to].into_iter().flatten() {
+                    if !c.members.iter().any(|m| m.key == key) {
+                        c.members.push(Member {
+                            key,
+                            name: String::new(),
+                        });
+                    }
                 }
             },
             Modules::new(),

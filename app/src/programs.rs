@@ -290,6 +290,33 @@ impl Component for LedgerCard {
                 },
                 p.text_muted,
             ))
+            .maybe(ledger.offered_to_me, |el| {
+                let (model, id) = (model.clone(), id.clone());
+                el.child(
+                    button_row()
+                        .child(small(
+                            format!("{} offers this device to lead it.", ledger.leader),
+                            p.text,
+                        ))
+                        .child(
+                            Btn::new("Take over")
+                                .text()
+                                .on_press(move |()| problem.set(model.take_over(&id))),
+                        ),
+                )
+            })
+            .maybe_child(
+                ledger
+                    .offered_to
+                    .as_ref()
+                    .filter(|_| !ledger.offered_to_me)
+                    .map(|to| {
+                        small(
+                            format!("Offered to {to}, who leads it once it takes over."),
+                            p.text_muted,
+                        )
+                    }),
+            )
             .child(small(
                 if members.is_empty() {
                     "No other members.".to_string()
@@ -472,7 +499,7 @@ impl Component for ProgramRow {
     }
 }
 
-/// A ledger's members, as its leader sees them: they can be taken out or made the leader, and
+/// A ledger's members, as its leader sees them: they can be taken out or offered to lead, and
 /// the known peers that aren't members yet added.
 #[derive(PartialEq)]
 struct Members(LedgerView, Vec<PeerView>);
@@ -495,7 +522,12 @@ impl Component for Members {
             .spacing(6.)
             .children(ledger.members.iter().filter(|m| !m.leader).map(|member| {
                 let (model, id, peer) = (model.clone(), ledger.id.clone(), member.id.clone());
-                let (lead_model, lead_id, lead_peer) = (model.clone(), id.clone(), peer.clone());
+                let (lead_model, lead_id) = (model.clone(), id.clone());
+                // offering it again takes the offer back
+                let (lead_peer, lead_label) = match member.offered {
+                    true => (String::new(), "Take back the offer"),
+                    false => (peer.clone(), "Offer to lead"),
+                };
                 button_row()
                     .child(
                         label()
@@ -512,7 +544,7 @@ impl Component for Members {
                             .text()
                             .on_press(move |()| problem.set(model.remove_member(&id, &peer))),
                     )
-                    .child(Btn::new("Make leader").text().on_press(move |()| {
+                    .child(Btn::new(lead_label).text().on_press(move |()| {
                         problem.set(lead_model.hand_over(&lead_id, &lead_peer))
                     }))
                     .into_element()

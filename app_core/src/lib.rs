@@ -144,6 +144,11 @@ pub struct LedgerView {
     pub leads: bool,
     /// who does, by name or a few characters of its id
     pub leader: String,
+    /// the member the leader offers to lead, the same way, if it offers it to one; it leads
+    /// once it takes over
+    pub offered_to: Option<String>,
+    /// that's this device, which can take over
+    pub offered_to_me: bool,
     /// the CEL expression that says who may write what
     pub rule: String,
     /// who syncs it, the leader first
@@ -157,6 +162,8 @@ pub struct MemberView {
     /// the name the leader gave it, or else what it calls itself; empty if neither is known
     pub name: String,
     pub leader: bool,
+    /// the leader offers it to lead
+    pub offered: bool,
     pub is_me: bool,
 }
 
@@ -852,22 +859,42 @@ impl RigatonnApp {
         }
         self.shared.reconfigure(
             &parse_program(&id)?,
-            |c| c.members.retain(|m| m.key != key),
+            |c| {
+                c.members.retain(|m| m.key != key);
+                // nor is it offered to lead anymore
+                if c.offered_to == Some(key) {
+                    c.offered_to = None;
+                }
+            },
             Modules::new(),
         )?;
         Ok(())
     }
 
-    /// Hands a ledger to one of its members, who leads it from then on; this device stays a
-    /// member.
+    /// Offers to hand a ledger to one of its members, who leads it once it takes over (see
+    /// [`Self::take_over`]); this device leads until then, and stays a member after. An offer
+    /// to another member, or none (`peer` empty), takes it back.
     pub fn hand_over(&self, id: String, peer: String) -> Result<(), AppError> {
-        let key = *parse_peer(&peer)?.as_bytes();
         let program = self.program(&id)?;
-        if program.config().name_of(&key).is_none() {
+        let key = match peer.trim() {
+            "" => None,
+            peer => Some(*parse_peer(peer)?.as_bytes()),
+        };
+        if let Some(key) = key
+            && program.config().name_of(&key).is_none()
+        {
             return Err(failed("Only a member can lead it."));
         }
         self.shared
-            .reconfigure(&program.id, |c| c.leader = key, Modules::new())?;
+            .reconfigure(&program.id, |c| c.offered_to = key, Modules::new())?;
+        Ok(())
+    }
+
+    /// Leads a ledger whose leader offers it to this device: it changes its config from then on.
+    pub fn take_over(&self, id: String) -> Result<(), AppError> {
+        let ledger = parse_program(&id)?;
+        self.shared.library.take_over(&ledger)?;
+        self.shared.changed_config(&ledger);
         Ok(())
     }
 
@@ -1447,22 +1474,25 @@ impl RigatonnApp {
                     short: key.fmt_short().to_string(),
                     name,
                     leader: m.key == config.leader,
+                    offered: config.offered_to == Some(m.key),
                     is_me: key == me,
                 })
             })
             .collect();
         members.sort_by_key(|m| !m.leader);
+        let called = |m: &MemberView| {
+            if m.name.is_empty() {
+                m.short.clone()
+            } else {
+                m.name.clone()
+            }
+        };
         let leader = members
             .iter()
             .find(|m| m.leader)
-            .map(|m| {
-                if m.name.is_empty() {
-                    m.short.clone()
-                } else {
-                    m.name.clone()
-                }
-            })
+            .map(called)
             .unwrap_or_default();
+        let offered_to = members.iter().find(|m| m.offered).map(called);
         LedgerView {
             id: program.id.to_hex(),
             short: program.id.short(),
@@ -1474,6 +1504,8 @@ impl RigatonnApp {
             version: config.version,
             leads: config.leader == *me.as_bytes(),
             leader,
+            offered_to,
+            offered_to_me: config.offered_to == Some(*me.as_bytes()),
             rule: config.rule.clone(),
             members,
         }

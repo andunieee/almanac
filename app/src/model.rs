@@ -174,6 +174,10 @@ impl Model {
         self.attempt(|a| a.hand_over(id.into(), peer.into()))
     }
 
+    pub fn take_over(&self, id: &str) -> Option<String> {
+        self.attempt(|a| a.take_over(id.into()))
+    }
+
     pub fn rename_ledger(&self, id: &str, name: &str) -> Option<String> {
         self.attempt(|a| a.rename_ledger(id.into(), name.into()))
     }

@@ -243,13 +243,20 @@ fn two_devices_sync() {
     let entry = &b.entries(10).unwrap()[0];
     assert!(b.delete_entry(entry.id.clone()).is_err());
 
-    // a hands it over to b, which leads it from then on; a stays a member
+    // a offers it to b, which leads it once it takes it; a stays a member
     assert!(
         a.remove_member(counter.id.clone(), a.peers().node_id)
             .is_err()
     );
     a.hand_over(counter.id.clone(), b_id).unwrap();
-    wait_for("b to lead it", || ledger(&b, &counter.id).unwrap().leads);
+    wait_for("b to be offered it", || {
+        ledger(&b, &counter.id).unwrap().offered_to_me
+    });
+    assert!(!ledger(&b, &counter.id).unwrap().leads);
+    assert!(ledger(&a, &counter.id).unwrap().leads);
+    b.take_over(counter.id.clone()).unwrap();
+    assert!(ledger(&b, &counter.id).unwrap().leads);
+    wait_for("a to follow", || !ledger(&a, &counter.id).unwrap().leads);
     let led = ledger(&b, &counter.id).unwrap();
     assert_eq!((led.leader.as_str(), led.members.len()), ("Bea", 2));
     b.delete_entry(entry.id.clone()).unwrap();

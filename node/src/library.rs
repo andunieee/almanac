@@ -218,6 +218,11 @@ impl<S: Store + Send + 'static> Library<S> {
         Ok(report?)
     }
 
+    /// Takes over a ledger whose leader offers this peer to lead it.
+    pub fn take_over(&self, id: &LedgerId) -> anyhow::Result<ApplyReport> {
+        Ok(self.ledger(id)?.env().take_over()?)
+    }
+
     /// Adds a program to a ledger, as its leader, which builds its state from the entries.
     pub fn add_program(
         &self,

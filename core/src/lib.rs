@@ -15,7 +15,8 @@ mod store_redb;
 
 pub use author::{Author, InvalidVersion, verify};
 pub use ledger::{
-    Config, DEFAULT_RULE, InvalidConfig, Member, Program, Rule, SignedConfig, extends, verify_chain,
+    CONFIG_FORMAT, Config, DEFAULT_RULE, InvalidConfig, Member, Program, Rule, SignedConfig,
+    extends, take_over, verify_chain,
 };
 pub use program::{LedgerId, ModuleHash, ParseHexError, ProgramId};
 pub use run::{

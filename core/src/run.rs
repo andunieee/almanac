@@ -978,7 +978,13 @@ impl<S: Store + 'static> RunEnvironment<S> {
         }
         let mut config = self.config().clone();
         change(&mut config);
+        if config.leader != self.config().leader {
+            return Err(RunError::Rejected(
+                "nobody is made the leader: offer it to a member, who takes it over".into(),
+            ));
+        }
         config.version = self.config().version + 1;
+        config.format = ledger::CONFIG_FORMAT;
         config.name = config.name.trim().to_string();
         for program in &mut config.programs {
             program.name = program.name.trim().to_string();
@@ -987,6 +993,22 @@ impl<S: Store + 'static> RunEnvironment<S> {
         let mut chain = self.chain.clone();
         chain.push(self.author.sign_config(config));
         Ok(self.follow(chain, modules)?.unwrap_or_default())
+    }
+
+    /// Whether the leader offers this device to lead the ledger.
+    pub fn offered(&self) -> bool {
+        self.config().offered_to == Some(self.author.public())
+    }
+
+    /// Takes over the ledger, as the member its leader offers to lead: this device leads it
+    /// from then on, and signs its configs.
+    pub fn take_over(&mut self) -> Result<ApplyReport, RunError> {
+        let config = ledger::take_over(self.config(), &self.author.public()).ok_or_else(|| {
+            RunError::Rejected("the leader doesn't offer this device to lead".into())
+        })?;
+        let mut chain = self.chain.clone();
+        chain.push(self.author.sign_config(config));
+        Ok(self.follow(chain, &Modules::new())?.unwrap_or_default())
     }
 
     /// Follows the ledger's newer configs, as a peer handed them: `chain` must go on from the
