@@ -54,13 +54,13 @@ struct Settings {
     /// where the server is reached from outside, for the links it shows
     #[serde(default)]
     public_url: Option<String>,
-    /// what the views models write are compiled with: what `just view-sdk` builds
-    #[serde(default = "default_view_sdk")]
-    view_sdk: PathBuf,
+    /// what the views models write are compiled with: what `just wasm-sdk` builds
+    #[serde(default = "default_wasm_sdk")]
+    wasm_sdk: PathBuf,
 }
 
-fn default_view_sdk() -> PathBuf {
-    PathBuf::from("target/view-sdk")
+fn default_wasm_sdk() -> PathBuf {
+    PathBuf::from("target/wasm-sdk")
 }
 
 fn default_admin_port() -> u16 {
@@ -95,7 +95,7 @@ fn default_name() -> String {
 async fn main() -> anyhow::Result<()> {
     // reads RIGATONN_DATA_DIR, RIGATONN_HOST, RIGATONN_PORT, RIGATONN_MDNS, RIGATONN_NAME,
     // RIGATONN_ADMIN_PORT, RIGATONN_ADMIN_IROH, RIGATONN_ADMINS, RIGATONN_PUBLIC_URL and
-    // RIGATONN_VIEW_SDK
+    // RIGATONN_WASM_SDK
     let settings: Settings = envy::prefixed("RIGATONN_").from_env()?;
     let data_dir = settings.data_dir;
     std::fs::create_dir_all(&data_dir)?;
@@ -175,7 +175,7 @@ async fn main() -> anyhow::Result<()> {
             .map(|u| u.trim_end_matches('/').to_string())
             .unwrap_or_else(|| format!("http://{addr}")),
         llm: state.llm.clone(),
-        sdk: settings.view_sdk.clone(),
+        sdk: settings.wasm_sdk.clone(),
     });
     let listener = std::net::TcpListener::bind(admin_addr)?;
     tokio::spawn(dashboard::serve_http(listener, shared.clone()));

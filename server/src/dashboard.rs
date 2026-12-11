@@ -1731,8 +1731,8 @@ impl Dashboard {
     fn writer_card(&self, settings: &settings::Settings) -> Node {
         let model = match settings.ai.current() {
             _ if !self.shared.sdk.join("externs").exists() => format!(
-                "Views can't be compiled here yet: build the view SDK with `just view-sdk`, \
-                 and give the server its path in RIGATONN_VIEW_SDK (it looks in {}).",
+                "Views can't be compiled here yet: build the wasm SDK with `just wasm-sdk`, \
+                 and give the server its path in RIGATONN_WASM_SDK (it looks in {}).",
                 self.shared.sdk.display()
             ),
             Some(p) => format!("{} on {} writes it", p.model, p.name()),

@@ -397,9 +397,9 @@ mod tests {
     use super::*;
     use crate::compile::{self, Toolchain};
 
-    /// What `just view-sdk` builds, if it was run.
+    /// What `just wasm-sdk` builds, if it was run.
     fn toolchain() -> Option<Toolchain> {
-        let sdk = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/view-sdk");
+        let sdk = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/wasm-sdk");
         Toolchain::new(&sdk)
             .inspect_err(|err| eprintln!("skipped: {err}"))
             .ok()

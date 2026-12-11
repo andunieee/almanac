@@ -123,8 +123,8 @@ server-web:
 
 # Build the SDK servers compile views and programs with (the ones a model writes): the wasm32
 # rlibs of wasm_shared and its dependencies, the proc-macros they use, the crates modules may
-# name, and the rustc that built them. The server looks for it in RIGATONN_VIEW_SDK.
-view-sdk out="target/view-sdk":
+# name, and the rustc that built them. The server looks for it in RIGATONN_WASM_SDK.
+wasm-sdk out="target/wasm-sdk":
   #!/usr/bin/env bash
   set -euo pipefail
   rm -rf "{{out}}" && mkdir -p "{{out}}"
@@ -159,4 +159,4 @@ view-sdk out="target/view-sdk":
               f.write(f"{name}={file}\n")
   ' "{{out}}"
   rustc -vV > "{{out}}/rustc-version"
-  echo "view SDK in {{out}} ($(head -1 {{out}}/rustc-version)): $(cut -d= -f1 {{out}}/externs | sort -u | tr '\n' ' ')"
+  echo "wasm SDK in {{out}} ($(head -1 {{out}}/rustc-version)): $(cut -d= -f1 {{out}}/externs | sort -u | tr '\n' ' ')"

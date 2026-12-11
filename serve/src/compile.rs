@@ -1,7 +1,7 @@
 //! Turns a view or a program written as a single Rust file into a wasm module, with rustc and a
 //! prebuilt SDK, in a sandbox (from nostr-relay's relayd).
 //!
-//! The SDK (`just view-sdk` makes one) holds the wasm32 rlibs of `rigatonn_wasm_shared` and its
+//! The SDK (`just wasm-sdk` makes one) holds the wasm32 rlibs of `rigatonn_wasm_shared` and its
 //! dependencies, the proc-macros they use built for this machine, `externs` (the crates a
 //! module may name, `<crate>=<file>` a line) and the `rustc -vV` of the compiler that built
 //! them: rlibs only link with the exact rustc that made them, so it must compile modules too.
@@ -63,7 +63,7 @@ impl Toolchain {
         let sdk = std::path::absolute(sdk).map_err(Failed::new)?;
         if !sdk.join("externs").exists() {
             return Err(Failed::new(format!(
-                "there's no view SDK in {}: make one with `just view-sdk`",
+                "there's no wasm SDK in {}: make one with `just wasm-sdk`",
                 sdk.display()
             )));
         }
@@ -76,7 +76,7 @@ impl Toolchain {
 
     fn check_version(&self) -> Result<(), Failed> {
         let built_with = std::fs::read_to_string(self.sdk.join("rustc-version"))
-            .map_err(|e| Failed::new(format!("the view SDK has no rustc-version: {e}")))?;
+            .map_err(|e| Failed::new(format!("the wasm SDK has no rustc-version: {e}")))?;
         let output = Command::new(self.rustc())
             .arg("-vV")
             .output()
@@ -85,7 +85,7 @@ impl Toolchain {
         if ours.trim() != built_with.trim() {
             let first = |s: &str| s.lines().next().unwrap_or("").to_string();
             return Err(Failed::new(format!(
-                "the view SDK was built by {} but this rustc is {}: make it again with `just view-sdk`",
+                "the wasm SDK was built by {} but this rustc is {}: make it again with `just wasm-sdk`",
                 first(&built_with),
                 first(&ours)
             )));
@@ -209,9 +209,9 @@ fn scratch_dir() -> std::io::Result<PathBuf> {
 mod tests {
     use super::*;
 
-    /// What `just view-sdk` builds, if it was run.
+    /// What `just wasm-sdk` builds, if it was run.
     fn toolchain() -> Option<Toolchain> {
-        let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/view-sdk");
+        let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/wasm-sdk");
         match Toolchain::new(&sdk) {
             Ok(toolchain) => Some(toolchain),
             Err(err) => {
