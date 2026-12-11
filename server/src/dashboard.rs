@@ -23,6 +23,7 @@ use hypereffect::{
 };
 use hyperserve::{Identity, PublicKey, Session};
 use rigatonn_common::entry::to_hex;
+use rigatonn_serve::agent;
 use std::{
     collections::BTreeMap,
     path::Path,
@@ -60,7 +61,7 @@ enum Done {
         connect: bool,
         result: Result<Vec<String>, String>,
     },
-    Writer(writer::Event),
+    Writer(agent::Event),
 }
 
 /// Renderers waiting to be let in.
@@ -300,7 +301,7 @@ impl Dashboard {
     fn seen_now(&self) -> (u64, usize) {
         (
             self.shared.state.settings.generation(),
-            self.shared.state.library.list().len(),
+            self.shared.state.peer.library.list().len(),
         )
     }
 
@@ -398,7 +399,7 @@ impl Dashboard {
             vtree::text("title").variant("h1").text("rigatonn server"),
             vtree::text("subtitle").variant("caption").text(format!(
                 "{} · node {}",
-                self.shared.state.name, self.shared.state.node.node_id
+                self.shared.state.peer.name, self.shared.state.peer.node.node_id
             )),
             vtree::tabs("tabs").bind("tab").children([
                 vtree::tab("tab-server")
@@ -443,10 +444,10 @@ impl Dashboard {
             vtree::text("server-ticket-label").text("Its ticket, for peers to add it:"),
             vtree::text("server-ticket")
                 .variant("code")
-                .text(state.node.ticket()),
+                .text(state.peer.node.ticket()),
             vtree::text("ledgers-title").variant("h2").text("Ledgers"),
         ];
-        let ledgers = state.library.list();
+        let ledgers = state.peer.library.list();
         if ledgers.is_empty() {
             nodes.push(vtree::text("ledgers-none").text(
                 "None yet. Found one through the API, or make the server a member of one: it \
@@ -456,7 +457,7 @@ impl Dashboard {
         for ledger in ledgers {
             let config = ledger.config();
             let id = ledger.id.to_hex();
-            let leads = config.leader == *state.node.node_id.as_bytes();
+            let leads = config.leader == *state.peer.node.node_id.as_bytes();
             let programs: Vec<&str> = config.programs.iter().map(|p| p.name.as_str()).collect();
             nodes.push(
                 vtree::card(format!("ledger-{id}"))
@@ -487,7 +488,7 @@ impl Dashboard {
     fn ledger_options(&self, any: &str) -> (Value, Value) {
         let mut ledgers = vec![json!({ "value": "", "label": any })];
         let mut programs = vec![json!({ "value": "", "label": "Its first program" })];
-        for ledger in self.shared.state.library.list() {
+        for ledger in self.shared.state.peer.library.list() {
             let config = ledger.config();
             ledgers.push(json!({ "value": ledger.id.to_hex(), "label": config.name }));
             for program in &config.programs {
@@ -870,10 +871,7 @@ impl Dashboard {
         let k = view_key(&id);
         match result {
             Ok(()) => {
-                self.shared
-                    .state
-                    .views
-                    .keep(&self.shared.state.settings.get().views);
+                views::keep_used(&self.shared.state);
                 out.signal(json!({ "views": { &k: { "module": [], "result": feedback("success", "Saved.") } } }));
                 self.draw(out);
             }
@@ -935,10 +933,7 @@ impl Dashboard {
         });
         match result {
             Ok(()) => {
-                self.shared
-                    .state
-                    .views
-                    .keep(&self.shared.state.settings.get().views);
+                views::keep_used(&self.shared.state);
                 self.loaded.retain(|v| *v != id);
                 self.draw(out);
             }
@@ -1167,6 +1162,7 @@ impl Dashboard {
     fn ledger_names(&self) -> BTreeMap<String, String> {
         self.shared
             .state
+            .peer
             .library
             .list()
             .iter()
@@ -1866,7 +1862,8 @@ impl Dashboard {
                     Some((view.id.clone(), source)),
                 )
             };
-            let ledger = views::ledger_of(&state, &ledger).ok_or("Pick its ledger.")?;
+            let ledger =
+                views::ledger_of(&state.peer.library, &ledger).ok_or("Pick its ledger.")?;
             let program = views::program_of(&ledger, program.as_deref());
             Ok((
                 provider,
@@ -1893,9 +1890,22 @@ impl Dashboard {
             self.done.clone(),
             self.shared.sdk.clone(),
         );
-        tokio::spawn(writer::run(job, provider, llm, state, sdk, move |event| {
-            let _ = done.send(Done::Writer(event));
-        }));
+        let save = {
+            let state = state.clone();
+            move |saved: writer::Saved| save_written(&state, saved)
+        };
+        let views = state.views.clone();
+        tokio::spawn(writer::run(
+            job,
+            provider,
+            llm,
+            views,
+            sdk,
+            save,
+            move |event| {
+                let _ = done.send(Done::Writer(event));
+            },
+        ));
         self.draw(out);
     }
 
@@ -1910,15 +1920,16 @@ impl Dashboard {
                 connect,
                 result,
             } => self.models_listed(out, provider, connect, result),
-            Done::Writer(writer::Event::Said(text)) => {
+            Done::Writer(agent::Event::Used(_)) => {}
+            Done::Writer(agent::Event::Said(text)) => {
                 self.writing.push((false, text));
                 self.draw(out);
             }
-            Done::Writer(writer::Event::Step(text)) => {
+            Done::Writer(agent::Event::Step(text)) => {
                 self.writing.push((true, text));
                 self.draw(out);
             }
-            Done::Writer(writer::Event::Done(result)) => {
+            Done::Writer(agent::Event::Done(result)) => {
                 self.busy = false;
                 out.signal(match &result {
                     Ok(id) => {
@@ -1932,4 +1943,37 @@ impl Dashboard {
             }
         }
     }
+}
+
+/// Keeps a view the model wrote: a new one, for the users the admin picks until they say
+/// otherwise, or a new module for the one it revised.
+fn save_written(state: &AppState, saved: writer::Saved) -> Result<(), String> {
+    state.settings.change(|s| {
+        match s.views.iter_mut().find(|v| v.id == saved.id) {
+            Some(view) => {
+                view.kind = ViewKind::Wasm(saved.hash.clone());
+                if !saved.title.is_empty() {
+                    view.title = saved.title.clone();
+                }
+                for (name, value) in &saved.params {
+                    view.params.entry(name.clone()).or_insert(value.clone());
+                }
+            }
+            None => s.views.push(View {
+                id: saved.id.clone(),
+                kind: ViewKind::Wasm(saved.hash.clone()),
+                enabled: false,
+                title: saved.title.clone(),
+                ledger: Some(saved.ledger.clone()),
+                program: saved.program.clone(),
+                params: saved.params.clone(),
+                users: Some(Vec::new()),
+                link: None,
+                session_days: 7,
+            }),
+        }
+        Ok(())
+    })?;
+    views::keep_used(state);
+    Ok(())
 }

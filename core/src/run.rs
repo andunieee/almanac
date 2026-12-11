@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::io::Cursor;
 use std::ops::ControlFlow;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use wasmtime::{Caller, Engine, Linker, Module, StoreLimits, StoreLimitsBuilder};
 
 /// Instructions (roughly) a single entry may execute before it's aborted.
@@ -95,6 +96,9 @@ pub struct RunEnvironment<S: Store + 'static> {
     pub fuel_per_entry: u64,
     pub snapshot_interval: u64,
     pub max_snapshots: usize,
+    /// the fuel its programs have burned on entries since it was opened, for hosts that charge
+    /// for it: shared, so they can read it without waiting for the environment
+    fuel_spent: Arc<AtomicU64>,
 }
 
 impl<S: Store + 'static> std::fmt::Debug for RunEnvironment<S> {
@@ -583,6 +587,34 @@ fn check_time(id: EntryId, until: Option<u64>) -> Result<(), RunError> {
     }
 }
 
+/// How many bytes each table of a store holds, keys and values.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct TableSizes {
+    /// every version of every entry, and the index of them by entry
+    pub log: u64,
+    /// the programs' states, and their snapshots
+    pub state: u64,
+    pub meta: u64,
+}
+
+/// What `db` holds, table by table. Reads every row, in one read transaction.
+pub fn table_sizes<S: Store>(db: &S) -> anyhow::Result<TableSizes> {
+    let txn = db.read()?;
+    let size = |table| {
+        let mut bytes = 0u64;
+        txn.visit(table, &[], &mut |k, v| {
+            bytes += (k.len() + v.len()) as u64;
+            ControlFlow::Continue(())
+        })
+        .map(|()| bytes)
+    };
+    Ok(TableSizes {
+        log: size(Table::Log)? + size(Table::Entries)?,
+        state: size(Table::State)? + size(Table::Snapshots)?,
+        meta: size(Table::Meta)?,
+    })
+}
+
 pub fn now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -898,6 +930,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
             fuel_per_entry: DEFAULT_FUEL_PER_ENTRY,
             snapshot_interval: DEFAULT_SNAPSHOT_INTERVAL,
             max_snapshots: DEFAULT_MAX_SNAPSHOTS,
+            fuel_spent: Arc::default(),
         };
         env.save_chain(&chain)?;
         env.chain = chain;
@@ -930,6 +963,17 @@ impl<S: Store + 'static> RunEnvironment<S> {
         }
         txn.commit()?;
         Ok(())
+    }
+
+    /// The fuel its programs have burned on entries since it was opened, counting up: shared,
+    /// so it can be read while the environment is busy.
+    pub fn fuel_meter(&self) -> Arc<AtomicU64> {
+        self.fuel_spent.clone()
+    }
+
+    /// Its store, to read apart from the environment (see [`table_sizes`]).
+    pub fn shared_db(&self) -> Arc<S> {
+        self.db.clone()
     }
 
     pub fn peer(&self) -> PeerPrefix {
@@ -1957,6 +2001,9 @@ impl<S: Store + 'static> RunEnvironment<S> {
         );
         wasm.limiter(|data| &mut data.limits);
         let result = self.execute_in(&mut wasm, &self.programs[program].module, entry);
+        // what it burned, whatever came of it: replays and checks burn it too
+        let spent = self.fuel_per_entry - wasm.get_fuel().unwrap_or(0);
+        self.fuel_spent.fetch_add(spent, Ordering::Relaxed);
 
         let mut data = wasm.into_data();
         self.base = data.base;
@@ -2171,6 +2218,26 @@ mod tests {
 
     fn state<S: Store>(env: &RunEnvironment<S>) -> serde_json::Value {
         env.state_json(&PROGRAM, "").unwrap()
+    }
+
+    #[test]
+    fn meters_the_fuel_burned_and_the_bytes_kept() {
+        let mut env = env(1);
+        let meter = env.fuel_meter();
+        let before = table_sizes(env.db()).unwrap();
+        assert_eq!(meter.load(Ordering::Relaxed), 0);
+
+        env.store_log(vec![remote(100, "a")], REMOTE).unwrap();
+        env.catch_up().unwrap();
+        let once = meter.load(Ordering::Relaxed);
+        assert!(once > 0);
+        // a backdated entry replays the one after it, which burns fuel again
+        env.store_log(vec![remote(50, "b")], REMOTE).unwrap();
+        env.catch_up().unwrap();
+        assert!(meter.load(Ordering::Relaxed) >= 3 * once);
+
+        let after = table_sizes(&*env.shared_db()).unwrap();
+        assert!(after.log > before.log && after.state > before.state);
     }
 
     #[test]

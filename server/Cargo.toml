@@ -9,10 +9,11 @@ anyhow = { workspace = true }
 axum = "0.8"
 envy = "0.4"
 maud = "0.26"
-rand = "0.8"
 rigatonn = { path = "../core" }
 rigatonn_common = { path = "../common" }
 rigatonn_node = { path = "../node" }
+# what it serves, which other servers serve too
+rigatonn_serve = { path = "../serve" }
 iroh = "1.3"
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
@@ -21,17 +22,9 @@ tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 hyperserve = { version = "0.1", features = ["iroh"] }
 hypereffect = "0.8"
 argon2 = "0.5"
-base64 = "0.22"
-hmac = "0.12"
-sha2 = "0.10"
-url = "2"
 futures-util = "0.3"
 # talks to the LLM providers
 rigatonn_llm = { path = "../llm" }
-
-[target.'cfg(target_os = "linux")'.dependencies]
-# the sandbox views are compiled in
-libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3"

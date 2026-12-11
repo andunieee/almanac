@@ -21,11 +21,7 @@ mod ai;
 mod api;
 mod ask;
 mod assets;
-mod compile;
 mod dashboard;
-mod errors;
-#[cfg(target_os = "linux")]
-mod sandbox;
 mod settings;
 mod views;
 mod web;
@@ -125,15 +121,17 @@ async fn main() -> anyhow::Result<()> {
 
     let state = Arc::new(api::AppState {
         settings: Arc::new(settings::Store::open(&data_dir)?),
-        views: views::Views::new(&data_dir)?,
+        views: Arc::new(rigatonn_serve::views::Views::new(&data_dir.join("views"))?),
         asks: ask::Asks::default(),
         llm: Arc::new(ai::llm::Client::new("rigatonn-server")),
         admin_port: settings.admin_port,
-        name: settings.name,
+        peer: rigatonn_serve::ledgers::Peer {
+            library,
+            node,
+            name: settings.name,
+        },
         peers_path: data_dir.join("peers"),
         data_dir,
-        library,
-        node,
     });
     let settings_store = state.settings.clone();
     for key in settings
@@ -186,9 +184,9 @@ async fn main() -> anyhow::Result<()> {
     }
 
     for peer in state.saved_peers() {
-        state.node.cmd_tx.send(net::Cmd::Connect { peer }).ok();
+        state.peer.node.cmd_tx.send(net::Cmd::Connect { peer }).ok();
     }
-    println!("iroh node id: {}", state.node.node_id);
+    println!("iroh node id: {}", state.peer.node.node_id);
 
     let app = Router::new()
         .route("/", get(web::index))

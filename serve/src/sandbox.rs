@@ -1,7 +1,8 @@
-//! Confines the rustc that compiles a view (from nostr-relay's relayd): Landlock keeps it to
+//! Confines the rustc that compiles a module (from nostr-relay's relayd): Landlock keeps it to
 //! the toolchain, the SDK and its own work directory with no network, rlimits bound its cpu
-//! time and output, and it can't gain privileges. A view's source can read files at compile
-//! time (`include_str!`), so without this one written by a model could read the server's keys.
+//! time and output, and it can't gain privileges. A module's source can read files at compile
+//! time (`include_str!`), so without this one written by a model (or anyone a server compiles
+//! for) could read the server's keys.
 //!
 //! Everything that allocates happens before the fork: the child only makes raw syscalls.
 
@@ -81,7 +82,7 @@ impl Sandbox {
         };
         if abi < MIN_ABI {
             return Err(io::Error::other(format!(
-                "compiling views needs Landlock ABI {MIN_ABI} (linux 6.7) or newer, this kernel has {}",
+                "compiling modules needs Landlock ABI {MIN_ABI} (linux 6.7) or newer, this kernel has {}",
                 if abi < 0 {
                     "none".to_string()
                 } else {

@@ -121,9 +121,9 @@ server-web:
     -e 's#("", "pkg", "hyperb-web", "hyperb-web_bg")#("/admin", "pkg", "hyperb-web", "hyperb-web_bg")#' "$out/admin/index.html"
   ls -R "$out" | head -20
 
-# Build the SDK the server compiles views with (the ones its admins have a model write): the
-# wasm32 rlibs of wasm_shared and its dependencies, the proc-macros they use, the crates views
-# may name, and the rustc that built them. The server looks for it in RIGATONN_VIEW_SDK.
+# Build the SDK servers compile views and programs with (the ones a model writes): the wasm32
+# rlibs of wasm_shared and its dependencies, the proc-macros they use, the crates modules may
+# name, and the rustc that built them. The server looks for it in RIGATONN_VIEW_SDK.
 view-sdk out="target/view-sdk":
   #!/usr/bin/env bash
   set -euo pipefail
@@ -132,8 +132,8 @@ view-sdk out="target/view-sdk":
   python3 -I -c '
   import json, os, shutil, sys
   out = sys.argv[1]
-  # the crates a view may use, by their names in its source
-  wanted = {"rigatonn_wasm_shared", "rigatonn_common", "serde", "serde_json", "rmpv", "log", "anyhow"}
+  # the crates a module may use, by their names in its source
+  wanted = {"rigatonn_wasm_shared", "rigatonn_common", "serde", "serde_json", "rmpv", "rmp_serde", "log"}
   externs = {}
   for line in sys.stdin:
       msg = json.loads(line)

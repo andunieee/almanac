@@ -6915,22 +6915,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "rigatonn_server"
+name = "rigatonn_serve"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "argon2",
  "axum",
  "base64 0.22.1",
- "envy",
- "futures-util",
- "gethostname",
  "hmac",
- "hypereffect 0.8.0",
- "hyperserve",
- "iroh",
  "libc",
- "maud",
  "rand 0.8.7",
  "rigatonn",
  "rigatonn_common",
@@ -6942,6 +6934,31 @@ dependencies = [
  "tempfile",
  "tokio",
  "url",
+]
+
+[[package]]
+name = "rigatonn_server"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "argon2",
+ "axum",
+ "envy",
+ "futures-util",
+ "gethostname",
+ "hypereffect 0.8.0",
+ "hyperserve",
+ "iroh",
+ "maud",
+ "rigatonn",
+ "rigatonn_common",
+ "rigatonn_llm",
+ "rigatonn_node",
+ "rigatonn_serve",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

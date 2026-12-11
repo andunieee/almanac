@@ -1,6 +1,6 @@
 //! The server's page: a few lines of text saying what it is and where to go from here.
 
-use crate::{api::AppState, assets, errors::ApiError};
+use crate::{api::AppState, assets};
 use axum::{
     extract::{Path, RawQuery, State as AxumState},
     http::{HeaderMap, header},
@@ -8,12 +8,13 @@ use axum::{
 };
 use maud::{DOCTYPE, html};
 use rigatonn_common::entry::to_hex;
+use rigatonn_serve::ApiError;
 use std::sync::Arc;
 
 pub(crate) async fn index(
     AxumState(state): AxumState<Arc<AppState>>,
 ) -> Result<Html<String>, ApiError> {
-    let ledgers = state.library.list();
+    let ledgers = state.peer.library.list();
     let data_dir = state.data_dir.display();
     let markup = html! {
         (DOCTYPE)
@@ -26,15 +27,15 @@ pub(crate) async fn index(
             }
             body {
                 h1 { "rigatonn server" }
-                p { "node id" br; (state.node.node_id) }
-                p { "ticket" br; (state.node.ticket()) }
+                p { "node id" br; (state.peer.node.node_id) }
+                p { "ticket" br; (state.peer.node.ticket()) }
                 p { "ledgers" }
                 ul {
                     @for ledger in &ledgers {
                         @let config = ledger.config();
                         li {
                             (ledger.name()) " · " (ledger.id) br;
-                            @if config.leader == *state.node.node_id.as_bytes() {
+                            @if config.leader == *state.peer.node.node_id.as_bytes() {
                                 "led by this server"
                             } @else {
                                 "led by " (to_hex(&config.leader))

@@ -7,8 +7,6 @@ use argon2::{
     Argon2, PasswordHash, PasswordHasher, PasswordVerifier,
     password_hash::{SaltString, rand_core::OsRng as PasswordRng},
 };
-use rand::{RngCore, rngs::OsRng};
-use rigatonn_common::entry::to_hex;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -169,11 +167,7 @@ pub fn valid_view_id(id: &str) -> bool {
         && !id.starts_with('-')
 }
 
-pub fn random_hex(bytes: usize) -> String {
-    let mut buf = vec![0u8; bytes];
-    OsRng.fill_bytes(&mut buf);
-    to_hex(&buf)
-}
+pub use rigatonn_serve::random_hex;
 
 pub fn hash_password(password: &str) -> Result<String, String> {
     let salt = SaltString::generate(&mut PasswordRng);

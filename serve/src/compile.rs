@@ -1,10 +1,10 @@
-//! Turns a view written as a single Rust file into a wasm module, with rustc and a prebuilt
-//! SDK, in a sandbox (from nostr-relay's relayd).
+//! Turns a view or a program written as a single Rust file into a wasm module, with rustc and a
+//! prebuilt SDK, in a sandbox (from nostr-relay's relayd).
 //!
 //! The SDK (`just view-sdk` makes one) holds the wasm32 rlibs of `rigatonn_wasm_shared` and its
-//! dependencies, the proc-macros they use built for this machine, `externs` (the crates a view
-//! may name, `<crate>=<file>` a line) and the `rustc -vV` of the compiler that built them: rlibs
-//! only link with the exact rustc that made them, so it must compile views too.
+//! dependencies, the proc-macros they use built for this machine, `externs` (the crates a
+//! module may name, `<crate>=<file>` a line) and the `rustc -vV` of the compiler that built
+//! them: rlibs only link with the exact rustc that made them, so it must compile modules too.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -20,7 +20,7 @@ pub struct Toolchain {
     sdk: PathBuf,
 }
 
-/// Why a view didn't compile, and what rustc said about it.
+/// Why a module didn't compile, and what rustc said about it.
 #[derive(Debug)]
 pub struct Failed {
     pub reason: String,
@@ -93,7 +93,7 @@ impl Toolchain {
         Ok(())
     }
 
-    /// `(crate, file)` of the crates a view may use.
+    /// `(crate, file)` of the crates a module may use.
     fn externs(&self) -> Result<Vec<(String, PathBuf)>, Failed> {
         let list = std::fs::read_to_string(self.sdk.join("externs")).map_err(Failed::new)?;
         Ok(list
@@ -104,11 +104,12 @@ impl Toolchain {
     }
 }
 
-/// Compiles `code`, a view's whole source, into a wasm module. Blocks while rustc runs.
-pub fn view(code: &str, toolchain: &Toolchain) -> Result<Vec<u8>, Failed> {
+/// Compiles `code`, a view's or a program's whole source, into a wasm module. Blocks while
+/// rustc runs.
+pub fn module(code: &str, toolchain: &Toolchain) -> Result<Vec<u8>, Failed> {
     if !cfg!(target_os = "linux") {
         return Err(Failed::new(
-            "views are only compiled on linux, where rustc can be sandboxed",
+            "modules are only compiled on linux, where rustc can be sandboxed",
         ));
     }
     toolchain.check_version()?;
@@ -126,8 +127,8 @@ fn compile_in(
     externs: &[(String, PathBuf)],
 ) -> Result<Vec<u8>, Failed> {
     // the compiler sees this one file, never the directory it came from
-    std::fs::write(work.join("view.rs"), code).map_err(Failed::new)?;
-    let module = work.join("view.wasm");
+    std::fs::write(work.join("module.rs"), code).map_err(Failed::new)?;
+    let module = work.join("module.wasm");
     let diagnostics = work.join("diagnostics");
     let stderr = std::fs::File::create(&diagnostics).map_err(Failed::new)?;
 
@@ -144,7 +145,7 @@ fn compile_in(
             "--crate-type",
             "cdylib",
             "--crate-name",
-            "view",
+            "module",
             "--error-format",
             "short",
         ])
@@ -161,7 +162,7 @@ fn compile_in(
         cmd.arg("--extern")
             .arg(format!("{name}={}", path.display()));
     }
-    cmd.arg(work.join("view.rs")).arg("-o").arg(&module);
+    cmd.arg(work.join("module.rs")).arg("-o").arg(&module);
 
     #[cfg(target_os = "linux")]
     let sandbox = crate::sandbox::Sandbox::new(&[&toolchain.sysroot, &toolchain.sdk], work)
@@ -196,9 +197,9 @@ fn compile_in(
 /// A fresh directory under `$TMPDIR`.
 fn scratch_dir() -> std::io::Result<PathBuf> {
     let dir = std::env::temp_dir().join(format!(
-        "rigatonn-view-{}-{}",
+        "rigatonn-module-{}-{}",
         std::process::id(),
-        crate::settings::random_hex(6)
+        crate::random_hex(6)
     ));
     std::fs::create_dir_all(&dir)?;
     Ok(dir)
@@ -221,7 +222,7 @@ mod tests {
     }
 
     #[test]
-    fn compiles_views_and_says_why_not() {
+    fn compiles_modules_and_says_why_not() {
         let Some(toolchain) = toolchain() else {
             return;
         };
@@ -235,15 +236,15 @@ mod tests {
             }
             view_app!(hello);
         "#;
-        let wasm = view(code, &toolchain).unwrap();
+        let wasm = module(code, &toolchain).unwrap();
         let host = rigatonn::ViewHost::new().unwrap();
         host.compile(&wasm).unwrap();
 
-        let failed = view("fn main() { let x: u8 = \"no\"; }", &toolchain).unwrap_err();
+        let failed = module("fn main() { let x: u8 = \"no\"; }", &toolchain).unwrap_err();
         assert!(failed.diagnostics.contains("mismatched types"), "{failed}");
 
         // the source can't read what's outside the sandbox
-        let snooping = view(
+        let snooping = module(
             r#"const KEY: &str = include_str!("/etc/hostname");"#,
             &toolchain,
         )

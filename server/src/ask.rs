@@ -149,7 +149,7 @@ pub async fn serve(
             if view.ledger.as_ref().is_some_and(|l| *l != ledger) {
                 return failed(StatusCode::FORBIDDEN, "This view isn't about that ledger.");
             }
-            let Some(ledger) = views::ledger_of(state, &ledger) else {
+            let Some(ledger) = views::ledger_of(&state.peer.library, &ledger) else {
                 return failed(StatusCode::NOT_FOUND, "No such ledger.");
             };
             let Some(provider) = provider_of(state, view) else {

@@ -237,6 +237,15 @@ pub struct Tool {
 pub struct Reply {
     pub text: String,
     pub calls: Vec<Call>,
+    /// what the request took, as the provider counts it (zero when it doesn't say)
+    pub usage: Usage,
+}
+
+/// The tokens a request read and wrote.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Usage {
+    pub input: u64,
+    pub output: u64,
 }
 
 pub struct Client {
@@ -478,7 +487,11 @@ mod openai {
                 }
             })
             .collect();
-        Ok(Reply { text, calls })
+        let usage = Usage {
+            input: body["usage"]["prompt_tokens"].as_u64().unwrap_or(0),
+            output: body["usage"]["completion_tokens"].as_u64().unwrap_or(0),
+        };
+        Ok(Reply { text, calls, usage })
     }
 }
 
@@ -574,7 +587,21 @@ mod anthropic {
                 _ => {}
             }
         }
-        Ok(Reply { text, calls })
+        let usage = &body["usage"];
+        // what was read from the cache, or written to it, was read too
+        let input = [
+            "input_tokens",
+            "cache_read_input_tokens",
+            "cache_creation_input_tokens",
+        ]
+        .iter()
+        .filter_map(|n| usage[n].as_u64())
+        .sum();
+        let usage = Usage {
+            input,
+            output: usage["output_tokens"].as_u64().unwrap_or(0),
+        };
+        Ok(Reply { text, calls, usage })
     }
 }
 
@@ -622,8 +649,15 @@ mod tests {
         let reply = openai::reply(json!({"choices":[{"message":{"content":null,"tool_calls":[
             {"id":"x","type":"function","function":{"name":"count_events","arguments":"{\"relay\":\"a\"}"}},
             {"type":"function","function":{"name":"system_status","arguments":""}}
-        ]}}]}))
+        ]}}],"usage":{"prompt_tokens":120,"completion_tokens":7}}))
         .unwrap();
+        assert_eq!(
+            reply.usage,
+            Usage {
+                input: 120,
+                output: 7
+            }
+        );
         assert_eq!(reply.calls[0].arguments, json!({"relay":"a"}));
         assert_eq!(reply.calls[1].id, "call_1");
         assert_eq!(reply.calls[1].arguments, json!({}));
@@ -639,6 +673,19 @@ mod tests {
         assert_eq!(last[0]["type"], "tool_result");
         assert_eq!(last[1]["text"], "and now?");
         assert_eq!(messages[1]["content"][0]["type"], "tool_use");
+
+        let reply = anthropic::reply(json!({
+            "content": [{"type": "text", "text": "hi"}],
+            "usage": {"input_tokens": 10, "cache_read_input_tokens": 90, "output_tokens": 3},
+        }))
+        .unwrap();
+        assert_eq!(
+            reply.usage,
+            Usage {
+                input: 100,
+                output: 3
+            }
+        );
     }
 
     #[test]

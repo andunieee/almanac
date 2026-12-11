@@ -93,6 +93,16 @@ impl ViewHost {
         source: impl ViewSource,
         request: &ViewRequest,
     ) -> Result<ViewResponse, ViewError> {
+        self.run_metered(view, source, request).0
+    }
+
+    /// [`ViewHost::run`], saying too how much fuel the view burned, whether it answered or not.
+    pub fn run_metered(
+        &self,
+        view: &ViewModule,
+        source: impl ViewSource,
+        request: &ViewRequest,
+    ) -> (Result<ViewResponse, ViewError>, u64) {
         let mut store = wasmtime::Store::new(
             &self.engine,
             ViewData {
@@ -106,11 +116,13 @@ impl ViewHost {
             },
         );
         store.limiter(|data| &mut data.limits);
-        store
-            .set_fuel(self.fuel)
-            .map_err(|e| ViewError::Failed(format!("{e:#}")))?;
-        let encoded =
-            rmp_serde::to_vec_named(request).map_err(|e| ViewError::Failed(e.to_string()))?;
+        if let Err(err) = store.set_fuel(self.fuel) {
+            return (Err(ViewError::Failed(format!("{err:#}"))), 0);
+        }
+        let encoded = match rmp_serde::to_vec_named(request) {
+            Ok(encoded) => encoded,
+            Err(err) => return (Err(ViewError::Failed(err.to_string())), 0),
+        };
         let result = (|| {
             let instance = linker(&self.engine)?.instantiate(&mut store, &view.0)?;
             instance
@@ -126,19 +138,21 @@ impl ViewHost {
                 .get_typed_func::<(i32, i32), ()>(&mut store, VIEW_EXPORT)?
                 .call(&mut store, (ptr, encoded.len() as i32))
         })();
+        let spent = self.fuel - store.get_fuel().unwrap_or(0);
         let data = store.data_mut();
         if let Some(err) = data.source_error.take() {
-            return Err(ViewError::Source(err));
+            return (Err(ViewError::Source(err)), spent);
         }
         if let Err(err) = result {
-            return Err(ViewError::Failed(format!("{err:#}")));
+            return (Err(ViewError::Failed(format!("{err:#}"))), spent);
         }
-        data.response.take().ok_or_else(|| {
+        let response = data.response.take().ok_or_else(|| {
             ViewError::Failed(match data.errors.join("; ") {
                 errors if errors.is_empty() => "it didn't answer".to_string(),
                 errors => errors,
             })
-        })
+        });
+        (response, spent)
     }
 }
 
@@ -293,6 +307,8 @@ mod tests {
 
         let module = host.compile(&view(&respond, &encoded)).unwrap();
         assert_eq!(host.run(&module, Nothing, &request).unwrap(), answer);
+        let (answered, spent) = host.run_metered(&module, Nothing, &request);
+        assert!(answered.is_ok() && spent > 0 && spent < host.fuel);
 
         let silent = host.compile(&view("", &encoded)).unwrap();
         assert!(matches!(
@@ -303,10 +319,9 @@ mod tests {
         // it runs out of fuel
         host.fuel = 1_000_000;
         let endless = host.compile(&view("(loop (br 0))", &encoded)).unwrap();
-        assert!(matches!(
-            host.run(&endless, Nothing, &request),
-            Err(ViewError::Failed(_))
-        ));
+        let (answered, spent) = host.run_metered(&endless, Nothing, &request);
+        assert!(matches!(answered, Err(ViewError::Failed(_))));
+        assert_eq!(spent, host.fuel);
 
         assert!(matches!(
             host.compile(b"\0asm\x01\0\0\0"),

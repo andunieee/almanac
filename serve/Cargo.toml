@@ -1,0 +1,28 @@
+[package]
+name = "rigatonn_serve"
+version.workspace = true
+edition.workspace = true
+description = "What a server peer serves, for servers to share: the HTTP API's ledger operations, views and who may open them, compiling Rust into programs and views, and models that write them"
+
+[dependencies]
+anyhow = { workspace = true }
+axum = "0.8"
+base64 = "0.22"
+hmac = "0.12"
+rand = "0.8"
+rigatonn = { path = "../core" }
+rigatonn_common = { path = "../common" }
+rigatonn_llm = { path = "../llm" }
+rigatonn_node = { path = "../node" }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+sha2 = "0.10"
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+url = "2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# the sandbox Rust is compiled in
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
