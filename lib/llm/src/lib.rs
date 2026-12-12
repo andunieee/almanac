@@ -1,12 +1,17 @@
-//! The models the server's dashboard assistant and the app's dictation use (from nostr-relay's
-//! relayd): which provider, how to reach it, and one request with tools. Most providers speak
-//! OpenAI's chat completions, Anthropic speaks its messages API. The server keeps its providers
-//! in `server.json`, the app its one in its data.
+//! The models peers use (from nostr-relay's relayd): accounts with providers, which model each
+//! use takes from them ([`Ai`]), and one request with tools. Most providers speak OpenAI's chat
+//! completions, Anthropic speaks its messages API. The server keeps its [`Ai`] in `server.json`,
+//! the app in its data, and ledgers' leaders may share accounts with their members.
 
 use std::{sync::Arc, time::Duration};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+mod pool;
+
+pub use pool::{Ai, Listed, Pick, Shared, Use};
+pub use rigatonn_common::ai::{Account, Wire};
 
 /// a model thinking through a long reply with many tools takes a while
 const TIMEOUT: Duration = Duration::from_secs(300);
@@ -17,25 +22,6 @@ const ANTHROPIC_VERSION: &str = "2023-06-01";
 const MAX_ERROR: usize = 600;
 /// OpenCode asks for one per conversation, the same on every request of it
 const OPENCODE_SESSION: &str = "x-opencode-session";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Wire {
-    /// `POST <base>/chat/completions`, `GET <base>/models`, a bearer key
-    OpenAi,
-    /// `POST <base>/messages`, `GET <base>/models`, an `x-api-key`
-    Anthropic,
-}
-
-impl Wire {
-    pub fn parse(s: &str) -> Option<Wire> {
-        match s {
-            "openai" => Some(Wire::OpenAi),
-            "anthropic" => Some(Wire::Anthropic),
-            _ => None,
-        }
-    }
-}
 
 pub struct Preset {
     pub id: &'static str,
@@ -153,6 +139,52 @@ pub fn preset(id: &str) -> Option<&'static Preset> {
     PRESETS.iter().find(|p| p.id == id)
 }
 
+/// More APIs known to speak OpenAI's chat completions (and list their models), to suggest for
+/// `custom`: what they're called, and their base URL.
+pub const COMPATIBLE: &[(&str, &str)] = &[
+    ("PayPerQ (ppq.ai)", "https://api.ppq.ai/v1"),
+    ("OpenRouter", "https://openrouter.ai/api/v1"),
+    ("OpenCode Zen", "https://opencode.ai/zen/v1"),
+    ("OpenCode Go", "https://opencode.ai/inference/go/v1"),
+    ("Requesty", "https://router.requesty.ai/v1"),
+    ("Fireworks", "https://api.fireworks.ai/inference/v1"),
+    ("Cerebras", "https://api.cerebras.ai/v1"),
+    ("DeepInfra", "https://api.deepinfra.com/v1/openai"),
+    ("Hyperbolic", "https://api.hyperbolic.xyz/v1"),
+    ("SambaNova", "https://api.sambanova.ai/v1"),
+    ("Chutes", "https://llm.chutes.ai/v1"),
+    ("Venice", "https://api.venice.ai/api/v1"),
+    ("Moonshot (Kimi)", "https://api.moonshot.ai/v1"),
+    ("Z.ai (GLM)", "https://api.z.ai/api/paas/v4"),
+    (
+        "Alibaba Cloud (Qwen)",
+        "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+    ),
+    ("LM Studio (on this machine)", "http://127.0.0.1:1234/v1"),
+    (
+        "llama.cpp server (on this machine)",
+        "http://127.0.0.1:8080/v1",
+    ),
+    ("vLLM (on this machine)", "http://127.0.0.1:8000/v1"),
+];
+
+/// The preset's name, or the host of an API of no preset.
+pub fn provider_name(preset_id: &str, base_url: &str) -> String {
+    match preset(preset_id) {
+        Some(preset) if preset.id != "custom" => preset.name.to_string(),
+        _ => reqwest::Url::parse(base_url)
+            .ok()
+            .and_then(|url| {
+                let host = url.host_str()?.to_string();
+                Some(
+                    url.port()
+                        .map_or(host.clone(), |port| format!("{host}:{port}")),
+                )
+            })
+            .unwrap_or_else(|| base_url.to_string()),
+    }
+}
+
 /// a provider the assistant can use: where it is, its key, and the model picked for it
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Provider {
@@ -171,19 +203,7 @@ pub struct Provider {
 impl Provider {
     /// the preset's name, or the host of an API of no preset
     pub fn name(&self) -> String {
-        match preset(&self.provider) {
-            Some(preset) if preset.id != "custom" => preset.name.to_string(),
-            _ => reqwest::Url::parse(&self.base_url)
-                .ok()
-                .and_then(|url| {
-                    let host = url.host_str()?.to_string();
-                    Some(
-                        url.port()
-                            .map_or(host.clone(), |port| format!("{host}:{port}")),
-                    )
-                })
-                .unwrap_or_else(|| self.base_url.clone()),
-        }
+        provider_name(&self.provider, &self.base_url)
     }
 
     /// the models to pick from: the listed ones, and the one picked even if it isn't listed

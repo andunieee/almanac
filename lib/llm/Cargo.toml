@@ -12,3 +12,5 @@ serde_json = { workspace = true }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 webpki-roots = "1"
+rigatonn_common = { path = "../common" }
+getrandom = "0.3"
