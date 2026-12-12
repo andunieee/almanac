@@ -7566,6 +7566,7 @@ dependencies = [
  "rigatonn",
  "rigatonn_common",
  "rigatonn_node",
+ "rigatonn_write",
  "rmp-serde",
  "rmpv",
  "serde",
@@ -7653,12 +7654,12 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "hmac",
- "libc",
  "rand 0.8.7",
  "rigatonn",
  "rigatonn_common",
  "rigatonn_llm",
  "rigatonn_node",
+ "rigatonn_write",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -7731,6 +7732,24 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "rigatonn_write"
+version = "0.1.0"
+dependencies = [
+ "hypereffect 0.8.0",
+ "libc",
+ "rand 0.8.7",
+ "rigatonn",
+ "rigatonn_common",
+ "rigatonn_llm",
+ "rigatonn_node",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "url",
 ]
 
 [[package]]

@@ -3,13 +3,12 @@
 //! entries and on a ledger's real ones, and save it.
 
 use crate::{
+    Draft, LedgerStore,
     agent::{self, Event, Tooled, blocking},
+    compile_tool, first_error,
     llm::{Call, Client, Provider, Tool},
-    writer::{compile_source, first_error},
 };
-use rigatonn::{
-    Author, Config, MdbxStore, MemStore, Member, ModuleHash, Modules, Query, RunEnvironment,
-};
+use rigatonn::{Author, Config, MemStore, Member, ModuleHash, Modules, Query, RunEnvironment};
 use rigatonn_common::{
     entry::{Entry, EntryId, PeerPrefix},
     rmp_json,
@@ -126,7 +125,7 @@ pub fn try_entries(wasm: &[u8], entries: &[TryEntry]) -> Result<Tried, String> {
 }
 
 /// The live entries of `ledger`, oldest first, to try a state module on.
-pub fn entries_of(ledger: &Ledger<MdbxStore>) -> Result<Vec<TryEntry>, String> {
+pub fn entries_of<S: LedgerStore>(ledger: &Ledger<S>) -> Result<Vec<TryEntry>, String> {
     let entries = ledger
         .env()
         .entries(Query::ALL)
@@ -146,13 +145,13 @@ pub fn entries_of(ledger: &Ledger<MdbxStore>) -> Result<Vec<TryEntry>, String> {
 }
 
 /// What to write.
-pub struct Job {
+pub struct Job<S: LedgerStore> {
     /// what was asked for
     pub ask: String,
     /// the source to change; a new state module otherwise
     pub revise: Option<String>,
     /// the ledger it's for, whose entries it's tried on, if it's for one already
-    pub ledger: Option<Arc<Ledger<MdbxStore>>>,
+    pub ledger: Option<Arc<Ledger<S>>>,
     /// the fuel its tries burn, for the server to charge
     pub fuel: Arc<AtomicU64>,
 }
@@ -163,14 +162,8 @@ pub struct Saved {
     pub wasm: Vec<u8>,
 }
 
-/// What the model has made so far.
-struct Draft {
-    source: String,
-    wasm: Option<Vec<u8>>,
-}
-
-struct Writer<'a, F> {
-    job: &'a Job,
+struct Writer<'a, S: LedgerStore, F> {
+    job: &'a Job<S>,
     sdk: PathBuf,
     draft: Draft,
     save: F,
@@ -179,8 +172,8 @@ struct Writer<'a, F> {
 /// Has the model write the state module `job` asks for, telling `events` how it goes. `save` does
 /// what's to be done with it once the model saves it (founding a ledger with it, or changing
 /// a ledger's state module), and says what it made.
-pub async fn run(
-    job: Job,
+pub async fn run<S: LedgerStore>(
+    job: Job<S>,
     provider: Provider,
     client: Arc<Client>,
     sdk: PathBuf,
@@ -204,10 +197,7 @@ pub async fn run(
     let mut writer = Writer {
         job: &job,
         sdk,
-        draft: Draft {
-            source: String::new(),
-            wasm: None,
-        },
+        draft: Draft::default(),
         save,
     };
     let _ = agent::run(
@@ -224,17 +214,10 @@ pub async fn run(
 
 fn tools() -> Vec<Tool> {
     vec![
-        Tool {
-            name: "compile",
-            description: "Compiles the program's whole source, one Rust file. Says what rustc \
-                said when it doesn't compile; when it does, it's what `try_entries`, \
-                `try_ledger` and `save` use.",
-            parameters: json!({
-                "type": "object",
-                "properties": { "source": { "type": "string" } },
-                "required": ["source"],
-            }),
-        },
+        compile_tool(
+            "Compiles the program's whole source, one Rust file. Says what rustc said when it \
+             doesn't compile; when it does, it's what `try_entries`, `try_ledger` and `save` use.",
+        ),
         Tool {
             name: "try_entries",
             description: "Runs the program compiled last over these entries, in order, in a \
@@ -273,7 +256,9 @@ fn tools() -> Vec<Tool> {
     ]
 }
 
-impl<F: Fn(Saved) -> Result<String, String> + Send> agent::Tools for Writer<'_, F> {
+impl<S: LedgerStore, F: Fn(Saved) -> Result<String, String> + Send> agent::Tools
+    for Writer<'_, S, F>
+{
     fn tools(&self) -> Vec<Tool> {
         tools()
     }
@@ -283,26 +268,10 @@ impl<F: Fn(Saved) -> Result<String, String> + Send> agent::Tools for Writer<'_, 
         match call.name.as_str() {
             "compile" => {
                 let source = args["source"].as_str().unwrap_or_default().to_string();
-                let compiled = compile_source(&source, &self.sdk).await;
-                self.draft.source = source;
-                match compiled {
-                    Ok(wasm) => {
-                        let size = wasm.len();
-                        self.draft.wasm = Some(wasm);
-                        Ok(Tooled::Said(format!("It compiled ({} KiB).", size / 1024)))
-                    }
-                    Err(err) => {
-                        self.draft.wasm = None;
-                        Err(err)
-                    }
-                }
+                self.draft.compile(source, &self.sdk).await
             }
             "try_entries" | "try_ledger" => {
-                let wasm = self
-                    .draft
-                    .wasm
-                    .clone()
-                    .ok_or("Nothing compiled yet: compile it first.")?;
+                let wasm = self.draft.wasm()?;
                 let entries = if call.name == "try_entries" {
                     serde_json::from_value::<Vec<TryEntry>>(args["entries"].clone())
                         .map_err(|e| format!("Those aren't entries: {e}"))?
@@ -332,11 +301,7 @@ impl<F: Fn(Saved) -> Result<String, String> + Send> agent::Tools for Writer<'_, 
                 .await
             }
             "save" => {
-                let wasm = self
-                    .draft
-                    .wasm
-                    .clone()
-                    .ok_or("Nothing compiled yet: compile it first.")?;
+                let wasm = self.draft.wasm()?;
                 let made = (self.save)(Saved {
                     source: self.draft.source.clone(),
                     wasm,

@@ -4,6 +4,8 @@
 pub mod library;
 pub mod net;
 pub mod session;
+#[doc(hidden)]
+pub mod testing;
 pub mod views;
 
 pub use library::{Ledger, Library};

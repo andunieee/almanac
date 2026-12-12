@@ -301,10 +301,9 @@ pub fn start_view(
         id,
     };
     let (state, sdk) = (state.clone(), state.config.sdk.clone());
-    let views = state.views.clone();
     let user = caller.user.id;
     tokio::spawn(async move {
-        writer::run(task, provider, state.llm.clone(), views, sdk, save, events).await;
+        writer::run(task, provider, state.llm.clone(), sdk, save, events).await;
         let _ = state.db.add_usage(user, "", Metric::Compiles, 1);
     });
     Ok(job_id)
@@ -313,9 +312,14 @@ pub fn start_view(
 /// Keeps a view the model wrote: a new module for the user's view at its address, or a new
 /// view there, only they may open until they say otherwise.
 fn save_view(state: &AppState, user: UserId, saved: writer::Saved) -> anyhow::Result<()> {
+    let hash = state.views.add(&saved.wasm).map_err(anyhow::Error::msg)?;
+    state
+        .views
+        .save_source(&hash, &saved.source)
+        .map_err(anyhow::Error::msg)?;
     let view = match state.db.view(&saved.id)? {
         Some(mut view) if view.user == user => {
-            view.kind = ViewKind::Wasm(saved.hash);
+            view.kind = ViewKind::Wasm(hash);
             if !saved.title.is_empty() {
                 view.title = saved.title;
             }
@@ -329,7 +333,7 @@ fn save_view(state: &AppState, user: UserId, saved: writer::Saved) -> anyhow::Re
             id: saved.id,
             user,
             ledger: saved.ledger,
-            kind: ViewKind::Wasm(saved.hash),
+            kind: ViewKind::Wasm(hash),
             title: saved.title,
             params: saved.params.into_iter().collect::<BTreeMap<_, _>>(),
             access: Access::Private,

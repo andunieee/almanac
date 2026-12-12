@@ -2212,18 +2212,9 @@ impl Dashboard {
             let state = state.clone();
             move |saved: writer::Saved| save_written(&state, saved)
         };
-        let views = state.views.clone();
-        tokio::spawn(writer::run(
-            job,
-            provider,
-            llm,
-            views,
-            sdk,
-            save,
-            move |event| {
-                let _ = done.send(Done::Writer(event));
-            },
-        ));
+        tokio::spawn(writer::run(job, provider, llm, sdk, save, move |event| {
+            let _ = done.send(Done::Writer(event));
+        }));
         self.draw(out);
     }
 
@@ -2273,10 +2264,12 @@ impl Dashboard {
 /// Keeps a view the model wrote: a new one, for the users the admin picks until they say
 /// otherwise, or a new module for the one it revised.
 fn save_written(state: &AppState, saved: writer::Saved) -> Result<(), String> {
+    let hash = state.views.add(&saved.wasm)?;
+    state.views.save_source(&hash, &saved.source)?;
     state.settings.change(|s| {
         match s.views.iter_mut().find(|v| v.id == saved.id) {
             Some(view) => {
-                view.kind = ViewKind::Wasm(saved.hash.clone());
+                view.kind = ViewKind::Wasm(hash.clone());
                 if !saved.title.is_empty() {
                     view.title = saved.title.clone();
                 }
@@ -2286,7 +2279,7 @@ fn save_written(state: &AppState, saved: writer::Saved) -> Result<(), String> {
             }
             None => s.views.push(View {
                 id: saved.id.clone(),
-                kind: ViewKind::Wasm(saved.hash.clone()),
+                kind: ViewKind::Wasm(hash.clone()),
                 enabled: false,
                 title: saved.title.clone(),
                 ledger: Some(saved.ledger.clone()),

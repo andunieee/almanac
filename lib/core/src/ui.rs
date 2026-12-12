@@ -109,6 +109,28 @@ impl<S: Store + 'static> RunEnvironment<S> {
             .transpose()
     }
 
+    /// Starts an instance of `wasm` as a UI of the ledger (or as its forms, for
+    /// [`Role::Forms`]) that its config doesn't name, to try it out: it reads the ledger's state
+    /// as the others do. What becomes of the entries it asks for is up to the caller, which can
+    /// leave them out of the ledger (by not settling its output).
+    pub fn try_session(&self, wasm: &[u8], role: &crate::Role) -> Result<UiSession<S>, RunError> {
+        let (what, exports) = match role {
+            crate::Role::Forms => ("the forms", FORMS_EXPORTS),
+            crate::Role::Ui(_) | crate::Role::View(_) => ("the UI", UI_EXPORTS),
+        };
+        let module = wasmtime::Module::new(&self.engine, wasm).map_err(RunError::Wasm)?;
+        let has: Vec<&str> = module.exports().map(|e| e.name()).collect();
+        if let Some(missing) = exports.iter().find(|name| !has.contains(*name)) {
+            return Err(RunError::BadWasm(format!(
+                "{what} doesn't export '{missing}'"
+            )));
+        }
+        self.session(&Compiled {
+            hash: crate::ModuleHash::of(wasm),
+            module,
+        })
+    }
+
     /// An instance of `module` to call handlers of.
     fn session(&self, module: &Compiled) -> Result<UiSession<S>, RunError> {
         let mut store = wasmtime::Store::new(

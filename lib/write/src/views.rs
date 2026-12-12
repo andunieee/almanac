@@ -3,15 +3,16 @@
 //! or out of turns.
 
 use crate::{
+    Draft, LedgerStore,
     agent::{self, Event, Tooled, blocking},
-    compile,
+    compile_tool, first_error,
     llm::{Call, Client, Provider, Tool},
-    views::{self, Views},
+    params, read, read_step, reading_tools,
 };
-use rigatonn::MdbxStore;
-use rigatonn_common::view::{EntriesQuery, ViewRequest};
-use rigatonn_node::Ledger;
-use serde_json::{Value, json};
+use rigatonn::ViewHost;
+use rigatonn_common::view::{ViewRequest, ViewResponse};
+use rigatonn_node::{Ledger, views::LedgerSource};
+use serde_json::json;
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
 /// Replies before the model has to be done.
@@ -21,36 +22,29 @@ const PROMPT: &str = include_str!("view_prompt.md");
 const EXAMPLE: &str = include_str!("../../../wasm/views/expense_report/src/lib.rs");
 
 /// What to write.
-pub struct Job {
+pub struct Job<S: LedgerStore> {
     /// what was asked for
     pub ask: String,
-    pub ledger: Arc<Ledger<MdbxStore>>,
+    pub ledger: Arc<Ledger<S>>,
     /// the view to revise, with its source; a new one otherwise, at `id`
     pub revise: Option<(String, String)>,
     pub id: String,
 }
 
-/// A view the model saved: its module is kept in the [`Views`] (with its source), and the
-/// server keeps the rest.
+/// A view the model saved, for whoever asked for it to keep.
 pub struct Saved {
     pub id: String,
-    /// its module's
-    pub hash: String,
+    pub source: String,
+    pub wasm: Vec<u8>,
     pub title: String,
     /// the settings it reads, with values to start with
     pub params: BTreeMap<String, String>,
     pub ledger: String,
 }
 
-/// What the model has made so far.
-struct Draft {
-    source: String,
-    wasm: Option<Vec<u8>>,
-}
-
-struct Writer<'a, F> {
-    job: &'a Job,
-    views: Arc<Views>,
+struct Writer<'a, S: LedgerStore, F> {
+    job: &'a Job<S>,
+    host: ViewHost,
     sdk: PathBuf,
     draft: Draft,
     save: F,
@@ -58,11 +52,10 @@ struct Writer<'a, F> {
 
 /// Has the model write the view `job` asks for, telling `events` how it goes. `save` keeps
 /// it, once the model saves it.
-pub async fn run(
-    job: Job,
+pub async fn run<S: LedgerStore>(
+    job: Job<S>,
     provider: Provider,
     client: Arc<Client>,
-    views: Arc<Views>,
     sdk: PathBuf,
     save: impl Fn(Saved) -> Result<(), String> + Send,
     events: impl Fn(Event) + Send + Sync,
@@ -78,14 +71,15 @@ pub async fn run(
             "\n\nIt's a change to the view {id}, whose source is:\n\n```rust\n{source}\n```"
         ));
     }
+    let host = match ViewHost::new() {
+        Ok(host) => host,
+        Err(err) => return events(Event::Done(Err(format!("Views can't run here: {err}")))),
+    };
     let mut writer = Writer {
         job: &job,
-        views,
+        host,
         sdk,
-        draft: Draft {
-            source: String::new(),
-            wasm: None,
-        },
+        draft: Draft::default(),
         save,
     };
     let _ = agent::run(
@@ -101,39 +95,12 @@ pub async fn run(
 }
 
 fn tools() -> Vec<Tool> {
-    vec![
-        Tool {
-            name: "read_state",
-            description: "Reads the ledger's state at a dotted path (like `months.2026-12` or \
-                `items.3`), as JSON; the whole state with an empty path. Long answers are cut.",
-            parameters: json!({
-                "type": "object",
-                "properties": { "path": { "type": "string" } },
-                "required": ["path"],
-            }),
-        },
-        Tool {
-            name: "list_entries",
-            description: "Lists the ledger's newest entries, oldest first, as JSON: their kind, \
-                values, and when they happened (unix seconds).",
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "kinds": { "type": "array", "items": { "type": "string" }, "description": "only these kinds; any if empty" },
-                    "limit": { "type": "integer", "description": "at most this many, 20 by default" },
-                },
-            }),
-        },
-        Tool {
-            name: "compile",
-            description: "Compiles the view's whole source, one Rust file. Says what rustc said \
-                when it doesn't compile; when it does, it's what `try_view` and `save` use.",
-            parameters: json!({
-                "type": "object",
-                "properties": { "source": { "type": "string" } },
-                "required": ["source"],
-            }),
-        },
+    let mut tools = reading_tools();
+    tools.extend([
+        compile_tool(
+            "Compiles the view's whole source, one Rust file. Says what rustc said when it \
+             doesn't compile; when it does, it's what `try_view` and `save` use.",
+        ),
         Tool {
             name: "try_view",
             description: "Runs the view compiled last on the ledger's real data, as a GET of \
@@ -162,10 +129,11 @@ fn tools() -> Vec<Tool> {
                 "required": ["title"],
             }),
         },
-    ]
+    ]);
+    tools
 }
 
-impl<F: Fn(Saved) -> Result<(), String> + Send> agent::Tools for Writer<'_, F> {
+impl<S: LedgerStore, F: Fn(Saved) -> Result<(), String> + Send> agent::Tools for Writer<'_, S, F> {
     fn tools(&self) -> Vec<Tool> {
         tools()
     }
@@ -174,65 +142,13 @@ impl<F: Fn(Saved) -> Result<(), String> + Send> agent::Tools for Writer<'_, F> {
         let args = &call.arguments;
         let text = |name: &str| args[name].as_str().unwrap_or_default().to_string();
         let job = self.job;
+        if let Some(read) = read(&job.ledger, &call.name, args).await {
+            return read;
+        }
         match call.name.as_str() {
-            "read_state" => {
-                let (ledger, path) = (job.ledger.clone(), text("path"));
-                blocking(move || {
-                    ledger
-                        .env()
-                        .state_json(&path)
-                        .map(|v| Tooled::Said(serde_json::to_string_pretty(&v).unwrap_or_default()))
-                        .map_err(|e| e.to_string())
-                })
-                .await
-            }
-            "list_entries" => {
-                let ledger = job.ledger.clone();
-                let query = EntriesQuery {
-                    since: None,
-                    until: None,
-                    limit: Some(args["limit"].as_u64().unwrap_or(20).min(200) as usize),
-                    kinds: args["kinds"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|k| k.as_str().map(String::from))
-                        .collect(),
-                };
-                blocking(move || {
-                    let entries = views::entries(&ledger, &query).map_err(|e| e.to_string())?;
-                    let json: Vec<_> = entries
-                        .into_iter()
-                        .map(rigatonn_common::entry::entry_to_json)
-                        .collect();
-                    Ok(Tooled::Said(
-                        serde_json::to_string_pretty(&json).unwrap_or_default(),
-                    ))
-                })
-                .await
-            }
-            "compile" => {
-                let source = text("source");
-                let compiled = compile_source(&source, &self.sdk).await;
-                self.draft.source = source;
-                match compiled {
-                    Ok(wasm) => {
-                        let size = wasm.len();
-                        self.draft.wasm = Some(wasm);
-                        Ok(Tooled::Said(format!("It compiled ({} KiB).", size / 1024)))
-                    }
-                    Err(err) => {
-                        self.draft.wasm = None;
-                        Err(err)
-                    }
-                }
-            }
+            "compile" => self.draft.compile(text("source"), &self.sdk).await,
             "try_view" => {
-                let wasm = self
-                    .draft
-                    .wasm
-                    .clone()
-                    .ok_or("Nothing compiled yet: compile it first.")?;
+                let wasm = self.draft.wasm()?;
                 let mut path = text("path");
                 if !path.starts_with('/') {
                     path.insert(0, '/');
@@ -240,31 +156,28 @@ impl<F: Fn(Saved) -> Result<(), String> + Send> agent::Tools for Writer<'_, F> {
                 let request = ViewRequest {
                     method: "GET".into(),
                     path,
-                    query: views::url_decode_pairs(&text("query")),
+                    query: url_decode_pairs(&text("query")),
                     headers: Vec::new(),
                     body: Vec::new(),
                     params: params(&args["params"]),
                     user: None,
                     base: format!("/v/{}", job.id),
                 };
-                let (views, ledger) = (self.views.clone(), job.ledger.clone());
+                let (host, ledger) = (self.host.clone(), job.ledger.clone());
                 blocking(move || {
-                    let response = views.try_run(&wasm, ledger, &request)?;
+                    let module = host.compile(&wasm).map_err(|e| e.to_string())?;
+                    let response = host
+                        .run(&module, LedgerSource(ledger), &request)
+                        .map_err(|e| e.to_string())?;
                     Ok(Tooled::Said(describe(&response)))
                 })
                 .await
             }
             "save" => {
-                let wasm = self
-                    .draft
-                    .wasm
-                    .clone()
-                    .ok_or("Nothing compiled yet: compile it first.")?;
-                let hash = self.views.add(&wasm)?;
-                self.views.save_source(&hash, &self.draft.source)?;
                 (self.save)(Saved {
                     id: job.id.clone(),
-                    hash,
+                    source: self.draft.source.clone(),
+                    wasm: self.draft.wasm()?,
                     title: text("title"),
                     params: params(&args["params"]),
                     ledger: job.ledger.id.to_hex(),
@@ -277,11 +190,9 @@ impl<F: Fn(Saved) -> Result<(), String> + Send> agent::Tools for Writer<'_, F> {
 
     fn step(&self, call: &Call, content: &str, error: bool) -> String {
         let what = match call.name.as_str() {
-            "read_state" => format!(
-                "Read the state at \"{}\"",
-                call.arguments["path"].as_str().unwrap_or_default()
-            ),
-            "list_entries" => "Listed entries".to_string(),
+            name if read_step(name, &call.arguments).is_some() => {
+                read_step(name, &call.arguments).unwrap_or_default()
+            }
             "compile" if error => format!("Compiled: {}", first_error(content)),
             "compile" => "Compiled it".to_string(),
             "try_view" => format!(
@@ -308,29 +219,8 @@ impl<F: Fn(Saved) -> Result<(), String> + Send> agent::Tools for Writer<'_, F> {
     }
 }
 
-/// The line of what rustc said that says what's wrong.
-pub(crate) fn first_error(diagnostics: &str) -> &str {
-    diagnostics
-        .lines()
-        .find(|l| l.contains("error"))
-        .unwrap_or("it failed")
-}
-
-/// Compiles a whole source with the SDK in `sdk`.
-pub(crate) async fn compile_source(source: &str, sdk: &std::path::Path) -> Result<Vec<u8>, String> {
-    if source.trim().is_empty() {
-        return Err("The source is empty.".into());
-    }
-    let (source, sdk) = (source.to_string(), sdk.to_path_buf());
-    blocking(move || {
-        let toolchain = compile::Toolchain::new(&sdk).map_err(|e| e.to_string())?;
-        compile::module(&source, &toolchain).map_err(|e| e.to_string())
-    })
-    .await
-}
-
 /// A view's answer, as the model reads it: status, headers and body.
-fn describe(response: &rigatonn_common::view::ViewResponse) -> String {
+fn describe(response: &ViewResponse) -> String {
     let content_type = response
         .headers
         .iter()
@@ -349,18 +239,8 @@ fn describe(response: &rigatonn_common::view::ViewResponse) -> String {
     format!("{}\n{}\n\n{body}", response.status, headers.join("\n"))
 }
 
-fn params(value: &Value) -> BTreeMap<String, String> {
-    value
-        .as_object()
-        .into_iter()
-        .flatten()
-        .map(|(k, v)| {
-            (
-                k.clone(),
-                v.as_str()
-                    .map(String::from)
-                    .unwrap_or_else(|| v.to_string()),
-            )
-        })
+fn url_decode_pairs(query: &str) -> Vec<(String, String)> {
+    url::form_urlencoded::parse(query.as_bytes())
+        .into_owned()
         .collect()
 }

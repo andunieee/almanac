@@ -22,9 +22,10 @@ rmp-serde = { workspace = true }
 serde_bytes = "0.11"
 tokio = { workspace = true }
 serde = { workspace = true }
+# reads where cargo put the examples it builds for tests (see `testing`)
+serde_json = { workspace = true }
 
 [dev-dependencies]
 rigatonn = { path = "../core", default-features = false, features = ["backend-redb"] }
 rmpv = { workspace = true }
-serde_json = { workspace = true }
 tempfile = "3"
