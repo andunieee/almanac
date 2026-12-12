@@ -1,7 +1,6 @@
-//! The forms' side (see [`rigatonn_common::form`] for the whole picture): a module a ledger's
-//! config names as its forms, which may be its program itself (a program that exports forms is
-//! its ledger's forms when it's founded or put in) or a module of its own, which exports `init`
-//! as programs do. It implements [`Form`] and exports it with [`form_app!`](crate::form_app):
+//! The forms' side (see [`rigatonn_common::form`] for the whole picture): a module of its own,
+//! which a ledger's config names besides its program, and which exports `init` as programs do.
+//! It implements [`Form`] and exports it with [`form_app!`](crate::form_app):
 //!
 //! ```ignore
 //! struct ShopForm;

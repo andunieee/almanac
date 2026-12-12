@@ -5,11 +5,7 @@
 
 use rigatonn_common::{entry::Entry, key::KeyPart, key_path};
 use rigatonn_wasm_shared::{
-    StateError,
-    form::{Form, FormSchema, KeyForm, KindForm},
-    form_app,
-    logger::Logger,
-    return_err, return_skip, state_get, state_set,
+    StateError, logger::Logger, return_err, return_skip, state_get, state_set,
 };
 use serde::{Deserialize, Serialize};
 
@@ -84,15 +80,3 @@ fn apply(entry: &Entry) -> Result<(), Why> {
     state_set(path, habit)?;
     Ok(())
 }
-
-struct Entries;
-
-impl Form for Entries {
-    fn schema() -> FormSchema {
-        FormSchema {
-            kinds: vec![KindForm::new("check").key(KeyForm::new("habit").required())],
-        }
-    }
-}
-
-form_app!(Entries);

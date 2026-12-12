@@ -562,20 +562,6 @@ fn compile_config(
     })
 }
 
-/// Whether `wasm` exports `name`, read without compiling it; false if it isn't a module.
-pub fn exports(wasm: &[u8], name: &str) -> bool {
-    wasmparser::Parser::new(0)
-        .parse_all(wasm)
-        .filter_map(Result::ok)
-        .any(|payload| match payload {
-            wasmparser::Payload::ExportSection(exports) => exports
-                .into_iter()
-                .filter_map(Result::ok)
-                .any(|export| export.name == name),
-            _ => false,
-        })
-}
-
 /// Fails unless an event that started at `id`'s time and happened by `until`, if that's given,
 /// ends after it starts.
 fn check_time(id: EntryId, until: Option<u64>) -> Result<(), RunError> {
@@ -2174,14 +2160,6 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-    }
-
-    #[test]
-    fn modules_say_what_they_export() {
-        let wasm = wat::parse_str(COUNTER_WAT).unwrap();
-        assert!(exports(&wasm, "process") && exports(&wasm, "malloc"));
-        assert!(!exports(&wasm, "form_schema"));
-        assert!(!exports(b"not wasm", "process"));
     }
 
     #[test]

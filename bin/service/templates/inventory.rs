@@ -7,11 +7,7 @@
 
 use rigatonn_common::{entry::Entry, key::KeyPart, key_path};
 use rigatonn_wasm_shared::{
-    StateError,
-    form::{Form, FormSchema, KeyForm, KindForm},
-    form_app,
-    logger::Logger,
-    return_err, return_skip, state_get, state_incr, state_set,
+    StateError, logger::Logger, return_err, return_skip, state_get, state_incr, state_set,
 };
 
 static LOGGER: Logger = Logger;
@@ -112,22 +108,3 @@ fn month(secs: u64) -> String {
     let year = yoe + era * 400 + i64::from(month <= 2);
     format!("{year:04}-{month:02}")
 }
-
-struct Entries;
-
-impl Form for Entries {
-    fn schema() -> FormSchema {
-        let by_sku = |kind: &str| KindForm::new(kind).key(KeyForm::new("sku").required());
-        FormSchema {
-            kinds: vec![
-                by_sku("item")
-                    .key(KeyForm::new("name").required())
-                    .key(KeyForm::new("price").required()),
-                by_sku("stock").key(KeyForm::new("n").required()),
-                by_sku("sale").key(KeyForm::new("n")),
-            ],
-        }
-    }
-}
-
-form_app!(Entries);

@@ -5,8 +5,8 @@
 
 use crate::ApiError;
 use rigatonn::{
-    ApplyReport, LedgerId, MdbxStore, Member, Modules, Query as EntriesQuery, Rule, RunEnvironment,
-    RunError,
+    ApplyReport, LedgerId, MdbxStore, Member, Modules, Query as EntriesQuery, Role, Rule,
+    RunEnvironment, RunError,
 };
 use rigatonn_common::{
     entry::{EntryId, EntryOutput, entry_to_json, from_hex, to_hex},
@@ -373,6 +373,23 @@ impl Peer {
             version: found.env().config().version,
             rejected: rejected_by(report),
         })
+    }
+
+    /// Names the module `wasm` for `role` in the ledger, in place of what was there, or takes
+    /// what's there out, which only works if the server leads it. Returns the version of the
+    /// config with it.
+    pub async fn set_module(
+        &self,
+        ledger: &str,
+        role: Role,
+        wasm: Option<Vec<u8>>,
+    ) -> Result<u64, ApiError> {
+        let found = self.ledger(ledger)?;
+        let (id, library) = (found.id, self.library.clone());
+        blocking(move || library.set_module(&id, &role, wasm).map_err(library_error)).await?;
+        self.changed();
+        let version = found.env().config().version;
+        Ok(version)
     }
 
     /// Adds an entry, which the ledger's program must accept.

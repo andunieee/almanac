@@ -28,4 +28,3 @@ rigatonn = { path = "../core", default-features = false, features = ["backend-re
 rmpv = { workspace = true }
 serde_json = { workspace = true }
 tempfile = "3"
-wat = "1"

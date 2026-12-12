@@ -319,8 +319,7 @@ Item: ⟨⟩ (#item)
 A ledger names two other kinds of modules besides its program: **views** (`set-view`), which
 answer HTTP requests with pages of the state (`view <name> <path>` asks one; servers publish
 them), and **forms** (`set-forms`), which describe the entries the program takes, for apps that
-edit entries themselves. A program that describes its entries (with `form_app!`) is its
-ledger's forms.
+edit entries themselves.
 
 ### 7. Change the program
 

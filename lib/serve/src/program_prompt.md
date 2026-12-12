@@ -20,8 +20,8 @@ No other crate (no `anyhow`: use `Result<(), String>`), no `mod` files, no files
 ```rust
 use rigatonn_common::{entry::Entry, key::KeyPart, key_path};
 use rigatonn_wasm_shared::{
-    StateError, form::{Form, FormSchema, KeyForm, KindForm}, form_app, logger::Logger,
-    return_err, return_skip, state_get, state_set, state_incr, state_push,
+    StateError, logger::Logger, return_err, return_skip, state_get, state_set, state_incr,
+    state_push,
 };
 
 static LOGGER: Logger = Logger;
@@ -91,32 +91,6 @@ return `Result<_, StateError>`.
 Keep amounts of money as whole cents (integers). Keep the state shaped for what people will
 want to read from it: totals and counts kept up to date as entries come, rather than lists to
 add up later.
-
-## Describing the entries it takes
-
-Programs say what entries they take with a form, which apps (and the dashboard) use to make
-them:
-
-```rust
-struct Entries;
-
-impl Form for Entries {
-    fn schema() -> FormSchema {
-        FormSchema {
-            kinds: vec![
-                KindForm::new("count")
-                    .key(KeyForm::new("item").required())
-                    .key(KeyForm::new("n")),
-            ],
-        }
-    }
-}
-
-form_app!(Entries);
-```
-
-`KeyForm::new(name).required()`, and `.choices(["a", "b"])` when a value may only be
-some of these. Always include a form for every kind `process` takes.
 
 ## How to work
 

@@ -4,11 +4,7 @@
 
 use rigatonn_common::{entry::Entry, key::KeyPart, key_path};
 use rigatonn_wasm_shared::{
-    StateError,
-    form::{Form, FormSchema, KeyForm, KindForm},
-    form_app,
-    logger::Logger,
-    return_err, return_skip, state_get, state_incr,
+    StateError, logger::Logger, return_err, return_skip, state_get, state_incr,
 };
 
 static LOGGER: Logger = Logger;
@@ -76,20 +72,3 @@ fn apply(entry: &Entry) -> Result<(), Why> {
     }
     Ok(())
 }
-
-struct Entries;
-
-impl Form for Entries {
-    fn schema() -> FormSchema {
-        let kind = |name: &str| {
-            KindForm::new(name)
-                .key(KeyForm::new("item").required())
-                .key(KeyForm::new("n"))
-        };
-        FormSchema {
-            kinds: vec![kind("count"), kind("uncount")],
-        }
-    }
-}
-
-form_app!(Entries);

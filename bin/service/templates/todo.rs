@@ -7,11 +7,8 @@
 
 use rigatonn_common::{entry::Entry, key::KeyPart, key_path};
 use rigatonn_wasm_shared::{
-    StateError,
-    form::{Form, FormSchema, KeyForm, KindForm},
-    form_app,
-    logger::Logger,
-    return_err, return_skip, state_delete, state_get, state_incr, state_set,
+    StateError, logger::Logger, return_err, return_skip, state_delete, state_get, state_incr,
+    state_set,
 };
 use serde::{Deserialize, Serialize};
 
@@ -84,7 +81,15 @@ fn apply(entry: &Entry) -> Result<(), Why> {
                 return Err(Why::Entry(format!("{due} isn't a date like 2026-12-24")));
             }
             let added = entry.when();
-            state_set(path, Task { title, due, done: false, added })?;
+            state_set(
+                path,
+                Task {
+                    title,
+                    due,
+                    done: false,
+                    added,
+                },
+            )?;
             state_incr(key_path!("open"), 1)?;
         }
         (_, None) => return Err(Why::Entry(format!("there's no task {id}"))),
@@ -120,23 +125,3 @@ fn is_date(text: &str) -> bool {
             && (1..=12).contains(&m.parse::<u8>().unwrap_or(0))
             && (1..=31).contains(&d.parse::<u8>().unwrap_or(0)))
 }
-
-struct Entries;
-
-impl Form for Entries {
-    fn schema() -> FormSchema {
-        let by_id = |kind: &str| KindForm::new(kind).key(KeyForm::new("id").required());
-        FormSchema {
-            kinds: vec![
-                by_id("task")
-                    .key(KeyForm::new("title").required())
-                    .key(KeyForm::new("due")),
-                by_id("done"),
-                by_id("reopen"),
-                by_id("drop"),
-            ],
-        }
-    }
-}
-
-form_app!(Entries);

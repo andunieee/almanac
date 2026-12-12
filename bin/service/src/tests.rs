@@ -348,7 +348,11 @@ async fn users_make_ledgers_reach_them_and_pay_for_them() {
             .map_or(0, |(_, n)| *n)
     };
     assert!(of(Metric::Fuel) > 0, "{usage:?}");
-    assert_eq!(of(Metric::Compiles), 1, "a template is compiled once");
+    assert_eq!(
+        of(Metric::Compiles),
+        2,
+        "a template is compiled once: its program and its forms"
+    );
     let (_, bill) = service.call(&ana, "GET", "/app/api/usage", None).await;
     assert!(bill["invoice"]["total"].as_f64().unwrap() > 0.0);
     assert!(bill["by_ledger"][&id]["total"].as_f64().unwrap() > 0.0);

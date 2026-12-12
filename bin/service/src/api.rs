@@ -20,6 +20,7 @@ use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, Method},
 };
+use rigatonn::Role;
 use rigatonn_common::{entry::EntryOutput, form::FormSchema};
 use rigatonn_serve::{
     ApiError,
@@ -297,9 +298,16 @@ pub async fn new_ledger(
     let caller = dashboard(&state, &method, &headers)?;
     caller.may_spend(&state)?;
     let made = programs::make(&state, &caller, request.from).await?;
-    let ledger = jobs::found(&state, &caller, request.name, made.wasm.clone()).await?;
+    let mut ledger = jobs::found(&state, &caller, request.name, made.wasm.clone()).await?;
     if let Some(source) = &made.source {
         programs::keep_source(&state, &caller, &made.wasm, source)?;
+    }
+    if let Some(forms) = made.forms {
+        state
+            .peer
+            .set_module(&ledger.id, Role::Forms, Some(forms))
+            .await?;
+        ledger = ledger_output(&*state.peer.ledger(&ledger.id)?);
     }
     Ok(Json(ledger))
 }
@@ -374,7 +382,7 @@ pub struct ProgramChange {
 }
 
 /// Runs another build of a ledger's program, from a template, another ledger's program or
-/// source.
+/// source, with the forms that go with it if it has some.
 pub async fn change_program(
     State(state): S,
     Path(ledger): Path<String>,
@@ -386,7 +394,14 @@ pub async fn change_program(
     caller.reaches(&state, &ledger, true)?;
     caller.may_spend(&state)?;
     let made = programs::make(&state, &caller, request.from).await?;
-    Ok(Json(state.peer.update_program(&ledger, made.wasm).await?))
+    let mut response = state.peer.update_program(&ledger, made.wasm).await?;
+    if let Some(forms) = made.forms {
+        response.version = state
+            .peer
+            .set_module(&ledger, Role::Forms, Some(forms))
+            .await?;
+    }
+    Ok(Json(response))
 }
 
 #[derive(Deserialize)]

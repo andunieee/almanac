@@ -22,7 +22,7 @@ pub use program::{LedgerId, ModuleHash, ParseHexError};
 pub use run::{
     ApplyReport, DEFAULT_FUEL_PER_ENTRY, DEFAULT_MAX_MEMORY, DEFAULT_MAX_SNAPSHOTS,
     DEFAULT_SNAPSHOT_INTERVAL, Impact, Modules, Query, RawEntry, RunEnvironment, RunError,
-    TableSizes, exports, now_secs, table_sizes,
+    TableSizes, now_secs, table_sizes,
 };
 pub use store::{ReadTxn, Row, Store, Table, WriteTxn};
 pub use store_mem::MemStore;

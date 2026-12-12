@@ -1,5 +1,6 @@
-//! Where the programs of new ledgers (and new builds of programs) come from: a template, the
-//! program of one of the user's ledgers, or source they wrote, compiled here (see
+//! Where the programs of new ledgers (and new builds of programs) come from, with their forms
+//! when they have some: a template, the program of one of the user's ledgers, or source they
+//! wrote, compiled here (see
 //! `rigatonn_serve::compile`). Compiled modules are kept by the hash of their source, so a
 //! source is only ever compiled once; the sources are kept by module, for their user to change
 //! them later.
@@ -19,36 +20,53 @@ pub struct Template {
     pub description: String,
     #[serde(skip)]
     pub source: &'static str,
+    /// the source of its forms, which describe the entries it takes
+    #[serde(skip)]
+    pub forms: &'static str,
 }
 
-const SOURCES: &[(&str, &str, &str)] = &[
+const SOURCES: &[(&str, &str, &str, &str)] = &[
     (
         "counter",
         "Counter",
         include_str!("../templates/counter.rs"),
+        include_str!("../templates/counter_forms.rs"),
     ),
     (
         "expenses",
         "Shared expenses",
         include_str!("../templates/expenses.rs"),
+        include_str!("../templates/expenses_forms.rs"),
     ),
-    ("todo", "To-do list", include_str!("../templates/todo.rs")),
+    (
+        "todo",
+        "To-do list",
+        include_str!("../templates/todo.rs"),
+        include_str!("../templates/todo_forms.rs"),
+    ),
     (
         "inventory",
         "Inventory",
         include_str!("../templates/inventory.rs"),
+        include_str!("../templates/inventory_forms.rs"),
     ),
-    ("habits", "Habits", include_str!("../templates/habits.rs")),
+    (
+        "habits",
+        "Habits",
+        include_str!("../templates/habits.rs"),
+        include_str!("../templates/habits_forms.rs"),
+    ),
 ];
 
 pub fn templates() -> Vec<Template> {
     SOURCES
         .iter()
-        .map(|(id, name, source)| Template {
+        .map(|(id, name, source, forms)| Template {
             id,
             name,
             description: description(source),
             source,
+            forms,
         })
         .collect()
 }
@@ -90,6 +108,8 @@ pub struct Made {
     pub wasm: Vec<u8>,
     /// its source, if it's known
     pub source: Option<String>,
+    /// the forms that go with it, which describe the entries it takes, if it has some
+    pub forms: Option<Vec<u8>>,
 }
 
 /// The program `from` says, compiled if it must be.
@@ -100,26 +120,34 @@ pub async fn make(state: &AppState, caller: &Caller, from: From) -> Result<Made,
             Ok(Made {
                 wasm: compiled(state, caller, template.source).await?,
                 source: Some(template.source.to_string()),
+                forms: Some(compiled(state, caller, template.forms).await?),
             })
         }
         From::Ledger(ledger) => {
             caller.reaches(state, &ledger, false)?;
             let found = state.peer.ledger(&ledger)?;
-            let module = found.config().program;
-            let wasm = found
-                .modules()
+            let config = found.config();
+            let module = config.program;
+            let modules = found.modules();
+            let wasm = modules
                 .get(&module)
                 .cloned()
                 .ok_or_else(|| ApiError::internal("the program's module is missing"))?;
+            let forms = config.forms.and_then(|forms| modules.get(&forms).cloned());
             let source = state
                 .db
                 .source(caller.user.id, &module.to_hex())
                 .map_err(ApiError::internal_anyhow)?;
-            Ok(Made { wasm, source })
+            Ok(Made {
+                wasm,
+                source,
+                forms,
+            })
         }
         From::Source(source) => Ok(Made {
             wasm: compiled(state, caller, &source).await?,
             source: Some(source),
+            forms: None,
         }),
     }
 }
@@ -309,8 +337,11 @@ mod tests {
             ),
         ];
         for (id, entries, expected, skipped) in tries {
-            let wasm = compile::module(template(id).unwrap().source, &toolchain)
+            let template = template(id).unwrap();
+            let wasm = compile::module(template.source, &toolchain)
                 .unwrap_or_else(|e| panic!("{id}: {e}"));
+            compile::module(template.forms, &toolchain)
+                .unwrap_or_else(|e| panic!("{id}'s forms: {e}"));
             let tried = try_entries(&wasm, &entries).unwrap();
             assert!(tried.halted.is_none(), "{id}: {:?}", tried.halted);
             let at: Vec<usize> = tried.skipped.iter().map(|(at, _)| *at).collect();
