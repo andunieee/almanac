@@ -31,7 +31,10 @@ use std::{
 use iroh::{
     Endpoint, EndpointAddr, PublicKey, SecretKey, TransportAddr,
     address_lookup::UserData,
-    endpoint::{Connection, RecvStream, SendStream, presets},
+    endpoint::{
+        ConnectingError, Connection, ConnectionError, IncomingAddr, RecvStream, SendStream,
+        TransportErrorCode, presets,
+    },
 };
 use iroh_tickets::endpoint::EndpointTicket;
 use rigatonn::{ApplyReport, Author, LedgerId, ModuleHash, Modules, SignedConfig, Store};
@@ -57,6 +60,10 @@ const WATCH_INTERVAL: Duration = Duration::from_secs(5);
 const ADVERT_PREFIX: &str = "rbl:";
 /// The most bytes of its name a node advertises.
 const ADVERT_NAME_LEN: usize = 40;
+/// TLS's alert for a peer that offers none of the protocols this node speaks: a build of
+/// Rigatonn's from before the protocols' last change, or another app on iroh. Not this node's to
+/// fix, so it isn't reported.
+const NO_PROTOCOL: u8 = 120;
 
 /// A ledger a node offers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1348,15 +1355,35 @@ fn serve_incoming<H: Host>(node: &Node<H>) {
         while let Some(incoming) = node.endpoint.accept().await {
             // handshake in its own task so one slow peer doesn't block the others
             let node = node.clone();
+            let from = incoming_from(&incoming.remote_addr());
             tokio::spawn(async move {
                 match incoming.await {
                     Ok(conn) if conn.alpn() == HELLO_ALPN => node.heard(conn).await,
                     Ok(conn) => node.serve(conn).await,
-                    Err(err) => node.error(format!("accept: {err}")),
+                    Err(ConnectingError::ConnectionError {
+                        source: ConnectionError::TransportError(err),
+                        ..
+                    }) if err.code == TransportErrorCode::crypto(NO_PROTOCOL) => {
+                        log::debug!("accept from {from}: it speaks none of our protocols: {err}")
+                    }
+                    Err(err) => node.error(format!("accept from {from}: {err}")),
                 }
             });
         }
     });
+}
+
+/// Where a connection comes from, before its handshake says who: an address, or the node and its
+/// relay.
+fn incoming_from(addr: &IncomingAddr) -> String {
+    match addr {
+        IncomingAddr::Ip(ip) => ip.to_string(),
+        IncomingAddr::Relay { url, endpoint_id } => {
+            format!("{} via {url}", endpoint_id.fmt_short())
+        }
+        IncomingAddr::Custom(custom) => custom.to_string(),
+        other => format!("{other:?}"),
+    }
 }
 
 #[cfg(test)]
@@ -1576,6 +1603,24 @@ mod tests {
             .await
             .unwrap();
         assert!(refused.is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn old_protocols_are_turned_away_quietly() {
+        let (node, events, _dir) = node().await;
+        let old = Endpoint::builder(presets::Minimal).bind().await.unwrap();
+        let dialed = old.connect(local_addr(&node), b"ribolita/sync/8").await;
+        assert!(dialed.is_err());
+        // the node's side of the handshake ends in a task of its own
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let errors: Vec<_> = events
+            .try_iter()
+            .filter_map(|e| match e {
+                Event::Error(err) => Some(err),
+                _ => None,
+            })
+            .collect();
+        assert!(errors.is_empty(), "{errors:?}");
     }
 
     #[tokio::test(flavor = "multi_thread")]
