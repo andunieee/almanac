@@ -116,6 +116,7 @@ enum Editing {
     Rule,
     Members,
     Modules,
+    Models,
     Removing,
 }
 
@@ -160,7 +161,7 @@ impl Component for LedgerCard {
                     }))
                     .child(Btn::new("Cancel").text().on_press(close))
             }
-            Editing::Members | Editing::Modules => {
+            Editing::Members | Editing::Modules | Editing::Models => {
                 button_row().child(Btn::new("Done").text().on_press(close))
             }
             Editing::Removing => {
@@ -214,6 +215,11 @@ impl Component for LedgerCard {
                             Btn::new("Modules")
                                 .text()
                                 .on_press(move |()| editing.set(Editing::Modules)),
+                        )
+                        .child(
+                            Btn::new("Shared models")
+                                .text()
+                                .on_press(move |()| editing.set(Editing::Models)),
                         )
                     })
                     .child(
@@ -339,6 +345,9 @@ impl Component for LedgerCard {
             })
             .maybe(editing() == Editing::Modules, |el| {
                 el.child(Modules(ledger.clone()))
+            })
+            .maybe(editing() == Editing::Models, |el| {
+                el.child(SharedModels(ledger.clone()))
             })
             .maybe(editing() == Editing::Removing, |el| {
                 el.child(small(
@@ -566,6 +575,51 @@ impl Component for Members {
                             .on_press(move |()| problem.set(model.add_member(&id, &key, ""))),
                     )
                     .into_element()
+            }))
+            .maybe_child(failure(&p, problem.read().clone()))
+    }
+}
+
+/// The device's own accounts with providers of models, which the ledger it leads may share with
+/// its members.
+#[derive(PartialEq)]
+struct SharedModels(LedgerView);
+
+impl Component for SharedModels {
+    fn render(&self) -> impl IntoElement {
+        let p = use_palette();
+        let model = use_model();
+        let mut problem = use_state(|| None::<String>);
+        let ledger = &self.0;
+        let own: Vec<_> = model
+            .read()
+            .as_ref()
+            .map(|s| s.ai.accounts.clone())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|a| a.shared_by.is_empty())
+            .collect();
+        rect()
+            .width(Size::fill())
+            .spacing(6.)
+            .child(small(
+                "Members can use the accounts it shares, with their keys, which they keep: to \
+                 take one back from them, revoke its key with its provider.",
+                p.text_muted,
+            ))
+            .maybe(own.is_empty(), |el| {
+                el.child(small(
+                    "This device has no accounts of its own: add one under Models.",
+                    p.text_muted,
+                ))
+            })
+            .children(own.into_iter().map(|account| {
+                let shared = ledger.ai.contains(&account.id);
+                let (model, ledger, id) = (model.clone(), ledger.id.clone(), account.id.clone());
+                check_row(&p, shared, true, true, account.label, move |share| {
+                    problem.set(model.share_account(&ledger, &id, share))
+                })
+                .into_element()
             }))
             .maybe_child(failure(&p, problem.read().clone()))
     }

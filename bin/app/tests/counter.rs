@@ -166,4 +166,13 @@ fn counts_through_rust() {
     wait_for(&mut test, "Who may write what (CEL)", false);
     snapshot(&mut test, "rule");
     assert!(shows(&test, "New ledger…"));
+
+    // the models: no accounts yet, so no use has one
+    assert!(shows(&test, "Models"));
+    assert!(shows(&test, "Dictation and forms"));
+    assert!(shows(&test, "Writing views and reports"));
+    assert!(shows(&test, "Add an account first."));
+    click(&mut test, "Add an account");
+    wait_for(&mut test, "What to call it", false);
+    snapshot(&mut test, "models");
 }

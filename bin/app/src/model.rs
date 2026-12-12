@@ -6,8 +6,8 @@ use freya::prelude::*;
 use futures_channel::mpsc;
 use futures_util::StreamExt;
 use rigatonn_app_core::{
-    AppError, AppView, AssistantView, DictateMode, EntryView, LedgerView, PeersView, RigatonnApp,
-    Role, VersionView,
+    AiView, AppError, AppView, DictateMode, EntryView, LedgerView, PeersView, RigatonnApp, Role,
+    VersionView,
 };
 
 /// Entries the raw log shows, the newest ones.
@@ -20,8 +20,8 @@ pub struct Snapshot {
     pub ledgers: Vec<LedgerView>,
     pub peers: PeersView,
     pub entries: Vec<EntryView>,
-    /// the model dictation uses, if one is set up
-    pub assistant: Option<AssistantView>,
+    /// the accounts with providers of models, and the model each use takes
+    pub ai: AiView,
     /// bumped on every refresh, so what's fetched on demand (histories) is fetched again
     pub generation: u64,
 }
@@ -86,7 +86,7 @@ impl Model {
             ledgers: app.ledgers(),
             peers: app.peers(),
             entries: app.entries(ENTRY_LIMIT).unwrap_or_default(),
-            assistant: app.assistant(),
+            ai: app.ai(),
             generation,
         };
         let mut state = self.snapshot;
@@ -203,28 +203,49 @@ impl Model {
         self.attempt(|a| a.sync_now())
     }
 
-    /// Sets up the provider dictation uses, asking it for its models.
-    pub async fn connect_assistant(
+    /// Adds an account (`id` empty) or changes one, asking it for its models. What came of
+    /// asking, or what went wrong.
+    pub async fn save_account(
         &self,
+        id: &str,
+        name: &str,
         preset: &str,
         base_url: &str,
         wire: &str,
         api_key: &str,
-    ) -> Option<String> {
+    ) -> Result<String, String> {
         let result = self
             .app
-            .connect_assistant(preset.into(), base_url.into(), wire.into(), api_key.into())
+            .save_account(
+                id.into(),
+                name.into(),
+                preset.into(),
+                base_url.into(),
+                wire.into(),
+                api_key.into(),
+            )
             .await;
         self.refresh();
-        result.err().map(|e| e.to_string())
+        result.map_err(|e| e.to_string())
     }
 
-    pub fn set_assistant_model(&self, model: &str) -> Option<String> {
-        self.attempt(|a| a.set_assistant_model(model.into()))
+    /// Asks an account for its models again.
+    pub async fn list_models(&self, id: &str) -> Result<String, String> {
+        let result = self.app.list_models(id.into()).await;
+        self.refresh();
+        result.map_err(|e| e.to_string())
     }
 
-    pub fn forget_assistant(&self) -> Option<String> {
-        self.attempt(|a| a.forget_assistant())
+    pub fn remove_account(&self, id: &str) -> Option<String> {
+        self.attempt(|a| a.remove_account(id.into()))
+    }
+
+    pub fn pick_model(&self, what: &str, account: &str, model: &str) -> Option<String> {
+        self.attempt(|a| a.pick_model(what.into(), account.into(), model.into()))
+    }
+
+    pub fn share_account(&self, ledger: &str, account: &str, share: bool) -> Option<String> {
+        self.attempt(|a| a.share_account(ledger.into(), account.into(), share))
     }
 
     /// Has the model put what was said into the UI. What it says it did, or what

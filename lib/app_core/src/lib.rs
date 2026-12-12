@@ -8,6 +8,7 @@
 //! with [`RigatonnApp::input`] and the rest. What the user says can be put into the state module's
 //! UI by a model, with [`RigatonnApp::dictate`].
 
+pub mod ai;
 pub mod dictate;
 mod engine;
 mod peers;
@@ -16,6 +17,7 @@ pub mod testing;
 pub mod time;
 pub mod view;
 
+pub use ai::{AccountView, AiView, UseView};
 pub use dictate::Mode as DictateMode;
 pub use engine::Engine;
 pub use hypereffect;
@@ -30,7 +32,6 @@ use rigatonn::{
 };
 use rigatonn_common::entry::{EntryId, PeerPrefix, StoredEntry};
 use rigatonn_common::{rmp_json, ui::EntryValues};
-use rigatonn_llm::{Provider, Wire};
 use rigatonn_node::{
     library::lock,
     net::{self, Host},
@@ -140,6 +141,8 @@ pub struct LedgerView {
     pub rule: String,
     /// who syncs it, the leader first
     pub members: Vec<MemberView>,
+    /// the ids of the accounts with providers of models its leader shares with its members
+    pub ai: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -289,22 +292,6 @@ pub struct NearbyView {
     pub others: u32,
 }
 
-/// The model dictation uses, for the settings.
-#[derive(Clone, Debug, PartialEq)]
-pub struct AssistantView {
-    /// the preset it was made from (see [`llm::PRESETS`])
-    pub provider: String,
-    /// the preset's name, or the API's host
-    pub name: String,
-    pub base_url: String,
-    /// `openai` or `anthropic`
-    pub wire: String,
-    pub has_key: bool,
-    pub model: String,
-    /// the models to pick from
-    pub models: Vec<String>,
-}
-
 /// The ledgers and peers, as the node sees them.
 struct AppHost {
     library: Arc<Library>,
@@ -344,8 +331,8 @@ struct Shared {
     status: Mutex<String>,
     /// the ledgers being joined, so each is asked for once
     joining: Mutex<HashSet<LedgerId>>,
-    /// the model dictation uses, if one is set up
-    assistant: Mutex<Option<Provider>>,
+    /// the device's accounts with providers of models, and the model each use takes
+    ai: Mutex<rigatonn_llm::Ai>,
     llm: Arc<rigatonn_llm::Client>,
     listener: Arc<dyn AppListener>,
 }
@@ -482,24 +469,6 @@ impl Shared {
             .unwrap_or_default()
     }
 
-    /// Keeps the provider dictation uses (or none), here and in the data.
-    fn save_assistant(&self, provider: Option<Provider>) -> Result<(), AppError> {
-        let path = self.data_dir.join(ASSISTANT_FILE);
-        let saved = match &provider {
-            Some(provider) => serde_json::to_vec_pretty(provider)
-                .map_err(anyhow::Error::from)
-                .and_then(|json| Ok(std::fs::write(&path, json)?)),
-            None => match std::fs::remove_file(&path) {
-                Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err.into()),
-                _ => Ok(()),
-            },
-        };
-        saved.map_err(|e| failed(format!("Couldn't save the provider: {e:#}")))?;
-        *lock(&self.assistant) = provider;
-        self.listener.changed();
-        Ok(())
-    }
-
     /// A ledger's config changed: its UI may run another module, or another rule.
     fn reconfigured(self: &Arc<Self>, id: &LedgerId) {
         let current = lock(&self.current)
@@ -567,11 +536,7 @@ impl RigatonnApp {
             bluetooth,
             current: Mutex::new(None),
             status: Mutex::new(String::new()),
-            assistant: Mutex::new(
-                std::fs::read(data_dir.join(ASSISTANT_FILE))
-                    .ok()
-                    .and_then(|json| serde_json::from_slice(&json).ok()),
-            ),
+            ai: Mutex::new(ai::load(&data_dir)),
             llm: Arc::new(rigatonn_llm::Client::new("rigatonn-app")),
             listener,
         });
@@ -1012,100 +977,6 @@ impl RigatonnApp {
 
     // dictation
 
-    /// The model dictation uses, if one is set up.
-    pub fn assistant(&self) -> Option<AssistantView> {
-        lock(&self.shared.assistant)
-            .as_ref()
-            .map(|p| AssistantView {
-                provider: p.provider.clone(),
-                name: p.name(),
-                base_url: p.base_url.clone(),
-                wire: match p.wire {
-                    Wire::OpenAi => "openai",
-                    Wire::Anthropic => "anthropic",
-                }
-                .into(),
-                has_key: !p.api_key.is_empty(),
-                model: p.model.clone(),
-                models: p.choices(),
-            })
-    }
-
-    /// Sets up the provider dictation uses: one of [`llm::PRESETS`] by its id, at its URL (or at
-    /// `base_url`, speaking `wire`, for `custom`), with `api_key` (or the one it has, if it's
-    /// empty and the provider is the same). It's asked for its models, and the one it had is kept
-    /// if it still lists it, or else the first is picked.
-    pub fn connect_assistant(
-        &self,
-        preset: String,
-        base_url: String,
-        wire: String,
-        api_key: String,
-    ) -> impl Future<Output = Result<(), AppError>> + use<> {
-        let shared = self.shared.clone();
-        let provider = (|| {
-            let preset = llm::preset(&preset).ok_or_else(|| failed("Pick a provider."))?;
-            let (base_url, wire) = if preset.id == "custom" {
-                (base_url, Wire::parse(&wire).unwrap_or(Wire::OpenAi))
-            } else {
-                (preset.base_url.to_string(), preset.wire)
-            };
-            let base_url = llm::normalized(&base_url);
-            if base_url.is_empty() {
-                return Err(failed("Its address, please."));
-            }
-            let had = lock(&shared.assistant)
-                .clone()
-                .filter(|had| had.base_url == base_url);
-            let api_key = match api_key.trim() {
-                "" => had.as_ref().map(|h| h.api_key.clone()).unwrap_or_default(),
-                key => key.to_string(),
-            };
-            Ok(Provider {
-                provider: preset.id.to_string(),
-                base_url,
-                wire,
-                api_key,
-                model: had.map(|h| h.model).unwrap_or_default(),
-                models: Vec::new(),
-            })
-        })();
-        async move {
-            let mut provider = provider?;
-            let models = {
-                let (llm, provider) = (shared.llm.clone(), provider.clone());
-                in_background(move || async move {
-                    llm.models(&provider.base_url, provider.wire, &provider.api_key)
-                        .await
-                })
-                .await?
-                .map_err(|e| failed(format!("Couldn't get its models: {e}")))?
-            };
-            if !models.contains(&provider.model) {
-                provider.model = models.first().cloned().unwrap_or_default();
-            }
-            provider.models = models;
-            if provider.model.is_empty() {
-                return Err(failed("It has no models to use."));
-            }
-            shared.save_assistant(Some(provider))
-        }
-    }
-
-    /// Picks the model dictation uses, of the provider's.
-    pub fn set_assistant_model(&self, model: String) -> Result<(), AppError> {
-        let mut provider = lock(&self.shared.assistant)
-            .clone()
-            .ok_or_else(|| failed("There's no provider set up."))?;
-        provider.model = model.trim().to_string();
-        self.shared.save_assistant(Some(provider))
-    }
-
-    /// Forgets the provider dictation uses, with its key.
-    pub fn forget_assistant(&self) -> Result<(), AppError> {
-        self.shared.save_assistant(None)
-    }
-
     /// Has the model put what the user said into the UI that runs: filled in
     /// for them to check and submit, or added, as `mode` says. The view changes as it goes. Returns
     /// what the model says it did.
@@ -1120,9 +991,9 @@ impl RigatonnApp {
             if said.is_empty() {
                 return Err(failed("Say what to put in first."));
             }
-            let provider = lock(&shared.assistant)
-                .clone()
-                .ok_or_else(|| failed("Set up a model for dictation in the settings first."))?;
+            let provider = shared
+                .provider_for(rigatonn_llm::Use::Dictation)
+                .ok_or_else(|| failed("Pick a model for dictation in the settings first."))?;
             let (ledger, engine) = shared
                 .current()
                 .ok_or_else(|| failed("There's no ledger."))?;
@@ -1401,6 +1272,7 @@ impl RigatonnApp {
             offered_to_me: config.offered_to == Some(*me.as_bytes()),
             rule: config.rule.clone(),
             members,
+            ai: config.ai.iter().map(|a| a.id.clone()).collect(),
         }
     }
 
@@ -1564,7 +1436,6 @@ fn handle_node_events(events: mpsc::Receiver<net::Event>, shared: &Arc<Shared>) 
 }
 
 /// Where the provider dictation uses is kept, in the data directory.
-const ASSISTANT_FILE: &str = "assistant.json";
 
 /// Runs `make`'s future on a thread of its own, with a runtime for it (the app's UI has its own
 /// executor, which isn't tokio's).

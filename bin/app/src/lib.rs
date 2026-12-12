@@ -2,6 +2,7 @@
 //! native side. Everything it does happens in app_core; this draws what that says, and reports
 //! what the user does back to it.
 
+mod ai;
 mod dictation;
 mod entries;
 mod ledger_ui;
@@ -16,7 +17,8 @@ mod widgets;
 use freya::prelude::*;
 
 use crate::{
-    dictation::{AssistantSettings, DictationBar},
+    ai::AiSettings,
+    dictation::DictationBar,
     entries::EntriesScreen,
     ledger_ui::LedgerUiView,
     ledgers::LedgersScreen,
@@ -213,7 +215,7 @@ impl Component for Shell {
 }
 
 /// What holds for the whole device rather than the selected ledger: the ledgers it holds, and
-/// the model dictation uses.
+/// the models it uses.
 #[derive(PartialEq)]
 struct SettingsScreen;
 
@@ -224,8 +226,8 @@ impl Component for SettingsScreen {
             .spacing(12.)
             .child(heading("Ledgers"))
             .child(LedgersScreen)
-            .child(heading("Dictation"))
-            .child(AssistantSettings)
+            .child(heading("Models"))
+            .child(AiSettings)
     }
 }
 
