@@ -2,12 +2,12 @@
 //! the model picked for each (see [`crate::ai`]): `rigatonn_write` does the work, on a thread of
 //! its own, and this keeps what it went through for the UI. Modules are compiled with a Rust
 //! toolchain and a wasm SDK (`just wasm-sdk`), which only desktops have: the SDK is the one
-//! `RIGATONN_WASM_SDK` says, or `wasm-sdk` in the app's data. The sources written are kept in
-//! `sources`, for the next change to start from.
+//! `RIGATONN_WASM_SDK` says, or `wasm-sdk` in the app's data. The desktop app embeds one, so it
+//! needs neither. The sources written are kept in `sources`, for the next change to start from.
 
 use crate::{AppError, RigatonnApp, Shared, failed};
 use rigatonn_node::library::lock;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// What a model writing a module is doing, or did last.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -30,10 +30,22 @@ pub struct WritingLine {
 }
 
 /// The wasm SDK modules are compiled with.
-fn sdk(data_dir: &std::path::Path) -> PathBuf {
+fn sdk(data_dir: &Path) -> PathBuf {
     std::env::var_os("RIGATONN_WASM_SDK")
         .map(PathBuf::from)
         .unwrap_or_else(|| data_dir.join("wasm-sdk"))
+}
+
+/// Whether there's an SDK, or the app embeds one.
+fn sdk_ready(sdk: &Path) -> bool {
+    #[cfg(not(target_os = "android"))]
+    {
+        rigatonn_write::compile::available(sdk)
+    }
+    #[cfg(target_os = "android")]
+    {
+        sdk.join("externs").exists()
+    }
 }
 
 impl Shared {
@@ -43,7 +55,7 @@ impl Shared {
             return Some("Modules are written on desktops, which compile them.".into());
         }
         let sdk = sdk(&self.data_dir);
-        (!sdk.join("externs").exists()).then(|| {
+        (!sdk_ready(&sdk)).then(|| {
             format!(
                 "Writing modules takes a wasm SDK, which `just wasm-sdk` builds: put it in {}, or \
                  say where it is in RIGATONN_WASM_SDK.",

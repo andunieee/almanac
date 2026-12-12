@@ -54,13 +54,10 @@ struct Settings {
     /// where the server is reached from outside, for the links it shows
     #[serde(default)]
     public_url: Option<String>,
-    /// what the views models write are compiled with: what `just wasm-sdk` builds
-    #[serde(default = "default_wasm_sdk")]
-    wasm_sdk: PathBuf,
-}
-
-fn default_wasm_sdk() -> PathBuf {
-    PathBuf::from("target/wasm-sdk")
+    /// what the views models write are compiled with, if not the SDK this binary embeds: what
+    /// `just wasm-sdk` builds
+    #[serde(default)]
+    wasm_sdk: Option<PathBuf>,
 }
 
 fn default_admin_port() -> u16 {
@@ -99,6 +96,11 @@ async fn main() -> anyhow::Result<()> {
     let settings: Settings = envy::prefixed("RIGATONN_").from_env()?;
     let data_dir = settings.data_dir;
     std::fs::create_dir_all(&data_dir)?;
+    // the SDK this binary embeds goes here unless there's one, or RIGATONN_WASM_SDK says where
+    let wasm_sdk = settings
+        .wasm_sdk
+        .clone()
+        .unwrap_or_else(|| data_dir.join("wasm-sdk"));
     let addr: SocketAddr = format!("{}:{}", settings.host, settings.port).parse()?;
 
     let secret = net::load_or_create_secret(&data_dir)?;
@@ -175,7 +177,7 @@ async fn main() -> anyhow::Result<()> {
             .map(|u| u.trim_end_matches('/').to_string())
             .unwrap_or_else(|| format!("http://{addr}")),
         llm: state.llm.clone(),
-        sdk: settings.wasm_sdk.clone(),
+        sdk: wasm_sdk,
     });
     let listener = std::net::TcpListener::bind(admin_addr)?;
     tokio::spawn(dashboard::serve_http(listener, shared.clone()));

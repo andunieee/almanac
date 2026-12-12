@@ -25,6 +25,8 @@ argon2 = "0.5"
 futures-util = "0.3"
 # talks to the LLM providers
 rigatonn_llm = { path = "../../lib/llm" }
+# the wasm SDK, which it embeds: building it fails without `just wasm-sdk`
+rigatonn_write = { path = "../../lib/write", features = ["bundled-sdk"] }
 
 [dev-dependencies]
 tempfile = "3"

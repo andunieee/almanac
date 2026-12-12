@@ -5,10 +5,20 @@
 //! dependencies, the proc-macros they use built for this machine, `externs` (the crates a module
 //! may name, `<crate>=<file>` a line) and the `rustc -vV` of the compiler that built them: rlibs
 //! only link with the exact rustc that made them, so it must compile modules too.
+//!
+//! A binary built with the `bundled-sdk` feature has one embedded (see `build.rs`), which it
+//! writes to the path it's given when there's none there, so it needs no SDK beside it. The
+//! rustc it runs must still be the one the embedded SDK was built by.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+
+#[cfg(feature = "bundled-sdk")]
+include!(concat!(env!("OUT_DIR"), "/sdk.rs"));
+/// What the extracted SDK is marked with; there's no extraction without the feature.
+#[cfg(not(feature = "bundled-sdk"))]
+const STAMP: &str = "";
 
 const TARGET: &str = "wasm32-unknown-unknown";
 /// past this the compiler is killed, whatever its cpu time
@@ -46,8 +56,92 @@ impl std::fmt::Display for Failed {
     }
 }
 
+/// Whether modules can be compiled with the SDK in `sdk`: one is there, or this binary embeds one.
+pub fn available(sdk: &Path) -> bool {
+    sdk.join("externs").exists() || bundled().is_some()
+}
+
+/// The files of the SDK this binary embeds, if it does.
+fn bundled() -> Option<&'static [(&'static str, &'static [u8])]> {
+    #[cfg(feature = "bundled-sdk")]
+    {
+        Some(FILES)
+    }
+    #[cfg(not(feature = "bundled-sdk"))]
+    {
+        None
+    }
+}
+
+/// The SDK in `sdk`, putting the one this binary embeds there if there's none.
+fn materialize(sdk: &Path) -> Result<PathBuf, Failed> {
+    if sdk.join("externs").exists() {
+        return Ok(sdk.to_path_buf());
+    }
+    let Some(files) = bundled() else {
+        return Err(Failed::new(format!(
+            "there's no wasm SDK in {}: make one with `just wasm-sdk`",
+            sdk.display()
+        )));
+    };
+    extract(files, sdk).map_err(|e| {
+        Failed::new(format!(
+            "can't write the wasm SDK this binary embeds to {}: {e}",
+            sdk.display()
+        ))
+    })?;
+    Ok(sdk.to_path_buf())
+}
+
+/// Writes `files` into `dir`, unless what's there was written by this same SDK. Writes them in a
+/// directory of their own first, so a half-written SDK is never used.
+fn extract(files: &[(&str, &[u8])], dir: &Path) -> std::io::Result<()> {
+    // the stamp is there last, so its being there means the whole SDK is
+    if std::fs::read_to_string(dir.join("bundled")).is_ok_and(|stamp| stamp == STAMP) {
+        return Ok(());
+    }
+    // only ever replace what this wrote, never a directory someone else filled
+    if dir.exists() && !dir.join("bundled").exists() {
+        return Err(std::io::Error::other(format!(
+            "{} is in the way: move it away, or give another path",
+            dir.display()
+        )));
+    }
+    let parent = dir.parent().unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    let name = dir
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let work = parent.join(format!(
+        ".{name}-{}-{}",
+        std::process::id(),
+        crate::random_hex(6)
+    ));
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work)?;
+    for (name, bytes) in files {
+        std::fs::write(work.join(name), bytes)?;
+    }
+    std::fs::write(work.join("bundled"), STAMP)?;
+    // another process may have written it first, which is as good
+    if dir.join("externs").exists() {
+        let _ = std::fs::remove_dir_all(&work);
+        return Ok(());
+    }
+    let _ = std::fs::remove_dir_all(dir);
+    match std::fs::rename(&work, dir) {
+        Ok(()) => Ok(()),
+        Err(_) if dir.join("externs").exists() => {
+            let _ = std::fs::remove_dir_all(&work);
+            Ok(())
+        }
+        Err(err) => Err(err),
+    }
+}
+
 impl Toolchain {
-    /// `$RUSTC` (or `rustc`), and the SDK in `sdk`.
+    /// `$RUSTC` (or `rustc`), and the SDK in `sdk`, or the one this binary embeds.
     pub fn new(sdk: &Path) -> Result<Self, Failed> {
         let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_string());
         // the real sysroot, to run its rustc directly rather than a rustup proxy, which would
@@ -61,12 +155,7 @@ impl Toolchain {
         }
         let sysroot = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
         let sdk = std::path::absolute(sdk).map_err(Failed::new)?;
-        if !sdk.join("externs").exists() {
-            return Err(Failed::new(format!(
-                "there's no wasm SDK in {}: make one with `just wasm-sdk`",
-                sdk.display()
-            )));
-        }
+        let sdk = materialize(&sdk)?;
         Ok(Toolchain { sysroot, sdk })
     }
 
@@ -85,7 +174,8 @@ impl Toolchain {
         if ours.trim() != built_with.trim() {
             let first = |s: &str| s.lines().next().unwrap_or("").to_string();
             return Err(Failed::new(format!(
-                "the wasm SDK was built by {} but this rustc is {}: make it again with `just wasm-sdk`",
+                "the wasm SDK was built by {} but this rustc is {}: make it again with `just \
+                 wasm-sdk` (and rebuild, if it's embedded), or run the rustc it was built by",
                 first(&built_with),
                 first(&ours)
             )));
@@ -219,6 +309,26 @@ mod tests {
                 None
             }
         }
+    }
+
+    /// The SDK embedded in a binary built with `bundled-sdk` is written out where it's looked for.
+    #[cfg(feature = "bundled-sdk")]
+    #[test]
+    fn writes_the_embedded_sdk_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let sdk = dir.path().join("wasm-sdk");
+        let toolchain = Toolchain::new(&sdk).unwrap();
+        assert!(sdk.join("externs").is_file());
+        assert!(sdk.join("rustc-version").is_file());
+        assert_eq!(std::fs::read_to_string(sdk.join("bundled")).unwrap(), STAMP);
+        // and the compiler the SDK was built by can compile with it
+        let code = r#"
+            use rigatonn_wasm_shared::{view::{ViewRequest, ViewResponse}, view_app};
+            fn hello(_: &ViewRequest) -> ViewResponse { ViewResponse::text("hello") }
+            view_app!(hello);
+        "#;
+        let wasm = module(code, &toolchain).unwrap();
+        rigatonn::ViewHost::new().unwrap().compile(&wasm).unwrap();
     }
 
     #[test]

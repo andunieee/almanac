@@ -547,7 +547,7 @@ impl Dashboard {
             let any: Vec<String> = whats.iter().map(|w| format!("{what} == '{w}'")).collect();
             cel(any.join(" || "))
         };
-        let sdk_missing = !self.shared.sdk.join("externs").exists();
+        let sdk_missing = !rigatonn_serve::compile::available(&self.shared.sdk);
         vtree::card("modules")
             .title("Have a model write a ledger's modules")
             .children([
@@ -555,9 +555,10 @@ impl Dashboard {
                     .variant("caption")
                     .text(if sdk_missing {
                         Value::String(format!(
-                            "Modules can't be compiled here yet: build the wasm SDK with `just \
-                         wasm-sdk`, and give the server its path in RIGATONN_WASM_SDK (it looks \
-                         in {}).",
+                            "Modules can't be compiled here yet: this binary has no wasm SDK \
+                         embedded, and there's none in {}: build one with `just wasm-sdk` and \
+                         give the server its path in RIGATONN_WASM_SDK, or rebuild it to embed \
+                         one.",
                             self.shared.sdk.display()
                         ))
                     } else {
@@ -2223,9 +2224,10 @@ impl Dashboard {
     fn writer_card(&self, settings: &settings::Settings) -> Node {
         let provider = self.provider_for(settings, Use::Views);
         let model = match &provider {
-            _ if !self.shared.sdk.join("externs").exists() => format!(
-                "Views can't be compiled here yet: build the wasm SDK with `just wasm-sdk`, \
-                 and give the server its path in RIGATONN_WASM_SDK (it looks in {}).",
+            _ if !rigatonn_serve::compile::available(&self.shared.sdk) => format!(
+                "Views can't be compiled here yet: this binary has no wasm SDK embedded, and \
+                 there's none in {}: build one with `just wasm-sdk` and give the server its path \
+                 in RIGATONN_WASM_SDK, or rebuild it to embed one.",
                 self.shared.sdk.display()
             ),
             Some(p) => format!("{} on {} writes it", p.model, p.name()),

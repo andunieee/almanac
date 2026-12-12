@@ -39,7 +39,8 @@ views:
   cargo build --release --target {{wasm_target}} $(ls wasm/views | sed 's/^/-p view_/')
   @ls {{target_dir}}/{{wasm_target}}/{{wasm_profile}}/view_*.wasm
 
-# Run the desktop app (its data under DATA_DIR, if set)
+# Run the desktop app (its data under DATA_DIR, if set). It embeds the wasm SDK, so build that
+# first with `just wasm-sdk`.
 run-app:
   cargo run -p rigatonn_app
 
@@ -132,7 +133,7 @@ server-web:
 
 # Build the SDK servers compile views and state modules with (the ones a model writes): the wasm32
 # rlibs of wasm_shared and its dependencies, the proc-macros they use, the crates modules may
-# name, and the rustc that built them. The server looks for it in RIGATONN_WASM_SDK.
+# name, and the rustc that built them. The app and server embed it, so build this before them.
 wasm-sdk out="target/wasm-sdk":
   #!/usr/bin/env bash
   set -euo pipefail

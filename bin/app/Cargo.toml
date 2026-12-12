@@ -34,6 +34,8 @@ rqrr = { version = "0.11", default-features = false }
 env_logger = "0.11"
 gethostname = "1"
 rfd = "0.15"
+# the wasm SDK, which the desktop app embeds: building it fails without `just wasm-sdk`
+rigatonn_write = { path = "../../lib/write", features = ["bundled-sdk"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 freya-winit = "=0.6.0-alpha.4"

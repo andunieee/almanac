@@ -4,6 +4,12 @@ version.workspace = true
 edition.workspace = true
 description = "Models writing modules for ledgers (state modules, UIs, forms and views) with tools, and compiling one file of Rust into them, in a sandbox"
 
+[features]
+default = []
+# embeds the wasm SDK `just wasm-sdk` builds, so a binary that compiles modules needs no copy of
+# it beside it (the build fails without one)
+bundled-sdk = []
+
 [dependencies]
 hypereffect = { workspace = true }
 rand = "0.8"
