@@ -1,6 +1,6 @@
 //! Counts what the users' ledgers cost, in the background:
 //!
-//! - the fuel their programs burn, every few seconds: each ledger counts what it burned since
+//! - the fuel their state modules burn, every few seconds: each ledger counts what it burned since
 //!   it was opened (`RunEnvironment::fuel_meter`), whatever made it burn it (entries added
 //!   here, entries synced from peers, replays), and its owner is charged for what it burned
 //!   since the last count;

@@ -1,4 +1,4 @@
-//! Dictation: the user says (or types) what to put in, and a model puts it into the program's
+//! Dictation: the user says (or types) what to put in, and a model puts it into the ledger's
 //! UI, filling in its form for them to check, or adding it too. The model is the user's, from a
 //! provider they set up in the settings.
 
@@ -15,7 +15,7 @@ enum Busy {
     Working,
 }
 
-/// Above the program's UI: what to say, and what the model made of it.
+/// Above the ledger's UI: what to say, and what the model made of it.
 #[derive(PartialEq)]
 pub struct DictationBar;
 
@@ -175,7 +175,7 @@ impl Component for AssistantSettings {
             return card(&p)
                 .child(title(assistant.name.clone()))
                 .child(small(
-                    "What's dictated goes to this model, with the program's UI as it shows.",
+                    "What's dictated goes to this model, with the ledger's UI as it shows.",
                     p.text_muted,
                 ))
                 .child(
@@ -229,7 +229,7 @@ impl Component for AssistantSettings {
         };
         card(&p)
             .child(small(
-                "Dictation puts what's said into the program's UI with a model, from a provider of \
+                "Dictation puts what's said into the ledger's UI with a model, from a provider of \
                  your choice: what's said and the UI showing go to it.",
                 p.text_muted,
             ))

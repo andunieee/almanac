@@ -1,5 +1,5 @@
 [package]
-name = "example_expenses"
+name = "state_counter"
 version.workspace = true
 edition.workspace = true
 
@@ -14,4 +14,3 @@ rmp-serde = { workspace = true }
 rmpv = { workspace = true }
 anyhow = { workspace = true }
 log = { workspace = true }
-serde_json = { workspace = true }

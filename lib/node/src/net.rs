@@ -186,7 +186,7 @@ pub enum Cmd {
     /// the ledgers held, or their configs, changed: advertise them again, and tell connected
     /// peers
     LedgersChanged,
-    /// join a ledger a peer offers: get its configs and program from it
+    /// join a ledger a peer offers: get its configs and state module from it
     Fetch { peer: PublicKey, ledger: LedgerId },
     /// go by another name, and tell peers
     Rename { name: String },
@@ -1540,7 +1540,7 @@ mod tests {
                 &id,
                 |c| {
                     c.rule = "author.leader".into();
-                    c.program = module;
+                    c.state = module;
                 },
                 rigatonn::testing::modules(strict.as_bytes()),
             )

@@ -462,8 +462,8 @@ impl Dashboard {
                 vtree::card(format!("ledger-{id}"))
                     .title(config.name.clone())
                     .children([
-                        vtree::text(format!("ledger-{id}-program"))
-                            .text(format!("Runs the program {}", config.program.short())),
+                        vtree::text(format!("ledger-{id}-state"))
+                            .text(format!("Runs the state module {}", config.state.short())),
                         vtree::text(format!("ledger-{id}-members"))
                             .variant("caption")
                             .text(format!(
@@ -1366,7 +1366,7 @@ impl App for Dashboard {
             name: Some("rigatonn server".into()),
             ..Default::default()
         });
-        out.signal(json!({ "tab": "tab-server", "view_new": {}, "user_new": {}, "key_new": { "ledger": "", "write": false }, "admin_new": {}, "pair": {}, "ai_new": { "preset": "anthropic", "wire": "openai" }, "writer": { "target": "", "ledger": "", "program": "" } }));
+        out.signal(json!({ "tab": "tab-server", "view_new": {}, "user_new": {}, "key_new": { "ledger": "", "write": false }, "admin_new": {}, "pair": {}, "ai_new": { "preset": "anthropic", "wire": "openai" }, "writer": { "target": "", "ledger": "" } }));
         self.draw(out);
     }
 

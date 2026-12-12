@@ -1,4 +1,4 @@
-//! The landing page: what the service is, how it works, the programs to start from, and
+//! The landing page: what the service is, how it works, the state modules to start from, and
 //! what it costs.
 
 use crate::{api, dollars};
@@ -32,8 +32,8 @@ pub fn Landing() -> impl IntoView {
                 <h1>"Ledgers that compute, kept for you."</h1>
                 <p class="lead">
                     "A Rigatonn ledger is a log of signed entries its members share, and "
-                    "programs that turn them into a state everyone agrees on. This service is a "
-                    "peer that holds your ledgers, runs their programs and syncs them with your "
+                    "state modules that turn them into a state everyone agrees on. This service is "
+                    "a peer that holds your ledgers, runs their state modules and syncs them with your "
                     "apps, around the clock."
                 </p>
                 <p class="actions">
@@ -44,7 +44,7 @@ pub fn Landing() -> impl IntoView {
 
             <section class="features">
                 <article>
-                    <h3>"Programs in Rust"</h3>
+                    <h3>"State modules in Rust"</h3>
                     <p>
                         "Start from a template, paste your own source, or describe what you need "
                         "and a model writes it, compiles it, and tries it on your entries before "
@@ -72,13 +72,13 @@ pub fn Landing() -> impl IntoView {
                 <ol>
                     <li>
                         <strong>"Make a ledger."</strong>
-                        " Pick the program it runs: every entry goes through it, in the order "
+                        " Pick the state module it runs: every entry goes through it, in the order "
                         "events happened, and builds its state."
                     </li>
                     <li>
                         <strong>"Add entries."</strong>
                         " From the dashboard, the API, or the Rigatonn apps once you make them "
-                        "members. A program skips what's wrong, so the state stays right."
+                        "members. A state module skips what's wrong, so the state stays right."
                     </li>
                     <li>
                         <strong>"Read the state."</strong>
@@ -88,7 +88,7 @@ pub fn Landing() -> impl IntoView {
             </section>
 
             <section class="templates">
-                <h2>"Programs to start from"</h2>
+                <h2>"State modules to start from"</h2>
                 <div class="cards">
                     {move || info().map(|info| info.templates.into_iter().map(|t| view! {
                         <article class="card">
@@ -110,16 +110,16 @@ pub fn Landing() -> impl IntoView {
                     view! {
                         <table class="prices">
                             <tbody>
-                                <tr><td>"Compute (programs and views)"</td><td>{dollars(p.compute)}" per billion fuel"</td></tr>
+                                <tr><td>"Compute (state modules and views)"</td><td>{dollars(p.compute)}" per billion fuel"</td></tr>
                                 <tr><td>"States kept"</td><td>{dollars(p.state)}" per GB-month"</td></tr>
                                 <tr><td>"Entries kept"</td><td>{dollars(p.log)}" per GB-month"</td></tr>
-                                <tr><td>"Compiling a program or view"</td><td>{dollars(p.compile)}" each"</td></tr>
+                                <tr><td>"Compiling a state module or view"</td><td>{dollars(p.compile)}" each"</td></tr>
                                 <tr><td>"Models writing for you"</td><td>{dollars(p.llm_input)}" / "{dollars(p.llm_output)}" per million tokens in / out"</td></tr>
                                 <tr class="free"><td>"Every month"</td><td>{dollars(p.free)}" free"</td></tr>
                             </tbody>
                         </table>
                         <p class="muted small">
-                            "Fuel is what a program burns running: about one unit per wasm "
+                            "Fuel is what a module burns running: about one unit per wasm "
                             "instruction. A typical entry takes a few thousand."
                         </p>
                     }

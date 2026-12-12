@@ -1,10 +1,10 @@
-//! The program's hypereffect elements resolved into plain widgets, for the UI to draw.
+//! The state module's hypereffect elements resolved into plain widgets, for the UI to draw.
 //!
 //! A [`Renderer`] keeps the element tree and signals (in a [`Client`], which evaluates the
 //! expressions) and hands out [`UiView`]s: every attribute resolved, invisible elements left
 //! out, so the toolkit only has to draw what it's given. What the user does comes back to
 //! [`Renderer::input`] with the element's id: bound controls write their signal, and handlers
-//! run, which may fire an [`Action`] for the program.
+//! run, which may fire an [`Action`] for the state module.
 
 use hypereffect::client::{Client, PickedFile, Resolved, ResolvedTree};
 use hypereffect::{Action, Component, Log, RendererMessage, ServerMessage, Value};
@@ -117,7 +117,7 @@ pub enum Widget {
         enabled: bool,
     },
     /// reports [`Input::Slide`]
-    /// asks for files; programs get no content from them, as they only hear actions
+    /// asks for files; UIs get no content from them, as they only hear actions
     File {
         label: Option<String>,
         enabled: bool,
@@ -158,7 +158,7 @@ pub enum Input {
     Dismiss,
 }
 
-/// The renderer side of a session with the program.
+/// The renderer side of a session with the state module.
 pub struct Renderer {
     client: Client,
     /// values of controls that aren't bound to a signal, by id
@@ -189,12 +189,12 @@ impl Renderer {
         self.client.apply(message);
     }
 
-    /// Problems with what the program sent, since the last call.
+    /// Problems with what the state module sent, since the last call.
     pub fn take_diagnostics(&mut self) -> Vec<String> {
         self.client.take_diagnostics()
     }
 
-    /// What the program logged, since the last call.
+    /// What the state module logged, since the last call.
     pub fn take_logs(&mut self) -> Vec<Log> {
         self.client.take_logs()
     }
@@ -216,13 +216,13 @@ impl Renderer {
     }
 
     /// Runs the handler of element `id` for `event` (`onPress`, `onChange`...). Returns the
-    /// action to send the program, if that fired one.
+    /// action to send the UI, if that fired one.
     pub fn trigger(&mut self, id: &str, event: &str) -> Option<Action> {
         action_of(&self.client.trigger(id, event)?)
     }
 
     /// The user picked `files` in the file control `id`. Returns the action of its `onChange`,
-    /// if it has one: the program only hears that, not the files' content.
+    /// if it has one: the UI only hears that, not the files' content.
     pub fn pick_files(&mut self, id: &str, files: Vec<PickedFile>) -> Option<Action> {
         self.client
             .pick_files(id, files)
@@ -230,7 +230,7 @@ impl Renderer {
             .find_map(|line| action_of(line))
     }
 
-    /// Takes what the user did with element `id`. Returns the action to send the program, if
+    /// Takes what the user did with element `id`. Returns the action to send the state module, if
     /// that fired one.
     pub fn input(&mut self, id: &str, input: Input) -> Option<Action> {
         let element = self.client.get(id)?;
@@ -570,7 +570,7 @@ mod tests {
         assert_eq!(shown(&mut r, "t"), "2");
         r.input("amount", Input::Text { value: "x".into() });
         assert_eq!(shown(&mut r, "t"), "none");
-        // the program sets it: that wins over the draft
+        // the state module sets it: that wins over the draft
         r.apply(&ServerMessage::signal(json!({"amount": 7})));
         assert_eq!(shown(&mut r, "amount"), "7");
     }

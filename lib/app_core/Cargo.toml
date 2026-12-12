@@ -2,7 +2,7 @@
 name = "rigatonn_app_core"
 version.workspace = true
 edition.workspace = true
-description = "Everything the Rigatonn app does, for its UI to call: ledgers and the programs they run, the hypereffect UI of the selected one resolved into widgets, and their logs kept in sync with peers"
+description = "Everything the Rigatonn app does, for its UI to call: ledgers and the modules they run, the hypereffect UI of the selected one resolved into widgets, and their logs kept in sync with peers"
 
 [features]
 default = ["ble"]

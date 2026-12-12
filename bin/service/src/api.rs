@@ -10,7 +10,7 @@ use crate::{
     billing::month_of,
     db::{Access, ApiKey, View, ViewKind},
     jobs::{self, Job, Target},
-    programs::{self, From},
+    modules::{self, From},
     state::AppState,
     views,
 };
@@ -26,7 +26,7 @@ use rigatonn_serve::{
     ApiError,
     ledgers::{
         ConfigRequest, ConfigResponse, EntriesParams, EntryRequest, EntryResponse, LedgerOutput,
-        ProgramResponse, ledger_output,
+        ModuleResponse, ledger_output,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -71,7 +71,7 @@ pub struct FoundQuery {
     name: Option<String>,
 }
 
-/// Founds a ledger running the program in the body.
+/// Founds a ledger running the state module in the body.
 pub async fn found(
     State(state): S,
     method: Method,
@@ -150,20 +150,18 @@ pub async fn configure(
     Ok(Json(state.peer.configure(&ledger, request).await?))
 }
 
-/// Runs another build of the ledger's program, the body.
-pub async fn update_program(
+/// Runs another build of the ledger's state module, the body.
+pub async fn update_state(
     State(state): S,
     Path(ledger): Path<String>,
     method: Method,
     headers: HeaderMap,
     wasm: Bytes,
-) -> Result<Json<ProgramResponse>, ApiError> {
+) -> Result<Json<ModuleResponse>, ApiError> {
     let caller = caller(&state, &method, &headers)?;
     caller.reaches(&state, &ledger, true)?;
     caller.may_spend(&state)?;
-    Ok(Json(
-        state.peer.update_program(&ledger, wasm.to_vec()).await?,
-    ))
+    Ok(Json(state.peer.update_state(&ledger, wasm.to_vec()).await?))
 }
 
 pub async fn entry(
@@ -207,7 +205,7 @@ pub async fn entries(
     Ok(Json(state.peer.entries(&ledger, query).await?))
 }
 
-/// What entries the ledger's program takes, if it says.
+/// What entries the ledger's state module takes, if it says.
 pub async fn form(
     State(state): S,
     Path(ledger): Path<String>,
@@ -261,7 +259,7 @@ pub async fn info(State(state): S) -> Json<Value> {
         "node": state.peer.node.node_id.to_string(),
         "public_url": state.config.public_url(),
         "prices": state.config.prices,
-        "templates": programs::templates(),
+        "templates": modules::templates(),
         "models": state.config.provider().is_some(),
         "open_signup": state.config.open_signup,
         "google": state.config.google_client_id.is_some(),
@@ -276,7 +274,7 @@ fn dashboard(state: &AppState, method: &Method, headers: &HeaderMap) -> Result<C
 }
 
 pub async fn template_source(Path(id): Path<String>) -> Result<String, ApiError> {
-    programs::template(&id)
+    modules::template(&id)
         .map(|t| t.source.to_string())
         .ok_or_else(|| ApiError::not_found("no such template"))
 }
@@ -287,7 +285,7 @@ pub struct NewLedger {
     from: From,
 }
 
-/// Founds a ledger running a template, a copy of the program of one of the user's ledgers,
+/// Founds a ledger running a template, a copy of the state module of one of the user's ledgers,
 /// or source.
 pub async fn new_ledger(
     State(state): S,
@@ -297,10 +295,10 @@ pub async fn new_ledger(
 ) -> Result<Json<LedgerOutput>, ApiError> {
     let caller = dashboard(&state, &method, &headers)?;
     caller.may_spend(&state)?;
-    let made = programs::make(&state, &caller, request.from).await?;
+    let made = modules::make(&state, &caller, request.from).await?;
     let mut ledger = jobs::found(&state, &caller, request.name, made.wasm.clone()).await?;
     if let Some(source) = &made.source {
-        programs::keep_source(&state, &caller, &made.wasm, source)?;
+        modules::keep_source(&state, &caller, &made.wasm, source)?;
     }
     if let Some(forms) = made.forms {
         state
@@ -316,9 +314,9 @@ pub async fn new_ledger(
 pub struct LedgerDetail {
     #[serde(flatten)]
     ledger: LedgerOutput,
-    /// whether its program's source is known, to change it
+    /// whether its state module's source is known, to change it
     source: bool,
-    /// the entry its program halted at, and why
+    /// the entry its state module halted at, and why
     halted: Option<(String, String)>,
     /// this month, by metric
     usage: BTreeMap<String, i64>,
@@ -344,7 +342,7 @@ pub async fn ledger_detail(
         .map(|(entry, why)| (entry.to_string(), why));
     let source = state
         .db
-        .source(caller.user.id, &found.config().program.to_hex())
+        .source(caller.user.id, &found.config().state.to_hex())
         .map_err(internal)?
         .is_some();
     let month = month_of(rigatonn::now_secs());
@@ -366,35 +364,35 @@ pub async fn ledger_detail(
     }))
 }
 
-pub async fn program_source(
+pub async fn state_source(
     State(state): S,
     Path(ledger): Path<String>,
     method: Method,
     headers: HeaderMap,
 ) -> Result<String, ApiError> {
     let caller = dashboard(&state, &method, &headers)?;
-    programs::source_of(&state, &caller, &From::Ledger(ledger))
+    modules::source_of(&state, &caller, &From::Ledger(ledger))
 }
 
 #[derive(Deserialize)]
-pub struct ProgramChange {
+pub struct StateChange {
     from: From,
 }
 
-/// Runs another build of a ledger's program, from a template, another ledger's program or
+/// Runs another build of a ledger's state module, from a template, another ledger's state module or
 /// source, with the forms that go with it if it has some.
-pub async fn change_program(
+pub async fn change_state(
     State(state): S,
     Path(ledger): Path<String>,
     method: Method,
     headers: HeaderMap,
-    Json(request): Json<ProgramChange>,
-) -> Result<Json<ProgramResponse>, ApiError> {
+    Json(request): Json<StateChange>,
+) -> Result<Json<ModuleResponse>, ApiError> {
     let caller = dashboard(&state, &method, &headers)?;
     caller.reaches(&state, &ledger, true)?;
     caller.may_spend(&state)?;
-    let made = programs::make(&state, &caller, request.from).await?;
-    let mut response = state.peer.update_program(&ledger, made.wasm).await?;
+    let made = modules::make(&state, &caller, request.from).await?;
+    let mut response = state.peer.update_state(&ledger, made.wasm).await?;
     if let Some(forms) = made.forms {
         response.version = state
             .peer
@@ -417,7 +415,7 @@ pub async fn compile(
     Json(request): Json<CompileRequest>,
 ) -> Result<Json<Value>, ApiError> {
     let caller = dashboard(&state, &method, &headers)?;
-    let wasm = programs::compiled(&state, &caller, &request.source).await?;
+    let wasm = modules::compiled(&state, &caller, &request.source).await?;
     Ok(Json(json!({
         "module": rigatonn::ModuleHash::of(&wasm).to_hex(),
         "size": wasm.len(),
@@ -427,8 +425,8 @@ pub async fn compile(
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum JobRequest {
-    /// a model writes a program for `target`, changing `from` if it's given
-    Program {
+    /// a model writes a state module for `target`, changing `from` if it's given
+    State {
         ask: String,
         #[serde(default)]
         from: Option<From>,
@@ -450,8 +448,8 @@ pub async fn start_job(
 ) -> Result<Json<Value>, ApiError> {
     let caller = dashboard(&state, &method, &headers)?;
     let id = match request {
-        JobRequest::Program { ask, from, target } => {
-            jobs::start_program(&state, &caller, ask, from, target)?
+        JobRequest::State { ask, from, target } => {
+            jobs::start_state(&state, &caller, ask, from, target)?
         }
         JobRequest::View { ask, ledger, view } => {
             jobs::start_view(&state, &caller, ask, ledger, view)?

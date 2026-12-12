@@ -1,6 +1,6 @@
-//! What users pay for, by the month: the fuel their programs and views burn (wasm
+//! What users pay for, by the month: the fuel their state modules and views burn (wasm
 //! instructions, roughly), the bytes their ledgers keep (states and the entries' log, measured
-//! every so often and charged for the time they're kept), the programs and views compiled for
+//! every so often and charged for the time they're kept), the state modules and views compiled for
 //! them, and the tokens the models that write those read and write.
 //!
 //! Usage is counted as it happens (see `meter`), as whole numbers per user, month, ledger and
@@ -14,17 +14,17 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Metric {
-    /// fuel the ledgers' programs burned on entries: added here, synced from peers, replayed
+    /// fuel the ledgers' state modules burned on entries: added here, synced from peers, replayed
     Fuel,
     /// fuel views burned answering requests
     ViewFuel,
-    /// fuel programs burned being tried while a model wrote them
+    /// fuel state modules burned being tried while a model wrote them
     TryFuel,
     /// bytes of states (and their snapshots) kept, times the seconds they were kept
     StateByteSeconds,
     /// bytes of the entries' log kept, times the seconds they were kept
     LogByteSeconds,
-    /// programs and views compiled
+    /// state modules and views compiled
     Compiles,
     /// tokens models read
     LlmInput,
@@ -70,7 +70,7 @@ pub const MONTH_SECS: f64 = 2_629_800.0;
 /// What it charges, in US dollars. Read from `RIGATONN_SERVICE_PRICE_<NAME>`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Prices {
-    /// per billion units of fuel, of programs, views and tries alike
+    /// per billion units of fuel, of state modules, views and tries alike
     #[serde(default = "default_compute")]
     pub compute: f64,
     /// per GB of states kept for a month
@@ -79,7 +79,7 @@ pub struct Prices {
     /// per GB of entries kept for a month
     #[serde(default = "default_log")]
     pub log: f64,
-    /// per program or view compiled
+    /// per state module or view compiled
     #[serde(default = "default_compile")]
     pub compile: f64,
     /// per million tokens a model reads
@@ -181,7 +181,7 @@ impl Prices {
             })
         };
         line(
-            "Programs' compute",
+            "State modules' compute",
             of(Metric::Fuel) / GIGA,
             "billion fuel",
             self.compute,
@@ -193,7 +193,7 @@ impl Prices {
             self.compute,
         );
         line(
-            "Programs tried while written",
+            "State modules tried while written",
             of(Metric::TryFuel) / GIGA,
             "billion fuel",
             self.compute,
@@ -284,7 +284,7 @@ mod tests {
                 .unwrap()
                 .amount
         };
-        assert!((amount("Programs' compute") - 50.0 * 0.02).abs() < 1e-9);
+        assert!((amount("State modules' compute") - 50.0 * 0.02).abs() < 1e-9);
         assert!((amount("States kept") - 2.0 * 0.5).abs() < 1e-9);
         assert!((amount("Model output") - 0.1 * 20.0).abs() < 1e-9);
         assert!((invoice.total - 4.0).abs() < 1e-9);

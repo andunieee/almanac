@@ -16,7 +16,7 @@
 //! calling `ui_send(ptr, len)` with hypereffect server messages, as lines, and
 //! `ui_add_entry(ptr, len)` with an [`EntryRequest`] as JSON, as many times as they like. They
 //! can read the state, but not change it: only entries do that, and those are added (if the
-//! program takes them) once the handler returns. A session is one long-lived instance, so the
+//! state module takes them) once the handler returns. A session is one long-lived instance, so the
 //! UI can keep view state (a cart, the selected tab) in its memory between calls.
 //!
 //! The ledger's forms (see [`rigatonn_common::form`], [`crate::Config::forms`]) run in a session
@@ -142,7 +142,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
         })
     }
 
-    /// Adds an entry a UI asked for. Rejections by the program, and its being
+    /// Adds an entry a UI asked for. Rejections by the state module, and its being
     /// halted, are an outcome, not an error.
     pub fn add_requested(&mut self, request: &EntryRequest) -> Result<EntryOutcome, RunError> {
         let values = entry_values(&request.values);
@@ -194,7 +194,7 @@ impl<S: Store + 'static> UiSession<S> {
         self.call_with_json(ENTRY_EXPORT, result)
     }
 
-    /// The kinds of entries the program takes, as the forms describe them.
+    /// The kinds of entries the state module takes, as the forms describe them.
     pub fn form_schema(&mut self) -> Result<FormSchema, UiError> {
         let output = self.call(|instance, store| {
             instance
@@ -465,7 +465,7 @@ mod tests {
 
     /// A UI whose handlers send a fixed message; whose hello asks for an entry; whose action
     /// handler echoes the action back (which isn't a valid message), reports an error, and
-    /// tries to change the state when the action is long. It's a program too, whose `process`
+    /// tries to change the state when the action is long. It's a state module too, whose `process`
     /// tries to send a message, so every entry is rejected.
     const UI_WAT: &str = r#"
 (module
@@ -501,19 +501,19 @@ mod tests {
       (then (drop (call $modify (i32.const 64) (i32.const 2) (i32.const 80) (i32.const 11) (i32.const 7)))))))
 "#;
 
-    /// A ledger running `program`, and `wat` as its UI `ui` if `ui`, and as its forms if
+    /// A ledger running `state`, and `wat` as its UI `ui` if `ui`, and as its forms if
     /// `forms`.
     fn ledger(
-        program: &str,
+        state: &str,
         wat: &str,
         ui: bool,
         forms: bool,
     ) -> Result<RunEnvironment<MemStore>, RunError> {
         let author = crate::Author::from_secret([1; 32]);
         let modules = crate::Modules::from_iter(
-            [program, wat].map(|w| (crate::ModuleHash::of(w.as_bytes()), w.into())),
+            [state, wat].map(|w| (crate::ModuleHash::of(w.as_bytes()), w.into())),
         );
-        let chain = crate::testing::ledger_where(&author, program.as_bytes(), |c| {
+        let chain = crate::testing::ledger_where(&author, state.as_bytes(), |c| {
             if ui {
                 c.uis.push(crate::Module::new("ui", wat.as_bytes()));
             }
@@ -570,7 +570,7 @@ mod tests {
                 errors.push(e)
             })
             .unwrap();
-        // `process` can't send messages, so the entry was rejected, and the program heard
+        // `process` can't send messages, so the entry was rejected, and the state module heard
         assert!(!added);
         assert_eq!(messages, vec![]);
         assert_eq!(errors.len(), 1, "{errors:?}");
@@ -623,7 +623,7 @@ mod tests {
     }
 
     /// Forms that describe one kind of entries, `k`, whose `a` is 1 or 2, of which they suggest
-    /// 1. It's a program too, whose `process` takes everything.
+    /// 1. It's a state module too, whose `process` takes everything.
     const FORM_WAT: &str = r#"
 (module
   (import "env" "form_reply" (func $reply (param i32 i32)))

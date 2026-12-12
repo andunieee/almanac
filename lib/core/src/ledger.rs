@@ -2,18 +2,18 @@
 //!
 //! Each version of the config is signed by the leader of the one before it (the first, by the
 //! founder, whose key the ledger's id is made from), so a chain of them proves itself: anyone
-//! holding it can check that the config is the leader's, and follow it. The leader picks the
-//! program everybody runs (which builds the ledger's state from its entries) and the modules
-//! that show the state and ask for entries (UIs, views and forms), who the members are (only
-//! they sync the ledger) and what they're called, and the rule that says who may write what. Every peer enforces the rule on every version, so they all reach the
-//! same state from the same log.
+//! holding it can check that the config is the leader's, and follow it. The leader picks the state
+//! module everybody runs (which builds the ledger's state from its entries) and the modules that
+//! show the state and ask for entries (UIs, views and forms), who the members are (only they sync
+//! the ledger) and what they're called, and the rule that says who may write what. Every peer
+//! enforces the rule on every version, so they all reach the same state from the same log.
 //!
 //! Nobody is made to lead: the leader offers it to a member ([`Config::offered_to`]), who leads
-//! once it takes it, by signing the next version itself. Until then the leader may take the
-//! offer back. (Configs from before this, [`Config::format`] 0, could hand it over directly.)
+//! once it takes it, by signing the next version itself. Until then the leader may take the offer
+//! back. (Configs from before this, [`Config::format`] 0, could hand it over directly.)
 
 use crate::author::signed_by;
-use crate::program::{LedgerId, ModuleHash};
+use crate::ids::{LedgerId, ModuleHash};
 use rigatonn_common::entry::{Entry, to_hex};
 use rigatonn_common::rmp_json;
 use serde::{Deserialize, Serialize};
@@ -31,7 +31,7 @@ pub struct Member {
     pub name: String,
 }
 
-/// A module a ledger's config names besides its program, by a name of its own.
+/// A module a ledger's config names besides its state module, by a name of its own.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Module {
     pub name: String,
@@ -49,7 +49,7 @@ impl Module {
     }
 }
 
-/// Which of a config's modules besides its program: a UI or a view, by name, or its forms.
+/// Which of a config's modules besides its state module: a UI or a view, by name, or its forms.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Role {
     Ui(String),
@@ -69,16 +69,16 @@ pub struct Config {
     /// who signs the next version
     #[serde(with = "serde_bytes")]
     pub leader: [u8; 32],
-    /// the build of the program everybody runs over the entries, which builds the ledger's
+    /// the build of the state module everybody runs over the entries, which builds the ledger's
     /// state from them: its WASM is fetched from any member that has it
-    pub program: ModuleHash,
+    pub state: ModuleHash,
     /// [hypereffect](https://andunieee.github.io/hypereffect/) UIs of the state, which may ask
     /// for entries (see [`crate::UiSession`])
     pub uis: Vec<Module>,
     /// read-only views of the state and the entries, which answer HTTP requests (see
     /// [`crate::ViewHost`])
     pub views: Vec<Module>,
-    /// what describes the entries the program takes and suggests values for them, for apps
+    /// what describes the entries the state module takes and suggests values for them, for apps
     /// that edit entries themselves (see [`rigatonn_common::form`])
     pub forms: Option<ModuleHash>,
     /// who syncs the ledger, the leader among them, by the names the leader gave them
@@ -101,7 +101,7 @@ fn is_zero(n: &u32) -> bool {
 
 impl Config {
     /// The first config of a new ledger, which `founder` leads, its only member.
-    pub fn first(founder: Member, name: &str, program: ModuleHash) -> Config {
+    pub fn first(founder: Member, name: &str, state: ModuleHash) -> Config {
         let mut seed = [0; 16];
         getrandom::fill(&mut seed).expect("no randomness available");
         Config {
@@ -110,7 +110,7 @@ impl Config {
             version: 1,
             name: name.trim().to_string(),
             leader: founder.key,
-            program,
+            state,
             uis: Vec::new(),
             views: Vec::new(),
             forms: None,
@@ -133,7 +133,7 @@ impl Config {
 
     /// The modules it names, which its members need the WASM of.
     pub fn modules(&self) -> Vec<ModuleHash> {
-        let mut modules = vec![self.program];
+        let mut modules = vec![self.state];
         modules.extend(self.uis.iter().chain(&self.views).map(|m| m.module));
         modules.extend(self.forms);
         modules.sort();
@@ -172,11 +172,11 @@ impl Config {
         self.views.iter().find(|m| m.name == name)
     }
 
-    /// Whether it builds the state as `other` does: the same program, over the entries the
+    /// Whether it builds the state as `other` does: the same state module, over the entries the
     /// same rule lets in, which may tell members and the leader apart. It may differ in
     /// anything else, like the modules that only read the state.
     pub fn same_state(&self, other: &Config) -> bool {
-        self.program == other.program
+        self.state == other.state
             && self.rule == other.rule
             && self.leader == other.leader
             && self.members == other.members

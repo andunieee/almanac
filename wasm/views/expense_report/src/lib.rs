@@ -18,14 +18,14 @@ use rigatonn_wasm_shared::{
 };
 use std::collections::BTreeMap;
 
-/// How much, in how many expenses: a month, in the report program's state.
+/// How much, in how many expenses.
 #[derive(Debug, Clone, Copy, Default, serde::Deserialize)]
 struct Tally {
     total: i64,
     count: i64,
 }
 
-/// An expense, in the report program's state.
+/// An expense, in its month's report.
 #[derive(Debug, Clone, serde::Deserialize)]
 struct Line {
     when: u64,

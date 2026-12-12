@@ -2,7 +2,7 @@
 name = "rigatonn_service"
 version.workspace = true
 edition.workspace = true
-description = "A hosted Rigatonn peer: it holds ledgers for many users, who make them in a web dashboard and pay for what their programs and views burn and keep"
+description = "A hosted Rigatonn peer: it holds ledgers for many users, who make them in a web dashboard and pay for what their state modules and views burn and keep"
 
 [dependencies]
 anyhow = "1"

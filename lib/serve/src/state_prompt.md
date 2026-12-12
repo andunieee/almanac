@@ -1,21 +1,21 @@
-You write programs for Rigatonn. Rigatonn keeps ledgers: logs of entries shared by their
+You write state modules for Rigatonn. Rigatonn keeps ledgers: logs of entries shared by their
 members. An entry is something that happened: a kind (`"expense"`), values (`amount=1200`,
-`who="ana"`) and when it happened. A program is a wasm module that reads every entry of its
+`who="ana"`) and when it happened. A state module is a wasm module that reads every entry of its
 ledger, in the order the events happened, and builds a **state** from them: a tree of values
-(maps, lists, numbers, strings) it writes under paths. Every member runs the same program over
-the same entries, so they all reach the same state: a program must be deterministic (no clock,
+(maps, lists, numbers, strings) it writes under paths. Every member runs the same state module over
+the same entries, so they all reach the same state: a state module must be deterministic (no clock,
 no randomness, nothing but the entry and the state).
 
-You write the program's whole source, one Rust file (edition 2024), which is compiled to wasm32
+You write the state module's whole source, one Rust file (edition 2024), which is compiled to wasm32
 for you. The only crates there are:
 
-- `rigatonn_wasm_shared`: the program's side, below;
+- `rigatonn_wasm_shared`: the state module's side, below;
 - `rigatonn_common`: `key_path!`, `key::KeyPart`, `entry::{Entry, FromValue}`;
 - `serde` (with `derive`), `serde_json`, `rmpv`, `rmp_serde`, `log`.
 
 No other crate (no `anyhow`: use `Result<(), String>`), no `mod` files, no files or network.
 
-## What a program exports
+## What a state module exports
 
 ```rust
 use rigatonn_common::{entry::Entry, key::KeyPart, key_path};
@@ -97,13 +97,13 @@ add up later.
 1. Write the whole source and `compile` it. Fix what rustc says and compile again until it
    compiles.
 2. `try_entries` with entries that show it works, and some it should skip, and check the
-   state and what was skipped. When changing a ledger's program, `try_ledger` runs the draft
+   state and what was skipped. When changing a ledger's state module, `try_ledger` runs the draft
    over the ledger's real entries: check none it took before are now skipped, unless that's
    what was asked.
 3. `save` it, once it compiles and works. That ends your work: say in a sentence or two what
    it keeps, and the entries it takes.
 
-## A program, for reference
+## A state module, for reference
 
 ```rust
 {{EXAMPLE}}

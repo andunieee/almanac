@@ -442,7 +442,7 @@ impl App {
         };
     }
 
-    // ---- changes, all checked by the ledger's program ----
+    // ---- changes, all checked by the ledger's state module ----
 
     /// Makes a change if it breaks nothing, or asks first if it does. Returns whether it was
     /// made or is waiting for the user.
@@ -739,16 +739,16 @@ impl App {
                         }
                     }
                     None => {
-                        let from_program = match &mut self.book {
+                        let from_forms = match &mut self.book {
                             Some(book) => book.suggest(&entry, key, &text),
                             None => Vec::new(),
                         };
-                        for s in from_program {
-                            // the program filtered them already
+                        for s in from_forms {
+                            // the state module filtered them already
                             let s = Suggestion {
                                 text: edit_text(&s.value),
                                 label: s.label,
-                                hint: "program",
+                                hint: "forms",
                             };
                             if !suggestions.iter().any(|o| o.text == s.text) {
                                 suggestions.push(s);
@@ -767,10 +767,10 @@ impl App {
             }
         }
 
-        // the program's first, in its order, then exact and prefix matches
+        // the state module's first, in its order, then exact and prefix matches
         suggestions.sort_by_key(|s| {
             let l = s.text.to_lowercase();
-            (s.hint != "program", l != needle, !l.starts_with(&needle))
+            (s.hint != "forms", l != needle, !l.starts_with(&needle))
         });
 
         let checks = matches!(target, Target::Value { .. }) && self.book.is_some();
@@ -1352,7 +1352,7 @@ impl App {
             painter.rect_filled(col_rect(a, b), 2.0, p.cursor_bg);
         }
 
-        // Gutter: when it happened, and whether the program rejects it.
+        // Gutter: when it happened, and whether the state module rejects it.
         let rejected = record.as_ref().and_then(|r| r.failure.clone());
         let time = match &record {
             Some(r) => time_label(r.when, r.until),
@@ -1831,7 +1831,7 @@ fn describe(rows: &[Row], impact: &Impact) -> Vec<String> {
         impact
             .halted
             .iter()
-            .map(|(id, why)| format!("{}: {why}; it'd stop the program there", line(*id))),
+            .map(|(id, why)| format!("{}: {why}; it'd stop the state module there", line(*id))),
     );
     out
 }

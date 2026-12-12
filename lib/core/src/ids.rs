@@ -16,7 +16,7 @@ impl LedgerId {
     }
 }
 
-/// The blake3 hash of a program's WASM: which build of it a peer runs.
+/// The blake3 hash of a state module's WASM: which build of it a peer runs.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct ModuleHash(pub [u8; 32]);
 

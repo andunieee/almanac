@@ -1,5 +1,5 @@
 //! Dictation with the counter example, against a provider that answers what it's scripted to:
-//! the model's calls work the program's UI as the user would, entries come of its presses, and
+//! the model's calls work the state module's UI as the user would, entries come of its presses, and
 //! the model reads the UI as it is afterwards.
 
 use rigatonn::{Author, MemStore, Module, ModuleHash, RunEnvironment, testing::ledger_where};
@@ -7,7 +7,7 @@ use rigatonn_app_core::{
     DictateMode, Engine,
     dictate::dictate,
     llm::{Client, Provider, Wire},
-    testing::{example, example_ui},
+    testing::{state, ui},
 };
 use serde_json::{Value, json};
 use std::{
@@ -82,7 +82,7 @@ fn calls(calls: &[(&str, Value)]) -> Value {
 }
 
 fn counter() -> Arc<Engine<MemStore>> {
-    let (wasm, ui) = (example("counter"), example_ui("counter"));
+    let (wasm, ui) = (state("counter"), ui("counter"));
     let author = Author::from_secret([1; 32]);
     let chain = ledger_where(&author, &wasm, |c| c.uis.push(Module::new("Counter", &ui)));
     let modules = [&wasm, &ui].map(|w| (ModuleHash::of(w), w.clone())).into();
@@ -149,7 +149,7 @@ fn the_model_adds_through_the_ui() {
         "{first}"
     );
     assert!(first.contains("The user said: add five"), "{first}");
-    // the press became an entry, which the program counted before the model looked again
+    // the press became an entry, which the state module counted before the model looked again
     let after = results(&requests[1]);
     assert_eq!(after.len(), 2);
     assert!(after[1].contains("text: \"Count: 5\""), "{}", after[1]);

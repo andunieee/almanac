@@ -24,7 +24,7 @@ pub struct Config {
     /// find peers on the local network, as the apps do
     #[serde(default)]
     pub mdns: bool,
-    /// what programs and views are compiled with: what `just wasm-sdk` builds
+    /// what state modules and views are compiled with: what `just wasm-sdk` builds
     #[serde(default = "default_sdk")]
     pub sdk: PathBuf,
     /// let anyone sign up, or only those it's given codes to (`invites`, comma-separated)
@@ -49,7 +49,7 @@ pub struct Config {
     #[serde(default = "default_storage_every")]
     pub meter_storage_every: u64,
 
-    /// the model that writes programs and views: a preset of `rigatonn_llm` (`anthropic`,
+    /// the model that writes state modules and views: a preset of `rigatonn_llm` (`anthropic`,
     /// `openai`…), or `custom` with a base URL and a wire (`openai` or `anthropic`)
     #[serde(default)]
     pub llm_provider: Option<String>,

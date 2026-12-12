@@ -12,7 +12,7 @@ use rigatonn_common::entry::Entry;
 use rigatonn_common::view::{EntriesQuery, ViewRequest, ViewResponse};
 use wasmtime::{Caller, Engine, Linker, Module, StoreLimits, StoreLimitsBuilder};
 
-/// How much a view may compute for one request: ten times what a program gets for an entry.
+/// How much a view may compute for one request: ten times what a state module gets for an entry.
 pub const DEFAULT_VIEW_FUEL: u64 = 10_000_000_000;
 
 pub const VIEW_EXPORT: &str = "view";
@@ -243,7 +243,7 @@ fn linker(engine: &Engine) -> wasmtime::Result<Linker<ViewData>> {
                 Ok(())
             },
         )?;
-    // views built with the programs' helpers may import the UI's functions too
+    // views built with the state modules' helpers may import the UI's functions too
     for name in ["ui_send", "ui_add_entry", "form_reply"] {
         linker.func_wrap(
             "env",

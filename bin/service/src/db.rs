@@ -1,5 +1,5 @@
 //! What the service keeps besides the ledgers, in `<data dir>/service.db` (SQLite): its users,
-//! their sessions and API keys, which ledgers are whose, the sources of the programs compiled
+//! their sessions and API keys, which ledgers are whose, the sources of the state modules compiled
 //! for them, their views, and their usage.
 //!
 //! Secrets are kept as SHA-256 hashes: a session's token and an API key are only known to whom

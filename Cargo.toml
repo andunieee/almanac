@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["lib/*", "bin/*", "wasm/sdk", "wasm/programs/*", "wasm/uis/*", "wasm/views/*", "wasm/forms/*"]
+members = ["lib/*", "bin/*", "wasm/sdk", "wasm/states/*", "wasm/uis/*", "wasm/views/*", "wasm/forms/*"]
 
 [workspace.package]
 version = "0.1.0"

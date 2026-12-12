@@ -125,14 +125,14 @@ impl Model {
         self.attempt(|a| a.select_ledger(id.into()))
     }
 
-    /// Founds a ledger, `name`, running the program `wasm`, and opens it.
+    /// Founds a ledger, `name`, running the state module `wasm`, and opens it.
     pub fn found_ledger(&self, name: String, wasm: Vec<u8>) -> Option<String> {
         self.attempt(|a| a.found_ledger(name, wasm).map(|_| ()))
     }
 
     /// Fails if the new build rejects entries, saying how many.
-    pub fn update_program(&self, id: &str, wasm: Vec<u8>) -> Option<String> {
-        self.attempt(|a| rejected(a.update_program(id.into(), wasm)?, "Updated"))
+    pub fn update_state(&self, id: &str, wasm: Vec<u8>) -> Option<String> {
+        self.attempt(|a| rejected(a.update_state(id.into(), wasm)?, "Updated"))
     }
 
     pub fn select_ui(&self, ledger: &str, ui: &str) -> Option<String> {
@@ -227,8 +227,8 @@ impl Model {
         self.attempt(|a| a.forget_assistant())
     }
 
-    /// Has the model put what was said into the program's UI. What it says it did, or what went
-    /// wrong.
+    /// Has the model put what was said into the UI. What it says it did, or what
+    /// went wrong.
     pub async fn dictate(&self, said: &str, mode: DictateMode) -> Result<String, String> {
         let result = self.app.dictate(said.into(), mode).await;
         self.refresh();
@@ -236,7 +236,7 @@ impl Model {
     }
 }
 
-/// A change went through, but `rejected` entries aren't in effect under it (for the program it
+/// A change went through, but `rejected` entries aren't in effect under it (for the state module it
 /// was about).
 fn rejected(rejected: u32, done: &str) -> Result<(), AppError> {
     match rejected {

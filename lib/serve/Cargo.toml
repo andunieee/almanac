@@ -2,7 +2,7 @@
 name = "rigatonn_serve"
 version.workspace = true
 edition.workspace = true
-description = "What a server peer serves, for servers to share: the HTTP API's ledger operations, views and who may open them, compiling Rust into programs and views, and models that write them"
+description = "What a server peer serves, for servers to share: the HTTP API's ledger operations, views and who may open them, compiling Rust into state modules and views, and models that write them"
 
 [dependencies]
 anyhow = { workspace = true }

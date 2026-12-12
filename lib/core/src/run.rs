@@ -1,6 +1,6 @@
 use crate::author::{self, Author};
+use crate::ids::{LedgerId, ModuleHash};
 use crate::ledger::{self, Config, InvalidConfig, Rule, SignedConfig};
-use crate::program::{LedgerId, ModuleHash};
 use crate::store::{ReadTxn, Row, Store, Table, WriteTxn};
 use crate::sync::{Key, KeySource};
 use log::{trace, warn};
@@ -17,16 +17,16 @@ use wasmtime::{Caller, Engine, Linker, Module, StoreLimits, StoreLimitsBuilder};
 
 /// Instructions (roughly) a single entry may execute before it's aborted.
 pub const DEFAULT_FUEL_PER_ENTRY: u64 = 1_000_000_000;
-/// Maximum linear memory a program instance may grow to.
+/// Maximum linear memory a state module instance may grow to.
 pub const DEFAULT_MAX_MEMORY: usize = 256 * 1024 * 1024;
 /// Entries applied between state snapshots.
 pub const DEFAULT_SNAPSHOT_INTERVAL: u64 = 1000;
 /// Snapshots kept; inserting an entry older than all of them replays the whole log.
 pub const DEFAULT_MAX_SNAPSHOTS: usize = 8;
 
-/// What a program exports; UIs and forms export their handlers instead of `process` (see
+/// What a state module exports; UIs and forms export their handlers instead of `process` (see
 /// [`crate::UiSession`]).
-const PROGRAM_EXPORTS: &[&str] = &["memory", "malloc", "init", "process"];
+const STATE_EXPORTS: &[&str] = &["memory", "malloc", "init", "process"];
 const BATCH: usize = 1024;
 /// Entries applied per transaction while catching up, which bounds the memory pending writes use.
 const COMMIT_EVERY: usize = 4096;
@@ -40,9 +40,9 @@ const META_DIRTY: &[u8] = b"dirty";
 const META_SINCE_SNAPSHOT: &[u8] = b"since_snapshot";
 /// `snapshot:` ++ entry id: a snapshot of the state right after that entry
 const META_SNAPSHOT: &[u8] = b"snapshot:";
-/// `failed:` ++ entry id => why the program skipped the entry the last time it was applied
+/// `failed:` ++ entry id => why the state module skipped the entry the last time it was applied
 const META_FAILED: &[u8] = b"failed:";
-/// the entry the program halted at (its id, then why): its state stops right before it
+/// the entry the state module halted at (its id, then why): its state stops right before it
 const META_HALTED: &[u8] = b"halted";
 /// the newest id made or seen here, which the clock that makes ids starts from
 const META_CLOCK: &[u8] = b"clock";
@@ -71,11 +71,11 @@ fn order_key(id: EntryId) -> Vec<u8> {
 /// but have versions: editing one adds a new version of it, deleting one adds a void version,
 /// and the newest version is the one applied. Every version is kept, to audit and revert to.
 ///
-/// The ledger's program runs every entry, building the ledger's state.
+/// The ledger's state module runs every entry, building the ledger's state.
 pub struct RunEnvironment<S: Store + 'static> {
     pub(crate) engine: Engine,
-    /// the program of the config in effect
-    pub(crate) program: Compiled,
+    /// the state module of the config in effect
+    pub(crate) state: Compiled,
     /// its UIs, by name, in its order
     pub(crate) uis: Vec<(String, Compiled)>,
     /// what describes its entries
@@ -94,7 +94,7 @@ pub struct RunEnvironment<S: Store + 'static> {
     pub fuel_per_entry: u64,
     pub snapshot_interval: u64,
     pub max_snapshots: usize,
-    /// the fuel its program has burned on entries since it was opened, for hosts that charge
+    /// the fuel its state module has burned on entries since it was opened, for hosts that charge
     /// for it: shared, so they can read it without waiting for the environment
     fuel_spent: Arc<AtomicU64>,
 }
@@ -105,12 +105,12 @@ impl<S: Store + 'static> std::fmt::Debug for RunEnvironment<S> {
     }
 }
 
-/// What a program instance can reach while processing one entry. Each entry gets a fresh
+/// What a state module instance can reach while processing one entry. Each entry gets a fresh
 /// wasmtime store (instances are only freed with their store), and `base` is lent to it.
 struct WasmData<S> {
-    /// what the program said to do instead of applying the entry, if anything
+    /// what the state module said to do instead of applying the entry, if anything
     stop: Option<Stop>,
-    /// set when a host function failed for reasons that aren't the program's fault
+    /// set when a host function failed for reasons that aren't the state module's fault
     host_error: Option<String>,
     db: Arc<S>,
     /// writes of entries already applied in this batch, not yet committed
@@ -122,14 +122,14 @@ struct WasmData<S> {
 
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct ApplyReport {
-    /// entries run through the program (including those that failed)
+    /// entries run through the state module (including those that failed)
     pub applied: usize,
-    /// entries the rule didn't allow or the program skipped, and why: they're kept in the log
+    /// entries the rule didn't allow or the state module skipped, and why: they're kept in the log
     /// but have no effect on the state
     pub failed: Vec<(EntryId, String)>,
-    /// which of those the program skipped
+    /// which of those the state module skipped
     pub rejected: Vec<EntryId>,
-    /// the entry the program halted at, and why: the state stops right before it
+    /// the entry the state module halted at, and why: the state stops right before it
     pub halted: Option<(EntryId, String)>,
 }
 
@@ -138,13 +138,14 @@ pub struct ApplyReport {
 /// changes is now rejected, say. Found with [`RunEnvironment::check_add`] and the like, which
 /// run the change and replay what follows without storing anything.
 ///
-/// Entries stored but not applied yet (that arrived while the program was halted, say) are
-/// applied too, and count if the program rejects them.
+/// Entries stored but not applied yet (that arrived while the state module was halted, say) are
+/// applied too, and count if the state module rejects them.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Impact {
-    /// entries the program would reject, which it didn't the last time it applied them, and why
+    /// entries the state module would reject, which it didn't the last time it applied them, and
+    /// why
     pub rejected: Vec<(EntryId, String)>,
-    /// the entry the program would halt at, which it isn't halted at now, and why
+    /// the entry the state module would halt at, which it isn't halted at now, and why
     pub halted: Option<(EntryId, String)>,
 }
 
@@ -264,7 +265,7 @@ impl Overlay {
     }
 }
 
-/// Marks errors that come from the host (the store), as opposed to the program.
+/// Marks errors that come from the host (the store), as opposed to the state module.
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
 struct HostFailure(String);
@@ -286,7 +287,7 @@ pub(crate) fn guest_bytes<T>(
         .ok_or_else(|| wasmtime::Error::msg(format!("out of bounds guest buffer {start}+{len}")))
 }
 
-/// Records host failures so they abort processing instead of counting as a program error.
+/// Records host failures so they abort processing instead of counting as a state module error.
 fn note_host_failure<S>(
     caller: &mut Caller<'_, WasmData<S>>,
     err: anyhow::Error,
@@ -302,7 +303,7 @@ pub(crate) fn stored_state(txn: &impl ReadTxn, prefix: &[u8]) -> anyhow::Result<
     txn.scan(Table::State, prefix)
 }
 
-/// State rows under `prefix`, with keys relative to it, as the program currently sees them.
+/// State rows under `prefix`, with keys relative to it, as the state module currently sees them.
 fn scan_relative<S: Store>(data: &WasmData<S>, prefix: &[u8]) -> anyhow::Result<Vec<Row>> {
     let mut rows = data.pending.scan(prefix, || {
         data.base.scan(prefix, || {
@@ -503,9 +504,9 @@ fn build_linker<S: Store + 'static>(engine: &Engine) -> Result<Linker<WasmData<S
     Ok(linker)
 }
 
-/// The modules of a config the ledger runs, compiled: its program, UIs and forms.
+/// The modules of a config the ledger runs, compiled: its state module, UIs and forms.
 struct CompiledConfig {
-    program: Compiled,
+    state: Compiled,
     uis: Vec<(String, Compiled)>,
     forms: Option<Compiled>,
 }
@@ -543,7 +544,7 @@ fn compile_config(
         Ok(Compiled { hash, module })
     };
     Ok(CompiledConfig {
-        program: one(config.program, "its program", PROGRAM_EXPORTS)?,
+        state: one(config.state, "its state module", STATE_EXPORTS)?,
         uis: config
             .uis
             .iter()
@@ -612,12 +613,12 @@ pub fn now_secs() -> u64 {
 }
 
 /// An entry as the raw log shows it: its newest version (which may be void), how many versions
-/// it has, and whether the program rejected it.
+/// it has, and whether the state module rejected it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RawEntry {
     pub current: StoredEntry,
     pub versions: usize,
-    /// why the program rejected the entry the last time it applied it, or halted at it, if it
+    /// why the state module rejected the entry the last time it applied it, or halted at it, if it
     /// did: it has no effect on the state
     pub failure: Option<String>,
 }
@@ -777,11 +778,11 @@ struct Start {
 enum Failure {
     /// the rule didn't allow its newest version
     Denied(String),
-    /// the program skipped it
+    /// the state module skipped it
     Rejected(String),
 }
 
-/// What a program says to do with an entry instead of applying it.
+/// What a state module says to do with an entry instead of applying it.
 #[derive(Debug, Clone, PartialEq)]
 enum Stop {
     /// leave it out, and go on: `return_skip`
@@ -812,7 +813,7 @@ struct Progress {
 }
 
 impl<S: Store + 'static> RunEnvironment<S> {
-    /// Opens the ledger whose store is in `db_path`; `modules` has the WASM of the program its
+    /// Opens the ledger whose store is in `db_path`; `modules` has the WASM of the state module its
     /// config names. Versions made here are `author`'s.
     pub fn open(
         db_path: &std::path::Path,
@@ -828,7 +829,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
     }
 
     /// Puts a ledger in a new store in `db_path`: `chain` is its configs (the first one, to
-    /// found it, or what a member had, to join it), and `modules` the program the last one
+    /// found it, or what a member had, to join it), and `modules` the state module the last one
     /// names.
     pub fn join(
         db_path: &std::path::Path,
@@ -846,7 +847,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
     }
 
     /// The config in effect of the ledger whose store is in `db_path`, to find the WASM of its
-    /// program before opening it; `None` if there's no ledger there.
+    /// state module before opening it; `None` if there's no ledger there.
     pub fn config_in(db_path: &std::path::Path) -> Result<Option<Config>, RunError> {
         let db = S::open(db_path).map_err(RunError::Store)?;
         Ok(stored_chain(&db)?.pop().map(|s| s.config))
@@ -875,7 +876,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
 
         let mut env = RunEnvironment {
             engine,
-            program: compiled.program,
+            state: compiled.state,
             uis: compiled.uis,
             forms: compiled.forms,
             rule: Rule::compile(&config.rule),
@@ -914,7 +915,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
         Ok(())
     }
 
-    /// The fuel its program has burned on entries since it was opened, counting up: shared,
+    /// The fuel its state module has burned on entries since it was opened, counting up: shared,
     /// so it can be read while the environment is busy.
     pub fn fuel_meter(&self) -> Arc<AtomicU64> {
         self.fuel_spent.clone()
@@ -958,7 +959,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
     }
 
     /// Changes the ledger's config, as its leader, with `change`; `modules` has the WASM of
-    /// the program it names if it isn't here yet. Rebuilds the state under it.
+    /// the state module it names if it isn't here yet. Rebuilds the state under it.
     pub fn reconfigure(
         &mut self,
         change: impl FnOnce(&mut Config),
@@ -1014,13 +1015,13 @@ impl<S: Store + 'static> RunEnvironment<S> {
             return Ok(None);
         }
         let config = &chain.last().unwrap().config;
-        let compiled: Vec<&Compiled> = std::iter::once(&self.program)
+        let compiled: Vec<&Compiled> = std::iter::once(&self.state)
             .chain(self.uis.iter().map(|(_, ui)| ui))
             .chain(&self.forms)
             .collect();
         let compiled = compile_config(&self.engine, config, &compiled, modules)?;
         let same_state = self.config().same_state(config);
-        (self.program, self.uis, self.forms) = (compiled.program, compiled.uis, compiled.forms);
+        (self.state, self.uis, self.forms) = (compiled.state, compiled.uis, compiled.forms);
         self.rule = Rule::compile(&config.rule);
         self.save_chain(&chain)?;
         self.chain = chain;
@@ -1037,15 +1038,15 @@ impl<S: Store + 'static> RunEnvironment<S> {
         Ok(Some(self.replay()?))
     }
 
-    /// The modules `config` names that the ledger runs (its program, UIs and forms, but not
+    /// The modules `config` names that the ledger runs (its state module, UIs and forms, but not
     /// its views) and aren't compiled here.
     pub fn missing_modules(&self, config: &Config) -> Vec<ModuleHash> {
-        let compiled: Vec<ModuleHash> = std::iter::once(&self.program)
+        let compiled: Vec<ModuleHash> = std::iter::once(&self.state)
             .chain(self.uis.iter().map(|(_, ui)| ui))
             .chain(&self.forms)
             .map(|c| c.hash)
             .collect();
-        let mut missing: Vec<ModuleHash> = std::iter::once(config.program)
+        let mut missing: Vec<ModuleHash> = std::iter::once(config.state)
             .chain(config.uis.iter().map(|ui| ui.module))
             .chain(config.forms)
             .filter(|m| !compiled.contains(m))
@@ -1101,7 +1102,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
     }
 
     /// The rows of the state under the encoded key `prefix`, with keys relative to it: what a
-    /// program reading it there gets.
+    /// state module reading it there gets.
     pub fn state_rows(&self, prefix: &[u8]) -> anyhow::Result<Vec<Row>> {
         Ok(stored_state(&self.db().read()?, prefix)?
             .into_iter()
@@ -1135,14 +1136,14 @@ impl<S: Store + 'static> RunEnvironment<S> {
         versions(&self.db().read()?, id)
     }
 
-    /// Why the program rejected the entry the last time it applied it, or halted at it, if it
+    /// Why the state module rejected the entry the last time it applied it, or halted at it, if it
     /// did.
     pub fn failure(&self, id: EntryId) -> Result<Option<String>, RunError> {
         failure_in(&self.db().read()?, id)
     }
 
-    /// The entry the program halted at, and why: the state stops right before it, until the
-    /// entry changes (or the program does) and the program takes it.
+    /// The entry the state module halted at, and why: the state stops right before it, until the
+    /// entry changes (or the state module does) and the state module takes it.
     pub fn halted(&self) -> Result<Option<(EntryId, String)>, RunError> {
         halted_in(&self.db().read()?)
     }
@@ -1231,7 +1232,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
         Ok(entries)
     }
 
-    /// Creates an entry here, runs it and stores it. Nothing is stored if the program rejects
+    /// Creates an entry here, runs it and stores it. Nothing is stored if the state module rejects
     /// it. `when` (seconds) is when the event happened, exactly, and defaults to now.
     pub fn add(
         &mut self,
@@ -1245,7 +1246,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
     /// Like [`Self::add`], for an event that happened sometime from `when` until `until`, if
     /// that's given (see [`Entry::until`]). It also reports the entries that were replayed
     /// after the new one because it happened before the newest entry. Some may have been
-    /// rejected by the program in their new context (e.g. they referred to something the new
+    /// rejected by the state module in their new context (e.g. they referred to something the new
     /// entry changed).
     pub fn add_with_report(
         &mut self,
@@ -1332,7 +1333,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
 
     /// Adds a version of an entry with new contents: same id (so the same time it started),
     /// next version. It happened by `until`, or exactly then without it (see
-    /// [`Entry::until`]). Rejected as a whole if the program rejects it. Editing a deleted
+    /// [`Entry::until`]). Rejected as a whole if the state module rejects it. Editing a deleted
     /// entry brings it back.
     pub fn edit(
         &mut self,
@@ -1570,10 +1571,10 @@ impl<S: Store + 'static> RunEnvironment<S> {
             .collect())
     }
 
-    /// Runs every entry the state doesn't reflect through the program, in order, and commits
+    /// Runs every entry the state doesn't reflect through the state module, in order, and commits
     /// the result. `new` versions (made here) aren't stored yet: if they're `strict` and the
-    /// program rejects any of them, nothing is committed; otherwise they're stored with the
-    /// rest. Stored entries the program rejects are no-ops, as they are on every peer.
+    /// state module rejects any of them, nothing is committed; otherwise they're stored with the
+    /// rest. Stored entries the state module rejects are no-ops, as they are on every peer.
     fn process(&mut self, new: &[Entry], strict: bool) -> Result<ApplyReport, RunError> {
         Ok(self.run_new(new, strict, true)?.0)
     }
@@ -1617,7 +1618,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
         let base = std::mem::take(&mut self.base);
         result?;
 
-        // what changed from what's stored, as the program applied it last
+        // what changed from what's stored, as the state module applied it last
         let mut impact = Impact::default();
         {
             let txn = self.db().read()?;
@@ -1667,7 +1668,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
         Ok((report, impact))
     }
 
-    /// Runs the entries after `progress` through the program, and the `new` ones among them,
+    /// Runs the entries after `progress` through the state module, and the `new` ones among them,
     /// until it halts at one. They fail as a whole if they're `strict` and it doesn't take one
     /// of them, or halts before it.
     fn run_entries(
@@ -1766,7 +1767,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
         }
     }
 
-    /// The full state as the program sees it right now (stored state plus pending writes).
+    /// The full state as the state module sees it right now (stored state plus pending writes).
     fn current_state(&self) -> Result<Vec<Row>, RunError> {
         Ok(self
             .base
@@ -1837,9 +1838,9 @@ impl<S: Store + 'static> RunEnvironment<S> {
         Ok(())
     }
 
-    /// Runs the program on one entry and, if it takes it, merges its state writes into
+    /// Runs the state module on one entry and, if it takes it, merges its state writes into
     /// `base`. The error is a host failure that must abort processing; a [`Stop`] is what the
-    /// program said instead (a crash halts it), which every peer will agree on.
+    /// state module said instead (a crash halts it), which every peer will agree on.
     fn execute(&mut self, entry: &Entry) -> Result<Option<Stop>, RunError> {
         let mut wasm = wasmtime::Store::new(
             &self.engine,
@@ -1855,7 +1856,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
             },
         );
         wasm.limiter(|data| &mut data.limits);
-        let result = self.execute_in(&mut wasm, &self.program.module, entry);
+        let result = self.execute_in(&mut wasm, &self.state.module, entry);
         // what it burned, whatever came of it: replays and checks burn it too
         let spent = self.fuel_per_entry - wasm.get_fuel().unwrap_or(0);
         self.fuel_spent.fetch_add(spent, Ordering::Relaxed);
@@ -1892,7 +1893,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
         let mem = instance
             .get_memory(&mut *wasm, "memory")
             .ok_or_else(|| anyhow::anyhow!("wasm doesn't export 'memory'"))?;
-        let entry_bytes = entry.program_bytes();
+        let entry_bytes = entry.process_bytes();
         let write_ptr = alloc_fn.call(&mut *wasm, entry_bytes.len() as i32)? as u32 as usize;
         mem.write(&mut *wasm, write_ptr, &entry_bytes)?;
 
@@ -1962,7 +1963,7 @@ pub enum RunError {
     #[error("rejected: {0}")]
     Rejected(String),
 
-    #[error("the program is halted at entry {entry}, before it: {why}")]
+    #[error("the state module is halted at entry {entry}, before it: {why}")]
     Halted { entry: EntryId, why: String },
 
     #[error("{0}")]
@@ -2060,9 +2061,9 @@ mod tests {
         signed(void, &remote_author())
     }
 
-    /// the counter program counts entries and records the encoded size of the last one
+    /// the counter state module counts entries and records the encoded size of the last one
     fn size_of(entry: &Entry) -> u64 {
-        entry.program_bytes().len() as u64
+        entry.process_bytes().len() as u64
     }
 
     fn state<S: Store>(env: &RunEnvironment<S>) -> serde_json::Value {
@@ -2120,13 +2121,13 @@ mod tests {
 
         // rejects every entry
         let strict = COUNTER_WAT.replace("(i32.const 100)", "(i32.const 1)");
-        let new_module = |c: &mut Config| c.program = ModuleHash::of(strict.as_bytes());
+        let new_module = |c: &mut Config| c.state = ModuleHash::of(strict.as_bytes());
         assert!(leader.reconfigure(new_module, &Modules::new()).is_err());
         assert_eq!(leader.config().version, 1);
         let report = leader
             .reconfigure(new_module, &modules(&[&strict]))
             .unwrap();
-        assert_eq!(leader.config().program, ModuleHash::of(strict.as_bytes()));
+        assert_eq!(leader.config().state, ModuleHash::of(strict.as_bytes()));
         assert_eq!(report.failed.len(), 3);
         assert_eq!(leader.state_json("c").unwrap(), serde_json::Value::Null);
         assert_eq!(leader.entries(Query::ALL).unwrap().len(), 3);
@@ -2723,7 +2724,7 @@ mod tests {
         );
     }
 
-    /// A program where entries depend on others: an "open" entry (one that encodes to more
+    /// A state module where entries depend on others: an "open" entry (one that encodes to more
     /// than 60 bytes) sets `c`, and the others are skipped unless one was applied before them.
     const GATE_WAT: &str = r#"
 (module

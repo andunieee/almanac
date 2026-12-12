@@ -507,7 +507,7 @@ fn tools() -> Vec<Tool> {
     vec![
         Tool {
             name: "read_state",
-            description: "Reads the state the ledger's program made of its entries, at a \
+            description: "Reads the state the ledger's state module made of its entries, at a \
                 dotted path (like `months.2026-12` or `items.3`), as JSON; the whole state with \
                 an empty path. Long answers are cut.",
             parameters: json!({

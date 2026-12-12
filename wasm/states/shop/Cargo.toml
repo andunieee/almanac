@@ -1,5 +1,5 @@
 [package]
-name = "example_counter"
+name = "state_shop"
 version.workspace = true
 edition.workspace = true
 
@@ -14,3 +14,4 @@ rmp-serde = { workspace = true }
 rmpv = { workspace = true }
 anyhow = { workspace = true }
 log = { workspace = true }
+serde_json = { workspace = true }

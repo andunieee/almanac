@@ -34,7 +34,7 @@ pub fn Ledgers() -> impl IntoView {
                             view! {
                                 <a class="card link" href=format!("/app/ledgers/{}", l.id)>
                                     <h3>{l.name}</h3>
-                                    <p class="mono small muted">"program "{short(&l.program)}</p>
+                                    <p class="mono small muted">"state module "{short(&l.state)}</p>
                                     <p class="mono small muted">{short(&l.id)}" · v"{l.version}" · "{l.members.len()}" members"</p>
                                 </a>
                             }

@@ -6,7 +6,7 @@ pub type Row = (Vec<u8>, Vec<u8>);
 /// Called with each row's key and value until it breaks.
 pub type Visitor<'a> = dyn FnMut(&[u8], &[u8]) -> ControlFlow<()> + 'a;
 
-/// The tables of a program's store. Everything lives in one store so that appending entries,
+/// The tables of a state module's store. Everything lives in one store so that appending entries,
 /// changing the state and moving snapshots happen in a single transaction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Table {

@@ -205,7 +205,7 @@ public class RigatonnActivity extends NativeActivity {
                 }
                 break;
             }
-            case "pick_program": {
+            case "pick_module": {
                 pickRequest = id;
                 Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
                 intent.addCategory(Intent.CATEGORY_OPENABLE);
@@ -439,7 +439,7 @@ public class RigatonnActivity extends NativeActivity {
 
     /** A picked file as Rust wants it: its name's length (4 bytes), its name, its contents. */
     private byte[] readPicked(Uri uri) throws Exception {
-        String name = "program";
+        String name = "module";
         try (Cursor cursor = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
             if (cursor != null && cursor.moveToFirst() && cursor.getString(0) != null) {
                 name = cursor.getString(0);

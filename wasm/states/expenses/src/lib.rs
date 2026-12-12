@@ -29,8 +29,8 @@ pub unsafe extern "C" fn process(entry_ptr: *const u8, entry_len: usize) {
     let entry = rmp_serde::from_slice::<Entry>(entry_slice).expect("invalid entry");
 
     if let Err(err) = update(&entry) {
-        // the state's errors are the program's own problem, so it halts; any other is about the
-        // entry, which is left out
+        // the state's errors are the state module's own problem, so it halts; any other is about
+        // the entry, which is left out
         let why = format!("{err:#}");
         if err.downcast_ref::<StateError>().is_some() {
             unsafe { return_err(why.as_ptr(), why.len()) }

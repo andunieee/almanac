@@ -1,4 +1,4 @@
-//! One ledger: its program (and changing it), its entries (and adding some), its state, its
+//! One ledger: its state module (and changing it), its entries (and adding some), its state, its
 //! settings, and how to reach it over HTTP.
 
 use crate::{Problem, api, encode, job::JobProgress, shell::Shell, short, when};
@@ -8,7 +8,7 @@ use serde_json::{Map, Value, json};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
-    Program,
+    StateModule,
     Entries,
     State,
     Settings,
@@ -45,19 +45,19 @@ pub fn Ledger() -> impl IntoView {
                             <span class="mono muted small" title=ledger.id.clone()>{short(&ledger.id)}" · v"{ledger.version}</span>
                         </div>
                         {detail.with_value(|d| d.halted.clone()).map(|(entry, why)| view! {
-                            <p class="error">"The program is halted right before entry "{entry}": "{why}". Fix the entry or the program."</p>
+                            <p class="error">"The state module is halted right before entry "{entry}": "{why}". Fix the entry or the state module."</p>
                         })}
                         <nav class="tabs">
                             {tab_button(Tab::Entries, "Entries")}
                             {tab_button(Tab::State, "State")}
-                            {tab_button(Tab::Program, "Program")}
+                            {tab_button(Tab::StateModule, "State module")}
                             {tab_button(Tab::Settings, "Settings")}
                             {tab_button(Tab::Api, "API")}
                         </nav>
                         {move || match tab.get() {
                             Tab::Entries => view! { <Entries detail=detail.get_value()/> }.into_any(),
                             Tab::State => view! { <State ledger=detail.with_value(|d| d.ledger.clone())/> }.into_any(),
-                            Tab::Program => view! { <Program detail=detail.get_value() reload=reload/> }.into_any(),
+                            Tab::StateModule => view! { <StateModule detail=detail.get_value() reload=reload/> }.into_any(),
                             Tab::Settings => view! { <Settings ledger=detail.with_value(|d| d.ledger.clone()) reload=reload/> }.into_any(),
                             Tab::Api => view! { <Api detail=detail.get_value()/> }.into_any(),
                         }}
@@ -308,7 +308,7 @@ fn State(ledger: api::Ledger) -> impl IntoView {
     }
 }
 
-/// What's being done to the program.
+/// What's being done to the state module.
 #[derive(Clone, Copy, PartialEq)]
 enum Doing {
     Nothing,
@@ -318,7 +318,7 @@ enum Doing {
 }
 
 #[component]
-fn Program(detail: api::LedgerDetail, reload: RwSignal<u32>) -> impl IntoView {
+fn StateModule(detail: api::LedgerDetail, reload: RwSignal<u32>) -> impl IntoView {
     let info = LocalResource::new(|| api::get::<api::Info>("/app/api/info"));
     let templates = move || {
         info.get()
@@ -341,7 +341,7 @@ fn Program(detail: api::LedgerDetail, reload: RwSignal<u32>) -> impl IntoView {
     let edit = move |_| {
         error.set(None);
         spawn_local(async move {
-            let url = format!("/app/api/ledgers/{}/program/source", id.get_value());
+            let url = format!("/app/api/ledgers/{}/modules/state/source", id.get_value());
             match api::get_text(&url).await {
                 Ok(text) => {
                     source.set(text);
@@ -351,12 +351,12 @@ fn Program(detail: api::LedgerDetail, reload: RwSignal<u32>) -> impl IntoView {
             }
         });
     };
-    // runs another build of the program, from what `from` says
+    // runs another build of the state module, from what `from` says
     let rebuild = move |from: Value| {
         busy.set(true);
         error.set(None);
         spawn_local(async move {
-            let url = format!("/app/api/ledgers/{}/program", id.get_value());
+            let url = format!("/app/api/ledgers/{}/modules/state", id.get_value());
             match api::put::<Value>(&url, &json!({ "from": from })).await {
                 Ok(_) => {
                     doing.set(Doing::Nothing);
@@ -378,10 +378,10 @@ fn Program(detail: api::LedgerDetail, reload: RwSignal<u32>) -> impl IntoView {
                 Value::Null
             };
             let body = json!({
-                "kind": "program",
+                "kind": "state",
                 "ask": ask.get_untracked(),
                 "from": from,
-                "target": { "program": ledger },
+                "target": { "state": ledger },
             });
             match api::post::<Value>("/app/api/jobs", &body).await {
                 Ok(started) => job.set(started["id"].as_str().map(String::from)),
@@ -417,11 +417,11 @@ fn Program(detail: api::LedgerDetail, reload: RwSignal<u32>) -> impl IntoView {
 
     view! {
         <section class="panel">
-            <p class="muted small">"A new build of the program rebuilds the state from every entry. Entries it now skips are reported."</p>
-            <article class="program">
+            <p class="muted small">"A new build of the state module rebuilds the state from every entry. Entries it now skips are reported."</p>
+            <article class="module">
                 <header>
-                    <h3>"Its program"</h3>
-                    <span class="mono muted small" title=ledger.program.clone()>"module "{short(&ledger.program)}</span>
+                    <h3>"Its state module"</h3>
+                    <span class="mono muted small" title=ledger.state.clone()>"module "{short(&ledger.state)}</span>
                 </header>
                 <div class="row">
                     {has_source.then(|| view! { <button class="plain" on:click=edit>"Edit its source"</button> })}
@@ -544,11 +544,11 @@ fn Api(detail: api::LedgerDetail) -> impl IntoView {
          curl -H \"Authorization: Bearer $KEY\" '{url}/state?path='\n\n\
          # its latest entries\n\
          curl -H \"Authorization: Bearer $KEY\" '{url}/entries?last=20'\n\n\
-         # an entry, which its program must take\n\
+         # an entry, which its state module must take\n\
          curl -H \"Authorization: Bearer $KEY\" -H 'Content-Type: application/json' \\\n  \
          -d '{{\"kind\": \"...\", \"data\": {{}}}}' '{url}/entry'\n\n\
-         # another build of its program (its wasm)\n\
-         curl -X PUT -H \"Authorization: Bearer $KEY\" --data-binary @program.wasm '{url}/program'"
+         # another build of its state module (its wasm)\n\
+         curl -X PUT -H \"Authorization: Bearer $KEY\" --data-binary @state.wasm '{url}/modules/state'"
     );
     let usage = detail.usage.clone();
     let fuel = usage.get("fuel").copied().unwrap_or(0);
@@ -561,7 +561,7 @@ fn Api(detail: api::LedgerDetail) -> impl IntoView {
         <section class="panel">
             <h2>"This month"</h2>
             <p class="muted">
-                {format!("{:.3}", fuel as f64 / 1e9)}" billion fuel burned by its program, "
+                {format!("{:.3}", fuel as f64 / 1e9)}" billion fuel burned by its state module, "
                 {format!("{:.3}", view_fuel as f64 / 1e9)}" by its views. "
                 <a href="/app/usage">"What it costs"</a>
             </p>

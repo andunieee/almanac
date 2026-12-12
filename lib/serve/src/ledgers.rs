@@ -27,7 +27,7 @@ pub struct Peer {
     pub name: String,
 }
 
-/// Failures caused by the program, the rule or the request are the client's problem, not the
+/// Failures caused by the state module, the rule or the request are the client's problem, not the
 /// server's.
 pub fn run_error(err: RunError) -> ApiError {
     match err {
@@ -53,15 +53,15 @@ pub struct LedgerOutput {
     pub id: String,
     pub name: String,
     pub version: u64,
-    /// the hash of the module of the program it runs over its entries, which builds its state
-    pub program: String,
+    /// the hash of the module of the state module it runs over its entries, which builds its state
+    pub state: String,
     /// the names of its UIs, which show its state and ask for entries
     #[serde(default)]
     pub uis: Vec<String>,
     /// the names of its views, which answer HTTP requests with what it holds
     #[serde(default)]
     pub views: Vec<String>,
-    /// it has forms, which describe the entries its program takes
+    /// it has forms, which describe the entries its state module takes
     #[serde(default)]
     pub forms: bool,
     /// the leader's key
@@ -88,7 +88,7 @@ pub fn ledger_output(ledger: &Ledger<MdbxStore>) -> LedgerOutput {
         id: ledger.id.to_hex(),
         name,
         version: config.version,
-        program: config.program.to_hex(),
+        state: config.state.to_hex(),
         uis: config.uis.iter().map(|m| m.name.clone()).collect(),
         views: config.views.iter().map(|m| m.name.clone()).collect(),
         forms: config.forms.is_some(),
@@ -129,7 +129,7 @@ pub struct ConfigResponse {
 }
 
 #[derive(Serialize)]
-pub struct ProgramResponse {
+pub struct ModuleResponse {
     /// the version of the config that runs it
     pub version: u64,
     /// entries it rejects
@@ -150,7 +150,7 @@ pub struct EntryRequest {
 #[derive(Serialize)]
 pub struct EntryResponse {
     pub id: String,
-    /// existing entries the program rejects after this one was inserted before them
+    /// existing entries the state module rejects after this one was inserted before them
     pub rejected: Vec<RejectedEntry>,
 }
 
@@ -169,7 +169,7 @@ pub struct EntriesParams {
     pub last: Option<usize>,
 }
 
-/// The entries the program rejects, of those in `report`.
+/// The entries the state module rejects, of those in `report`.
 fn rejected_by(report: ApplyReport) -> Vec<RejectedEntry> {
     let mut rejected = Vec::new();
     for id in &report.rejected {
@@ -249,7 +249,7 @@ impl Peer {
         })
     }
 
-    /// Founds a ledger the server leads, called `name`, running the program `wasm`.
+    /// Founds a ledger the server leads, called `name`, running the state module `wasm`.
     pub async fn found(&self, name: String, wasm: Vec<u8>) -> Result<LedgerOutput, ApiError> {
         let (library, me) = (self.library.clone(), self.name.clone());
         let ledger =
@@ -357,19 +357,19 @@ impl Peer {
         })
     }
 
-    /// Runs `wasm`, another build of the ledger's program, which only works if the server
+    /// Runs `wasm`, another build of the ledger's state module, which only works if the server
     /// leads it: every member runs it from then on, and its state is rebuilt with it.
-    pub async fn update_program(
+    pub async fn update_state(
         &self,
         ledger: &str,
         wasm: Vec<u8>,
-    ) -> Result<ProgramResponse, ApiError> {
+    ) -> Result<ModuleResponse, ApiError> {
         let found = self.ledger(ledger)?;
         let (id, library) = (found.id, self.library.clone());
         let report =
-            blocking(move || library.update_program(&id, wasm).map_err(library_error)).await?;
+            blocking(move || library.update_state(&id, wasm).map_err(library_error)).await?;
         self.changed();
-        Ok(ProgramResponse {
+        Ok(ModuleResponse {
             version: found.env().config().version,
             rejected: rejected_by(report),
         })
@@ -392,7 +392,7 @@ impl Peer {
         Ok(version)
     }
 
-    /// Adds an entry, which the ledger's program must accept.
+    /// Adds an entry, which the ledger's state module must accept.
     pub async fn add_entry(
         &self,
         ledger: &str,

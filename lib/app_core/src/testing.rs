@@ -1,4 +1,4 @@
-//! For tests: the examples' programs and UIs, built for WASM on first use.
+//! For tests: the examples' state modules and UIs, built for WASM on first use.
 
 use std::{
     collections::HashMap,
@@ -7,14 +7,14 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 
-/// The WASM of the program `wasm/programs/<name>`, built (once per process) in a target
+/// The WASM of the state module `wasm/states/<name>`, built (once per process) in a target
 /// directory of its own, so it doesn't wait on the build that runs the tests.
-pub fn example(name: &str) -> Vec<u8> {
-    built("programs", &format!("example_{name}"), name)
+pub fn state(name: &str) -> Vec<u8> {
+    built("states", &format!("state_{name}"), name)
 }
 
-/// The WASM of the UI `wasm/uis/<name>`, built as [`example`] is.
-pub fn example_ui(name: &str) -> Vec<u8> {
+/// The WASM of the UI `wasm/uis/<name>`, built as [`state`] is.
+pub fn ui(name: &str) -> Vec<u8> {
     built("uis", &format!("ui_{name}"), name)
 }
 

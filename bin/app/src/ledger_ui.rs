@@ -1,5 +1,5 @@
-//! Draws the selected program's UI with freya-hypereffect, which renders every hypereffect
-//! component, its controls in the app's own look. The program runs in this process (app_core's
+//! Draws the selected ledger's UI with freya-hypereffect, which renders every hypereffect
+//! component, its controls in the app's own look. The UI runs in this process (app_core's
 //! engine), so the host the view draws is that engine rather than a connection to a server.
 
 use std::{cell::RefCell, rc::Rc, sync::Arc};
@@ -26,55 +26,52 @@ use crate::{
     },
 };
 
-/// The UI of whichever program is selected: asked for again on every call, so switching
-/// programs switches what's drawn.
-struct ProgramHost {
+/// The UI of whichever state module is selected: asked for again on every call, so switching
+/// state modules switches what's drawn.
+struct LedgerUiHost {
     app: Arc<RigatonnApp>,
 }
 
-impl HyperHost for ProgramHost {
+impl HyperHost for LedgerUiHost {
     fn tree(&self) -> Vec<ResolvedTree> {
-        self.app
-            .program_ui()
-            .map(|ui| ui.tree())
-            .unwrap_or_default()
+        self.app.ledger_ui().map(|ui| ui.tree()).unwrap_or_default()
     }
 
     fn value(&self, path: &str) -> Option<Value> {
-        self.app.program_ui()?.signal(path)
+        self.app.ledger_ui()?.signal(path)
     }
 
     fn write(&mut self, path: &str, value: Value) {
-        if let Some(ui) = self.app.program_ui() {
+        if let Some(ui) = self.app.ledger_ui() {
             ui.write(path, value);
         }
     }
 
     fn act(&mut self, id: &str, event: &str) {
-        if let Some(ui) = self.app.program_ui() {
+        if let Some(ui) = self.app.ledger_ui() {
             ui.act(id, event);
         }
     }
 
     fn pick_files(&mut self, id: &str, files: Vec<PickedFile>) {
-        if let Some(ui) = self.app.program_ui() {
+        if let Some(ui) = self.app.ledger_ui() {
             ui.pick_files(id, files);
         }
     }
 
     fn revision(&self) -> u64 {
-        self.app.program_ui().map_or(0, |ui| ui.revision())
+        self.app.ledger_ui().map_or(0, |ui| ui.revision())
     }
 
     fn take_logs(&mut self) -> Vec<Log> {
         self.app
-            .program_ui()
+            .ledger_ui()
             .map(|ui| ui.take_logs())
             .unwrap_or_default()
     }
 }
 
-/// The program's UI drawn with the app's own widgets and type, like the rest of the app.
+/// The state module's UI drawn with the app's own widgets and type, like the rest of the app.
 struct AppSkin;
 
 impl Skin for AppSkin {
@@ -224,18 +221,18 @@ impl Skin for AppSkin {
     }
 }
 
-/// The program's UI. `revision` is its engine's, so it's drawn again whenever the program
+/// The state module's UI. `revision` is its engine's, so it's drawn again whenever the state module
 /// sent something.
 #[derive(PartialEq)]
-pub struct ProgramUiView {
+pub struct LedgerUiView {
     pub revision: u64,
 }
 
-impl Component for ProgramUiView {
+impl Component for LedgerUiView {
     fn render(&self) -> impl IntoElement {
         let model = use_model();
         let host = use_hook(|| -> SharedHost {
-            Rc::new(RefCell::new(ProgramHost {
+            Rc::new(RefCell::new(LedgerUiHost {
                 app: model.app.clone(),
             }))
         });

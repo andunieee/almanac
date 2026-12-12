@@ -1,15 +1,14 @@
-//! Entry forms: what entries a ledger's program takes, for apps that make and edit entries
+//! Entry forms: what entries a ledger's state module takes, for apps that make and edit entries
 //! themselves (as forms, or lines of text) rather than through one of its UIs. A ledger's config
-//! may name a module that describes them, its forms, which exports `memory`, `malloc`, `init`
-//! and:
+//! may name a module that describes them, its forms, which exports `memory`, `malloc`, `init` and:
 //!
 //! - `form_schema()`: answers with a [`FormSchema`] as JSON;
-//! - `form_suggest(ptr, len)` (optional): called with a [`SuggestRequest`] as JSON, answers with
-//!   a list of [`Suggestion`]s as JSON, best first.
+//! - `form_suggest(ptr, len)` (optional): called with a [`SuggestRequest`] as JSON, answers with a
+//!   list of [`Suggestion`]s as JSON, best first.
 //!
-//! They answer by calling `form_reply(ptr, len)`. Like UI handlers, they can read the state but
-//! not change it, so suggestions can come from it (the names of the items sold so far, say).
-//! A schema only helps people make entries the program takes: the program still decides, in
+//! They answer by calling `form_reply(ptr, len)`. Like UI handlers, they can read the state but not
+//! change it, so suggestions can come from it (the names of the items sold so far, say). A schema
+//! only helps people make entries the state module takes: the state module still decides, in
 //! `process`.
 
 use crate::ui::EntryValues;
@@ -19,7 +18,7 @@ use serde_json::Value;
 pub const SCHEMA_EXPORT: &str = "form_schema";
 pub const SUGGEST_EXPORT: &str = "form_suggest";
 
-/// The kinds of entries a program takes.
+/// The kinds of entries a state module takes.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct FormSchema {
     pub kinds: Vec<KindForm>,

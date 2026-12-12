@@ -83,7 +83,7 @@ pub struct Info {
     pub public_url: String,
     pub prices: Prices,
     pub templates: Vec<Template>,
-    /// whether a model can write programs and views
+    /// whether a model can write state modules and views
     pub models: bool,
     pub open_signup: bool,
     /// whether one may sign in with Google
@@ -122,8 +122,8 @@ pub struct Ledger {
     pub id: String,
     pub name: String,
     pub version: u64,
-    /// the hash of its program's module
-    pub program: String,
+    /// the hash of its state module
+    pub state: String,
     /// the names of its views
     #[serde(default)]
     pub views: Vec<String>,
@@ -143,9 +143,9 @@ pub struct Member {
 pub struct LedgerDetail {
     #[serde(flatten)]
     pub ledger: Ledger,
-    /// whether its program's source is known, to change it
+    /// whether its state module's source is known, to change it
     pub source: bool,
-    /// the entry its program halted at, and why
+    /// the entry its state module halted at, and why
     pub halted: Option<(String, String)>,
     pub usage: BTreeMap<String, i64>,
     pub api: String,

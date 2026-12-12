@@ -1,6 +1,6 @@
-//! Programs written as one file of Rust: trying one out on entries in a throwaway ledger, and a
-//! model writing one (a new one, or a change to one), with tools to compile it, try it on made
-//! up entries and on a ledger's real ones, and save it.
+//! State modules written as one file of Rust: trying one out on entries in a throwaway ledger, and
+//! a model writing one (a new one, or a change to one), with tools to compile it, try it on made up
+//! entries and on a ledger's real ones, and save it.
 
 use crate::{
     agent::{self, Event, Tooled, blocking},
@@ -30,11 +30,11 @@ const MAX_TURNS: usize = 30;
 /// The most entries a try runs.
 const MAX_TRIED: usize = 500;
 
-const PROMPT: &str = include_str!("program_prompt.md");
-/// A program to start from, or to show models what one is like.
-pub const EXAMPLE: &str = include_str!("program_example.rs");
+const PROMPT: &str = include_str!("state_prompt.md");
+/// A state module to start from, or to show models what one is like.
+pub const EXAMPLE: &str = include_str!("state_example.rs");
 
-/// An entry to try a program on.
+/// An entry to try a state module on.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TryEntry {
     pub kind: String,
@@ -45,7 +45,7 @@ pub struct TryEntry {
     pub when: Option<u64>,
 }
 
-/// What came of trying a program on entries.
+/// What came of trying a state module on entries.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Tried {
     /// the state they built
@@ -81,7 +81,7 @@ pub fn try_entries(wasm: &[u8], entries: &[TryEntry]) -> Result<Tried, String> {
     let meter = env.fuel_meter();
 
     // signed as if they came from a peer, and applied all at once: that reports both the
-    // entries skipped and the one the program halted at, which adding them here doesn't tell
+    // entries skipped and the one the state module halted at, which adding them here doesn't tell
     // apart. They happened a while ago, so none is in the future.
     let mut when = rigatonn::now_secs() - entries.len() as u64 - 1;
     let mut ids = Vec::new();
@@ -125,7 +125,7 @@ pub fn try_entries(wasm: &[u8], entries: &[TryEntry]) -> Result<Tried, String> {
     })
 }
 
-/// The live entries of `ledger`, oldest first, to try a program on.
+/// The live entries of `ledger`, oldest first, to try a state module on.
 pub fn entries_of(ledger: &Ledger<MdbxStore>) -> Result<Vec<TryEntry>, String> {
     let entries = ledger
         .env()
@@ -149,7 +149,7 @@ pub fn entries_of(ledger: &Ledger<MdbxStore>) -> Result<Vec<TryEntry>, String> {
 pub struct Job {
     /// what was asked for
     pub ask: String,
-    /// the source to change; a new program otherwise
+    /// the source to change; a new state module otherwise
     pub revise: Option<String>,
     /// the ledger it's for, whose entries it's tried on, if it's for one already
     pub ledger: Option<Arc<Ledger<MdbxStore>>>,
@@ -157,7 +157,7 @@ pub struct Job {
     pub fuel: Arc<AtomicU64>,
 }
 
-/// A program the model saved.
+/// A state module the model saved.
 pub struct Saved {
     pub source: String,
     pub wasm: Vec<u8>,
@@ -176,9 +176,9 @@ struct Writer<'a, F> {
     save: F,
 }
 
-/// Has the model write the program `job` asks for, telling `events` how it goes. `save` does
+/// Has the model write the state module `job` asks for, telling `events` how it goes. `save` does
 /// what's to be done with it once the model saves it (founding a ledger with it, or changing
-/// a ledger's program), and says what it made.
+/// a ledger's state module), and says what it made.
 pub async fn run(
     job: Job,
     provider: Provider,

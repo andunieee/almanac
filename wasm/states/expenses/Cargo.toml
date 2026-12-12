@@ -1,5 +1,5 @@
 [package]
-name = "example_shop"
+name = "state_expenses"
 version.workspace = true
 edition.workspace = true
 

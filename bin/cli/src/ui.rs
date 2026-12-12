@@ -62,7 +62,7 @@ fn drive<S: Store + 'static>(
             env,
             output,
             &mut |message| client.apply(&message),
-            &mut |err| eprintln!("the program says: {err}"),
+            &mut |err| eprintln!("the UI says: {err}"),
         )?;
         if !changed {
             return Ok(());
@@ -102,7 +102,7 @@ fn set(client: &mut Client, id: &str, json: &str) -> anyhow::Result<&'static str
     }
 }
 
-/// Runs an element's handler, and sends the action it fires, if any, to the program.
+/// Runs an element's handler, and sends the action it fires, if any, to the state module.
 fn trigger<S: Store + 'static>(
     session: &mut UiSession<S>,
     env: &mut RunEnvironment<S>,

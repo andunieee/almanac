@@ -4,7 +4,7 @@
 use rigatonn::{Author, MemStore, Module, ModuleHash, RunEnvironment, testing::ledger_where};
 use rigatonn_app_core::{
     Engine, Input, Widget,
-    testing::{example, example_ui},
+    testing::{state, ui},
 };
 use std::{
     sync::{
@@ -62,7 +62,7 @@ fn wait_for(engine: &Engine<MemStore>, text: &str) -> bool {
 
 #[test]
 fn counter_round_trip() {
-    let (wasm, ui) = (example("counter"), example_ui("counter"));
+    let (wasm, ui) = (state("counter"), ui("counter"));
     let author = Author::from_secret([1; 32]);
     let chain = ledger_where(&author, &wasm, |c| c.uis.push(Module::new("Counter", &ui)));
     let modules = [&wasm, &ui].map(|w| (ModuleHash::of(w), w.clone())).into();
@@ -85,25 +85,25 @@ fn counter_round_trip() {
 
     assert!(shows(&engine, "Count: 0"));
 
-    // an action the program turns into an entry, then redraws for
+    // an action the UI turns into an entry, then redraws for
     engine.input(&id(&engine, "+ 1", button), Input::Press);
     assert!(wait_for(&engine, "Count: 1"));
     assert_eq!(local_changes.load(Ordering::SeqCst), 1);
     assert!(redraws.load(Ordering::SeqCst) >= 1);
 
     let amount = id(&engine, "Amount", field);
-    // typing changes what's drawn without the program, so renderers must hear of it too
+    // typing changes what's drawn without the state module, so renderers must hear of it too
     let revision = engine.revision();
     engine.input(&amount, Input::Text { value: "5".into() });
     assert_ne!(engine.revision(), revision);
     engine.input(&id(&engine, "+ 5", button), Input::Press);
     assert!(wait_for(&engine, "Count: 6"));
 
-    // a local patch: the renderer handles it without the program
+    // a local patch: the renderer handles it without the UI
     engine.input(&id(&engine, "Reset amount", button), Input::Press);
     id(&engine, "+ 1", button);
 
-    // an entry the program rejects comes back to it
+    // an entry the state module rejects comes back to the UI
     engine.input(
         &amount,
         Input::Text {

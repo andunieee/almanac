@@ -1,5 +1,5 @@
 //! A ledger as this app sees it: its live entries, without versions or deletions, and the
-//! changes made to them, which its program checks.
+//! changes made to them, which its state module checks.
 
 use std::sync::Arc;
 
@@ -19,7 +19,7 @@ pub struct Row {
     pub when: u64,
     pub until: Option<u64>,
     pub entry: Entry,
-    /// why the program rejected it, which happens to entries from other peers, or to those a
+    /// why the state module rejected it, which happens to entries from other peers, or to those a
     /// change before them broke
     pub failure: Option<String>,
 }
@@ -56,18 +56,18 @@ impl Book {
             schema: FormSchema::default(),
             version: 0,
         };
-        book.load_programs();
+        book.load_modules();
         book
     }
 
-    /// Follows changes to the config (a new build of the program, say).
+    /// Follows changes to the config (a new build of the state module, say).
     pub fn refresh(&mut self) {
         if self.ledger.config().version != self.version {
-            self.load_programs();
+            self.load_modules();
         }
     }
 
-    fn load_programs(&mut self) {
+    fn load_modules(&mut self) {
         let env = self.ledger.env();
         let config = env.config().clone();
         self.version = config.version;
@@ -105,7 +105,7 @@ impl Book {
     }
 
     /// What a change would do to the other entries, without making it; an error if it can't
-    /// be made (the program rejects it, say).
+    /// be made (the state module rejects it, say).
     pub fn check(&self, change: &Change) -> Result<Impact, String> {
         let mut env = self.ledger.env();
         match change {
@@ -134,7 +134,7 @@ impl Book {
         .map_err(why)
     }
 
-    /// What the program suggests for `key` of `entry`, being typed as `prefix`.
+    /// What the state module suggests for `key` of `entry`, being typed as `prefix`.
     pub fn suggest(&mut self, entry: &Entry, key: &str, prefix: &str) -> Vec<Suggestion> {
         let Some(form) = &mut self.form else {
             return Vec::new();

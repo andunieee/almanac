@@ -37,7 +37,7 @@ pub struct Nearby {
     /// what it calls itself, if it said
     pub name: String,
     /// short ids of the ledgers it advertises
-    pub programs: Vec<String>,
+    pub ledgers: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

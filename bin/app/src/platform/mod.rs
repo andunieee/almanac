@@ -103,11 +103,11 @@ pub async fn bluetooth() -> bool {
 }
 
 /// Lets the user pick a .wasm file: its name (without the extension) and contents.
-pub async fn pick_program() -> Option<(String, Vec<u8>)> {
+pub async fn pick_module() -> Option<(String, Vec<u8>)> {
     #[cfg(target_os = "android")]
     {
         // the name's length (4 bytes, big endian), the name, the contents
-        let data = android::request("pick_program", &[]).await.ok()?;
+        let data = android::request("pick_module", &[]).await.ok()?;
         let len = u32::from_be_bytes(data.get(..4)?.try_into().ok()?) as usize;
         let name = String::from_utf8_lossy(data.get(4..4 + len)?).into_owned();
         let wasm = data.get(4 + len..)?.to_vec();
@@ -116,14 +116,14 @@ pub async fn pick_program() -> Option<(String, Vec<u8>)> {
     #[cfg(not(target_os = "android"))]
     {
         let file = rfd::AsyncFileDialog::new()
-            .set_title("Import a program")
-            .add_filter("WebAssembly program", &["wasm"])
+            .set_title("Import a module")
+            .add_filter("WebAssembly module", &["wasm"])
             .pick_file()
             .await?;
         let name = std::path::Path::new(&file.file_name())
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "program".into());
+            .unwrap_or_else(|| "module".into());
         Some((name, file.read().await))
     }
 }

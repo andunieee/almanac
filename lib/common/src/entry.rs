@@ -225,7 +225,7 @@ pub struct Entry {
     pub values: Vec<(String, rmpv::Value)>,
     /// this version deletes the entry: it has no kind nor values, and isn't applied
     pub void: bool,
-    /// its author's signature of the rest, for the ledger it's in; programs get versions
+    /// its author's signature of the rest, for the ledger it's in; state modules get versions
     /// without it
     #[serde(default)]
     pub signature: Option<Signature>,
@@ -291,8 +291,8 @@ impl Entry {
         .expect("entries always encode")
     }
 
-    /// How programs get it: without the signature, which is no business of theirs.
-    pub fn program_bytes(&self) -> Vec<u8> {
+    /// How state modules get it: without the signature, which is no business of theirs.
+    pub fn process_bytes(&self) -> Vec<u8> {
         let (id, version, author, kind, values, void) = (
             self.id,
             self.version,
@@ -626,7 +626,7 @@ mod tests {
             }),
             ..entry(vec![("n".into(), Value::Integer(1.into()))])
         };
-        let read: Entry = rmp_serde::from_slice(&signed.program_bytes()).unwrap();
+        let read: Entry = rmp_serde::from_slice(&signed.process_bytes()).unwrap();
         assert_eq!(
             read,
             Entry {
@@ -645,7 +645,7 @@ mod tests {
             until: Some(12345 + 3600),
             ..exact.clone()
         };
-        let read: Entry = rmp_serde::from_slice(&around.program_bytes()).unwrap();
+        let read: Entry = rmp_serde::from_slice(&around.process_bytes()).unwrap();
         assert_eq!(read.until, Some(12345 + 3600));
         assert_ne!(exact.signed_bytes(&[1; 32]), around.signed_bytes(&[1; 32]));
         assert_ne!(exact.version_key(), around.version_key());

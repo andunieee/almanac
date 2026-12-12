@@ -4,7 +4,7 @@
 //!
 //! The renderer only speaks hypereffect, so it can't add entries itself: its actions go to the
 //! UI, which asks the host for an entry with an [`EntryRequest`]. Like any other entry it goes
-//! through the program's `process`, and the UI hears back with an [`EntryResult`].
+//! through the state module's `process`, and the UI hears back with an [`EntryResult`].
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -36,7 +36,7 @@ impl EntryRequest {
 }
 
 /// What became of an [`EntryRequest`]: on the wire, `{"kind", "id"}` once it was added, or
-/// `{"kind", "error"}` when the program rejected it or it couldn't be created.
+/// `{"kind", "error"}` when the state module rejected it or it couldn't be created.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EntryResult {
     pub kind: String,

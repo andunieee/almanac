@@ -37,12 +37,13 @@ pub extern "C" fn malloc(size: usize) -> *mut u8 {
 #[link(wasm_import_module = "env")]
 unsafe extern "C" {
     fn print_from_buffer(ptr: *const u8, len: usize);
-    /// From `process`: the entry can't be applied, so the program halts right before it, why
-    /// being the text at `ptr`; its state stays there until the entry changes, or the program
+    /// From `process`: the entry can't be applied, so the state module halts right before it, why
+    /// being the text at `ptr`; its state stays there until the entry changes, or the state module
     /// does. Crashing does the same.
     pub fn return_err(ptr: *const u8, len: usize);
-    /// From `process`: the entry is left out, why being the text at `ptr`, and the program goes
-    /// on with the next ones. It's kept in the log, with no effect on the program's state.
+    /// From `process`: the entry is left out, why being the text at `ptr`, and the state module
+    /// goes on with the next ones. It's kept in the log, with no effect on the state module's
+    /// state.
     pub fn return_skip(ptr: *const u8, len: usize);
     pub fn state_get_internal(key_ptr: *const u8, key_len: usize) -> *const u8;
     pub fn state_modify_internal(

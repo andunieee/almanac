@@ -1,5 +1,5 @@
 //! A UI's side (see the host's `ui` module for the whole picture): a module of its own, which a
-//! ledger's config names besides its program.
+//! ledger's config names besides its state module.
 //!
 //! A UI is a [hypereffect](https://andunieee.github.io/hypereffect/) server of the ledger's
 //! state: it implements [`Ui`] and exports it with [`ui_app!`](crate::ui_app):

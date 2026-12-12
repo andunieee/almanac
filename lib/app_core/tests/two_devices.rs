@@ -1,12 +1,12 @@
 //! Two apps on this machine, through the interface the UI uses: one adds the other by its
 //! ticket, the leader of a ledger makes the other a member, which joins it, entries and their
-//! versions sync both ways, and the member follows the leader's program and rule; the members
+//! versions sync both ways, and the member follows the leader's state module and rule; the members
 //! a leader adds, by the names it gives them, reach every member; and they find each other on
 //! the local network (`just test-ui`).
 
 use rigatonn_app_core::{
     AppListener, Input, LedgerView, RigatonnApp, Role, Widget,
-    testing::{example, example_ui},
+    testing::{state, ui},
 };
 use std::{
     sync::Arc,
@@ -26,11 +26,9 @@ fn open(dir: &std::path::Path, name: &str) -> Arc<RigatonnApp> {
 
 /// Founds a ledger, Score, running the counter example with its UI, which `app` leads.
 fn found_counter(app: &RigatonnApp) -> LedgerView {
-    let id = app
-        .found_ledger("Score".into(), example("counter"))
-        .unwrap();
-    let ui = Role::Ui("Counter".into());
-    app.set_module(id.clone(), ui, Some(example_ui("counter")))
+    let id = app.found_ledger("Score".into(), state("counter")).unwrap();
+    let role = Role::Ui("Counter".into());
+    app.set_module(id.clone(), role, Some(ui("counter")))
         .unwrap();
     ledger(app, &id).unwrap()
 }
@@ -69,9 +67,7 @@ fn press(app: &RigatonnApp, label: &str) {
         .unwrap_or_else(|| panic!("no button {label}"))
         .0
         .clone();
-    app.program_ui()
-        .expect("a program UI")
-        .input(&id, Input::Press);
+    app.ledger_ui().expect("a UI").input(&id, Input::Press);
 }
 
 #[test]
@@ -133,7 +129,7 @@ fn two_devices_sync() {
     b.select_ledger(counter.id.clone()).unwrap();
     wait_for("b to get a's entry", || b.entries(10).unwrap().len() == 1);
     let joined = ledger(&b, &counter.id).unwrap();
-    assert_eq!(joined.module, counter.module);
+    assert_eq!(joined.state, counter.state);
     assert!(!joined.leads);
     assert_eq!(joined.members[1].name, "Bea's phone");
     assert!(joined.members[1].is_me && joined.members[0].leader);
@@ -191,19 +187,11 @@ fn two_devices_sync() {
     // a adds another UI, which b gets, and can switch to; then a takes it out
     let again = Role::Ui("Again".into());
     assert!(
-        b.set_module(
-            counter.id.clone(),
-            again.clone(),
-            Some(example_ui("counter"))
-        )
-        .is_err()
+        b.set_module(counter.id.clone(), again.clone(), Some(ui("counter")))
+            .is_err()
     );
-    a.set_module(
-        counter.id.clone(),
-        again.clone(),
-        Some(example_ui("counter")),
-    )
-    .unwrap();
+    a.set_module(counter.id.clone(), again.clone(), Some(ui("counter")))
+        .unwrap();
     wait_for("b to get the UI", || {
         ledger(&b, &counter.id).unwrap().uis == ["Counter", "Again"]
     });
@@ -221,18 +209,18 @@ fn two_devices_sync() {
     // it rejected
     let strict = rigatonn::testing::COUNTER_WAT.replace("(i32.const 100)", "(i32.const 1)");
     assert!(
-        b.update_program(counter.id.clone(), strict.clone().into_bytes())
+        b.update_state(counter.id.clone(), strict.clone().into_bytes())
             .is_err()
     );
     assert_eq!(
-        a.update_program(counter.id.clone(), strict.into_bytes())
+        a.update_state(counter.id.clone(), strict.into_bytes())
             .unwrap(),
         1
     );
     let updated = ledger(&a, &counter.id).unwrap();
-    assert!(updated.module != counter.module && updated.uis == ["Counter"]);
+    assert!(updated.state != counter.state && updated.uis == ["Counter"]);
     wait_for("b to follow", || {
-        ledger(&b, &counter.id).unwrap().module == updated.module
+        ledger(&b, &counter.id).unwrap().state == updated.state
     });
     wait_for("b to see it rejected", || {
         b.entries(10).unwrap()[0].failure.is_some()

@@ -118,7 +118,7 @@ pub fn Usage() -> impl IntoView {
             }}
             <section class="panel">
                 <h2>"Monthly limit"</h2>
-                <p class="muted">"Past it, entries, new programs, compiling, models and your views wait until the month ends or you raise it. Reading your ledgers is always free."</p>
+                <p class="muted">"Past it, entries, new state modules, compiling, models and your views wait until the month ends or you raise it. Reading your ledgers is always free."</p>
                 <form class="row" on:submit=save_limit>
                     <span class="prefixed"><span class="muted">"$"</span>
                         <input class="short" prop:value=move || limit.get() on:input=move |e| limit.set(event_target_value(&e))/>

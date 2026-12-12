@@ -3,11 +3,13 @@ wasm_target := "wasm32-unknown-unknown"
 wasm_profile := "release"
 # where cargo builds to (it may be configured outside the repo)
 target_dir := `cargo metadata --format-version 1 --no-deps | sed -E 's/.*"target_directory":"([^"]*)".*/\1/'`
-wasm_path := target_dir / wasm_target / wasm_profile / "example_" + example + ".wasm"
+wasm_path := target_dir / wasm_target / wasm_profile / "state_" + example + ".wasm"
+ui_path := target_dir / wasm_target / wasm_profile / "ui_" + example + ".wasm"
 data_dir := "./tmp/rigatonn-test"
 
+# Build the example's state module and its UI
 build:
-  cargo build --release -p example_{{example}} --target {{wasm_target}}
+  cargo build --release -p state_{{example}} -p ui_{{example}} --target {{wasm_target}}
 
 build-cli:
   cargo build --release -p rigatonn_cli
@@ -16,20 +18,21 @@ run kind="increase" data="amount=1":
   mkdir -p {{data_dir}}
   cargo run -p rigatonn_cli -- --dir {{data_dir}} --filename {{wasm_path}} entry --kind {{kind}} --data {{data}}
 
-# Run the program's UI in the terminal: prints its elements, reads commands from stdin
+# Run the example's UI in the terminal: prints its elements, reads commands from stdin
 ui: build
   mkdir -p {{data_dir}}
-  cargo run -p rigatonn_cli -- --dir {{data_dir}} --filename {{wasm_path}} ui
+  cargo run -p rigatonn_cli -- --dir {{data_dir}} --filename {{wasm_path}} set-ui {{example}} {{ui_path}}
+  cargo run -p rigatonn_cli -- --dir {{data_dir}} ui {{example}}
 
 # Test the UI host, and the app headlessly with the counter example, which the tests build
 test-ui:
   cargo test -p rigatonn -p rigatonn_common -p rigatonn_node
   cargo test -p rigatonn_app_core -p rigatonn_app
 
-# Build every example program, to found ledgers with, and their UIs and forms, to add to them
+# Build every example state module, to found ledgers with, and their UIs and forms, to add to them
 examples:
-  cargo build --release --target {{wasm_target}} $(ls wasm/programs | sed 's/^/-p example_/') $(ls wasm/uis | sed 's/^/-p ui_/') $(ls wasm/forms | sed 's/^/-p forms_/')
-  @cd {{target_dir}}/{{wasm_target}}/{{wasm_profile}} && ls example_*.wasm ui_*.wasm forms_*.wasm
+  cargo build --release --target {{wasm_target}} $(ls wasm/states | sed 's/^/-p state_/') $(ls wasm/uis | sed 's/^/-p ui_/') $(ls wasm/forms | sed 's/^/-p forms_/')
+  @cd {{target_dir}}/{{wasm_target}}/{{wasm_profile}} && ls state_*.wasm ui_*.wasm forms_*.wasm
 
 # Build every example view, to add to ledgers or publish on a server from its dashboard
 views:
@@ -49,16 +52,16 @@ build-android:
   cd bin/app/android && ./gradlew assembleDebug -Pabis={{android_abis}}
   @echo "APK: {{apk}}"
 
-# Copy the example programs, UIs and forms to every connected device's Download folder, to
+# Copy the example state modules, UIs and forms to every connected device's Download folder, to
 # pick them in the app: `counter.wasm`, `counter-ui.wasm`, `shop-forms.wasm`…
 push-examples: examples
   #!/usr/bin/env bash
   set -euo pipefail
   for d in $(adb devices | awk 'NR > 1 && $2 == "device" {print $1}'); do
-    for wasm in {{target_dir}}/{{wasm_target}}/{{wasm_profile}}/{example,ui,forms}_*.wasm; do
+    for wasm in {{target_dir}}/{{wasm_target}}/{{wasm_profile}}/{state,ui,forms}_*.wasm; do
       name=$(basename "$wasm" .wasm)
       case "$name" in
-        example_*) name=${name#example_} ;;
+        state_*) name=${name#state_} ;;
         ui_*) name=${name#ui_}-ui ;;
         forms_*) name=${name#forms_}-forms ;;
       esac
@@ -127,7 +130,7 @@ server-web:
     -e 's#("", "pkg", "hyperb-web", "hyperb-web_bg")#("/admin", "pkg", "hyperb-web", "hyperb-web_bg")#' "$out/admin/index.html"
   ls -R "$out" | head -20
 
-# Build the SDK servers compile views and programs with (the ones a model writes): the wasm32
+# Build the SDK servers compile views and state modules with (the ones a model writes): the wasm32
 # rlibs of wasm_shared and its dependencies, the proc-macros they use, the crates modules may
 # name, and the rustc that built them. The server looks for it in RIGATONN_WASM_SDK.
 wasm-sdk out="target/wasm-sdk":

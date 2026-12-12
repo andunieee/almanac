@@ -1,4 +1,4 @@
-//! A new ledger, and the program it runs: a template, a copy of the program of one of the
+//! A new ledger, and the state module it runs: a template, a copy of the one of another of the
 //! user's ledgers, Rust they write, or what a model writes from what they describe.
 
 use crate::{Problem, api, job::JobProgress, shell::Shell};
@@ -21,11 +21,11 @@ pub fn NewLedger() -> impl IntoView {
     let name = RwSignal::new(String::new());
     let from = RwSignal::new(From::Template);
     let template = RwSignal::new("counter".to_string());
-    // the ledger whose program to copy, or to start from
-    let program = RwSignal::new(String::new());
+    // the ledger whose state module to copy, or to start from
+    let picked = RwSignal::new(String::new());
     let source = RwSignal::new(String::new());
     let ask = RwSignal::new(String::new());
-    // what the model starts from: nothing, the template or the program picked
+    // what the model starts from: nothing, the template or the picked ledger's state module
     let base = RwSignal::new("nothing".to_string());
     let error = RwSignal::new(None::<String>);
     let note = RwSignal::new(None::<String>);
@@ -39,7 +39,7 @@ pub fn NewLedger() -> impl IntoView {
             .map(|i| i.templates)
             .unwrap_or_default()
     };
-    let programs = move || {
+    let options = move || {
         ledgers
             .get()
             .and_then(Result::ok)
@@ -48,8 +48,8 @@ pub fn NewLedger() -> impl IntoView {
             .map(|l| (l.id, l.name))
             .collect::<Vec<_>>()
     };
-    let picked_program = move || {
-        let picked = program.get();
+    let picked_ledger = move || {
+        let picked = picked.get();
         (!picked.is_empty()).then(|| json!({ "ledger": picked }))
     };
 
@@ -95,12 +95,12 @@ pub fn NewLedger() -> impl IntoView {
                 error.set(Some("Name it first.".into()));
                 return;
             }
-            let program_from = match from.get_untracked() {
+            let state_from = match from.get_untracked() {
                 From::Template => Some(json!({ "template": template.get_untracked() })),
-                From::Copy => match picked_program() {
+                From::Copy => match picked_ledger() {
                     Some(p) => Some(p),
                     None => {
-                        error.set(Some("Pick a program to copy.".into()));
+                        error.set(Some("Pick a ledger whose state module to copy.".into()));
                         return;
                     }
                 },
@@ -110,9 +110,9 @@ pub fn NewLedger() -> impl IntoView {
             busy.set(true);
             let navigate = navigate.clone();
             spawn_local(async move {
-                match program_from {
-                    Some(program_from) => {
-                        let body = json!({ "name": name_now, "from": program_from });
+                match state_from {
+                    Some(state_from) => {
+                        let body = json!({ "name": name_now, "from": state_from });
                         match api::post::<api::Ledger>("/app/api/ledgers", &body).await {
                             Ok(ledger) => {
                                 navigate(&format!("/app/ledgers/{}", ledger.id), Default::default())
@@ -123,11 +123,11 @@ pub fn NewLedger() -> impl IntoView {
                     None => {
                         let start_from = match base.get_untracked().as_str() {
                             "template" => json!({ "template": template.get_untracked() }),
-                            "program" => picked_program().unwrap_or(Value::Null),
+                            "ledger" => picked_ledger().unwrap_or(Value::Null),
                             _ => Value::Null,
                         };
                         let body = json!({
-                            "kind": "program",
+                            "kind": "state",
                             "ask": ask.get_untracked(),
                             "from": start_from,
                             "target": { "new_ledger": name_now },
@@ -161,7 +161,7 @@ pub fn NewLedger() -> impl IntoView {
                     <input placeholder="Trip to Lisbon" prop:value=move || name.get() on:input=move |e| name.set(event_target_value(&e))/>
                 </label>
                 <fieldset>
-                    <legend>"The program it runs"</legend>
+                    <legend>"The state module it runs"</legend>
                     <nav class="tabs">
                         {tab(From::Template, "A template")}
                         {tab(From::Copy, "Copy one of my ledgers'")}
@@ -185,7 +185,7 @@ pub fn NewLedger() -> impl IntoView {
                             </div>
                         }.into_any(),
                         From::Copy => view! {
-                            <ProgramPicker programs=Signal::derive(programs) picked=program/>
+                            <LedgerPicker ledgers=Signal::derive(options) picked=picked/>
                             <p class="muted small">"The new ledger runs the same module, from no entries."</p>
                         }.into_any(),
                         From::Source => view! {
@@ -200,7 +200,7 @@ pub fn NewLedger() -> impl IntoView {
                             <p><button type="button" class="plain" disabled=move || busy.get() on:click=compile>"Compile"</button></p>
                         }.into_any(),
                         From::Prompt => view! {
-                            <Show when=models fallback=|| view! { <p class="muted">"This service has no model to write programs."</p> }>
+                            <Show when=models fallback=|| view! { <p class="muted">"This service has no model to write state modules."</p> }>
                                 <label>"What should it keep track of?"
                                     <textarea rows="5" placeholder="Our band's gigs: who played, what we were paid, and what each of us is owed."
                                         prop:value=move || ask.get()
@@ -208,9 +208,9 @@ pub fn NewLedger() -> impl IntoView {
                                 </label>
                                 <label>"Start from"
                                     <select on:change=move |e| base.set(event_target_value(&e))>
-                                        <option value="nothing">"Nothing: a new program"</option>
+                                        <option value="nothing">"Nothing: a new one"</option>
                                         <option value="template">"The template picked"</option>
-                                        <option value="program">"The program picked"</option>
+                                        <option value="ledger">"The ledger's picked"</option>
                                     </select>
                                 </label>
                                 <Show when=move || base.get() == "template">
@@ -218,8 +218,8 @@ pub fn NewLedger() -> impl IntoView {
                                         {templates().into_iter().map(|t| view! { <option value=t.id>{t.name}</option> }).collect_view()}
                                     </select>
                                 </Show>
-                                <Show when=move || base.get() == "program">
-                                    <ProgramPicker programs=Signal::derive(programs) picked=program/>
+                                <Show when=move || base.get() == "ledger">
+                                    <LedgerPicker ledgers=Signal::derive(options) picked=picked/>
                                 </Show>
                                 <p class="muted small">"Models are charged by the token. It compiles and tries what it writes, then founds the ledger."</p>
                             </Show>
@@ -237,16 +237,16 @@ pub fn NewLedger() -> impl IntoView {
     }
 }
 
-/// One of the user's ledgers, whose program to copy, by its id.
+/// One of the user's ledgers, whose state module to copy, by its id.
 #[component]
-pub fn ProgramPicker(
-    programs: Signal<Vec<(String, String)>>,
+pub fn LedgerPicker(
+    ledgers: Signal<Vec<(String, String)>>,
     picked: RwSignal<String>,
 ) -> impl IntoView {
     view! {
         <select on:change=move |e| picked.set(event_target_value(&e))>
             <option value="">"Pick a ledger"</option>
-            {move || programs.get().into_iter().map(|(value, label)| {
+            {move || ledgers.get().into_iter().map(|(value, label)| {
                 let selected = value == picked.get_untracked();
                 view! { <option value=value selected=selected>{label}</option> }
             }).collect_view()}

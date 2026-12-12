@@ -14,10 +14,10 @@ use crate::app::App;
 use crate::book::Book;
 use crate::node::Library;
 
-/// The shop example's program, built once.
+/// The shop example's state module, built once.
 fn shop() -> &'static [u8] {
     static WASM: OnceLock<Vec<u8>> = OnceLock::new();
-    WASM.get_or_init(|| build("example_shop"))
+    WASM.get_or_init(|| build("state_shop"))
 }
 
 /// The shop example's forms, built once.
@@ -130,7 +130,7 @@ fn entries_of_a_ledger() {
     let mut h = harness(dir.path());
     h.run();
 
-    // items, through the forms the program describes
+    // items, through the forms that describe them
     add_item(&mut h, "Rigatoni", "827");
     add_item(&mut h, "Penne", "390");
     let rows = h.state().rows();
@@ -138,7 +138,7 @@ fn entries_of_a_ledger() {
     assert_eq!(rows[0].entry.get("name"), Some(&json!("Rigatoni")));
     assert_eq!(rows[0].entry.get("price"), Some(&json!(827)));
 
-    // a sale: the program suggests items by name, and what they add up to
+    // a sale: the forms suggest items by name, and what they add up to
     ctrl(&mut h, Key::Enter);
     type_text(&mut h, "sa");
     keys(&mut h, &[Key::Enter]);
@@ -151,7 +151,7 @@ fn entries_of_a_ledger() {
             Some("Penne $3.90".to_string())
         ))
     );
-    shot(&mut h, "1-program-suggestions");
+    shot(&mut h, "1-forms-suggestions");
     keys(&mut h, &[Key::ArrowDown, Key::Enter]);
     assert_eq!(
         h.state().suggestions().first(),
@@ -162,7 +162,7 @@ fn entries_of_a_ledger() {
     assert_eq!(h.state().rows().len(), 3, "{}", h.state().status());
     assert!(h.state().rows().iter().all(|r| r.failure.is_none()));
 
-    // the program rejects a bad value while it's typed
+    // the state module rejects a bad value while it's typed
     keys(&mut h, &[Key::End, Key::ArrowLeft]);
     type_text(&mut h, "x");
     h.state_mut().check_now();

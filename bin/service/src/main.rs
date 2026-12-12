@@ -1,8 +1,8 @@
 //! A hosted Rigatonn peer: it holds ledgers for many users, syncing them with their members
 //! over iroh as any peer does. Its users make ledgers in a web dashboard (from templates, copies
-//! of their programs, their own source, or a model writing one), publish views of them, and
+//! of their state modules, their own source, or a model writing one), publish views of them, and
 //! reach them with the Rigatonn server's HTTP API, with their own keys. They pay for what their
-//! programs and views burn, what their ledgers keep, and what models write for them (see
+//! state modules and views burn, what their ledgers keep, and what models write for them (see
 //! `billing`), up to a limit they set.
 
 use axum::{
@@ -23,7 +23,7 @@ mod db;
 mod google;
 mod jobs;
 mod meter;
-mod programs;
+mod modules;
 mod state;
 mod views;
 mod web;
@@ -42,7 +42,7 @@ async fn main() -> anyhow::Result<()> {
     meter::spawn(state.clone());
     if state.config.provider().is_none() {
         println!(
-            "no model set up (RIGATONN_SERVICE_LLM_PROVIDER): models won't write programs or views"
+            "no model set up (RIGATONN_SERVICE_LLM_PROVIDER): models won't write state modules or views"
         );
     }
     println!("iroh node id: {}", state.peer.node.node_id);
@@ -126,8 +126,8 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/api/{ledger}/join", post(api::join))
         .route("/api/{ledger}/config", put(api::configure))
         .route(
-            "/api/{ledger}/program",
-            put(api::update_program).layer(wasm),
+            "/api/{ledger}/modules/state",
+            put(api::update_state).layer(wasm),
         )
         .route("/api/{ledger}/entry", post(api::entry))
         .route("/api/{ledger}/state", get(api::state))
@@ -147,12 +147,12 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/app/api/ledgers", post(api::new_ledger))
         .route("/app/api/ledgers/{ledger}", get(api::ledger_detail))
         .route(
-            "/app/api/ledgers/{ledger}/program",
-            put(api::change_program),
+            "/app/api/ledgers/{ledger}/modules/state",
+            put(api::change_state),
         )
         .route(
-            "/app/api/ledgers/{ledger}/program/source",
-            get(api::program_source),
+            "/app/api/ledgers/{ledger}/modules/state/source",
+            get(api::state_source),
         )
         .route("/app/api/compile", post(api::compile))
         .route("/app/api/jobs", post(api::start_job))

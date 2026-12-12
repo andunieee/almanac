@@ -1,10 +1,9 @@
-//! Who's asking: a user signed in to the dashboard (a session cookie), or a program with one of
-//! their API keys (`Authorization: Bearer <key>`). Either only reaches the user's own ledgers,
+//! Who's asking: a user signed in to the dashboard (a session cookie), or a state module with one
+//! of their API keys (`Authorization: Bearer <key>`). Either only reaches the user's own ledgers,
 //! and a key maybe only some of them, and maybe only to read.
 //!
-//! The dashboard's requests that change things carry the header `x-rigatonn: 1` too, which
-//! pages of other sites can't send without asking first: a cookie alone doesn't change
-//! anything.
+//! The dashboard's requests that change things carry the header `x-rigatonn: 1` too, which pages of
+//! other sites can't send without asking first: a cookie alone doesn't change anything.
 
 use crate::{
     billing::month_of,

@@ -2,7 +2,7 @@
 
 A hosted [Rigatonn](../../README.md) peer: it holds ledgers for many users and syncs them with their
 members over iroh, like any peer. Users sign up in a web dashboard, make ledgers (from a
-template, a copy of another of their ledgers' program, Rust they write, or a model writing one
+template, a copy of another of their ledgers' state module, Rust they write, or a model writing one
 from a description), add entries, read states, publish views, and reach their ledgers with the
 Rigatonn server's HTTP API using API keys they scope. They pay for what they use, by the month.
 
@@ -10,7 +10,7 @@ Rigatonn server's HTTP API using API keys they scope. They pay for what they use
 | ---           | ---                                                                            |
 | `src`         | the server (axum, SQLite): accounts, the API, views, metering and billing      |
 | `web`         | the landing page and dashboard (Leptos, client-side), embedded in the server   |
-| `templates`   | the programs to start from, as plain Rust, compiled on demand                  |
+| `templates`   | the state modules to start from, as plain Rust, compiled on demand                  |
 
 The parts it shares with `rigatonn_server` live in `lib/serve` (`rigatonn_serve`).
 
@@ -19,15 +19,15 @@ The parts it shares with `rigatonn_server` live in `lib/serve` (`rigatonn_serve`
 From the repository root:
 
 ```sh
-just wasm-sdk      # the SDK programs and views are compiled with (once per rustc)
+just wasm-sdk      # the SDK state modules and views are compiled with (once per rustc)
 just service-web   # the pages, into bin/service/site, which the binary embeds
 just run-service   # on http://127.0.0.1:7400, with its data in ./data
 ```
 
-It's set up with environment variables (see `src/config.rs`): `RIGATONN_SERVICE_HOST`,
-`_PORT`, `_DATA_DIR`, `_PUBLIC_URL`, `_SDK`, `_OPEN_SIGNUP` and `_INVITES`. A model writes
-programs and views once one is set up: `RIGATONN_SERVICE_LLM_PROVIDER` (`anthropic`, `openai`…),
-`_LLM_API_KEY` and `_LLM_MODEL`.
+It's set up with environment variables (see `src/config.rs`): `RIGATONN_SERVICE_HOST`, `_PORT`,
+`_DATA_DIR`, `_PUBLIC_URL`, `_SDK`, `_OPEN_SIGNUP` and `_INVITES`. A model writes state modules and
+views once one is set up: `RIGATONN_SERVICE_LLM_PROVIDER` (`anthropic`, `openai`…), `_LLM_API_KEY`
+and `_LLM_MODEL`.
 
 An account is a secret, which its user signs in with and which only its hash is kept of. They
 may sign in with Google too, once `RIGATONN_SERVICE_GOOGLE_CLIENT_ID` and
@@ -39,11 +39,11 @@ signed-in user may link one to theirs.
 
 Prices are `RIGATONN_SERVICE_PRICE_<NAME>`, in US dollars (see `src/billing.rs`):
 
-- `COMPUTE`: per billion fuel burned by their programs (on every entry, however it arrived,
-  replays included), views, and programs tried while a model wrote them;
+- `COMPUTE`: per billion fuel burned by their state modules (on every entry, however it arrived,
+  replays included), views, and state modules tried while a model wrote them;
 - `STATE` and `LOG`: per GB-month of states and of entries kept, measured every
   `RIGATONN_SERVICE_METER_STORAGE_EVERY` seconds;
-- `COMPILE`: per program or view compiled;
+- `COMPILE`: per state module or view compiled;
 - `LLM_INPUT` and `LLM_OUTPUT`: per million tokens models read and write for them;
 - `FREE`: a credit off every month; `DEFAULT_LIMIT`: a new user's monthly limit.
 

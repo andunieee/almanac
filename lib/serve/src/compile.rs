@@ -1,10 +1,10 @@
-//! Turns a view or a program written as a single Rust file into a wasm module, with rustc and a
-//! prebuilt SDK, in a sandbox (from nostr-relay's relayd).
+//! Turns a view or a state module written as a single Rust file into a wasm module, with rustc and
+//! a prebuilt SDK, in a sandbox (from nostr-relay's relayd).
 //!
 //! The SDK (`just wasm-sdk` makes one) holds the wasm32 rlibs of `rigatonn_wasm_shared` and its
-//! dependencies, the proc-macros they use built for this machine, `externs` (the crates a
-//! module may name, `<crate>=<file>` a line) and the `rustc -vV` of the compiler that built
-//! them: rlibs only link with the exact rustc that made them, so it must compile modules too.
+//! dependencies, the proc-macros they use built for this machine, `externs` (the crates a module
+//! may name, `<crate>=<file>` a line) and the `rustc -vV` of the compiler that built them: rlibs
+//! only link with the exact rustc that made them, so it must compile modules too.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -104,7 +104,7 @@ impl Toolchain {
     }
 }
 
-/// Compiles `code`, a view's or a program's whole source, into a wasm module. Blocks while
+/// Compiles `code`, a view's or a state module's whole source, into a wasm module. Blocks while
 /// rustc runs.
 pub fn module(code: &str, toolchain: &Toolchain) -> Result<Vec<u8>, Failed> {
     if !cfg!(target_os = "linux") {

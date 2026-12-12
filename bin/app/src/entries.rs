@@ -1,4 +1,4 @@
-//! The selected program's raw log: every entry, newest first, deleted and rejected ones too,
+//! The selected state module's raw log: every entry, newest first, deleted and rejected ones too,
 //! with the versions each went through. Changes are new versions, which sync like any entry.
 
 use freya::prelude::*;
@@ -126,7 +126,7 @@ impl Component for EntryCard {
             .maybe(!entry.deleted, |el| el.child(code(entry.values.clone(), p.text)))
             .map(entry.failure.clone(), |el, failure| {
                 el.child(small(
-                    format!("The program rejects it, so it has no effect on the state: {failure}. Edit or delete it to fix that."),
+                    format!("The state module rejects it, so it has no effect on the state: {failure}. Edit or delete it to fix that."),
                     p.error,
                 ))
             })

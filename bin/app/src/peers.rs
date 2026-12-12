@@ -383,7 +383,7 @@ impl Component for Peer {
                 ))
             })
             .children(peer.offers.iter().map(|offer| {
-                let (model, id, program) = (model.clone(), id.clone(), offer.id.clone());
+                let (model, id, ledger) = (model.clone(), id.clone(), offer.id.clone());
                 button_row()
                     .child(label().font_size(12.).color(p.text_muted).text(format!(
                         "Shares {} ({} KiB) with this device",
@@ -393,7 +393,7 @@ impl Component for Peer {
                     .child(
                         Btn::new("Get it")
                             .text()
-                            .on_press(move |()| problem.set(model.fetch_ledger(&id, &program))),
+                            .on_press(move |()| problem.set(model.fetch_ledger(&id, &ledger))),
                     )
                     .into_element()
             }))

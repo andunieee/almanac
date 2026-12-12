@@ -4,11 +4,11 @@
 
 mod dictation;
 mod entries;
+mod ledger_ui;
+mod ledgers;
 pub mod model;
 mod peers;
 pub mod platform;
-mod program_ui;
-mod programs;
 mod scan;
 mod theme;
 mod widgets;
@@ -18,11 +18,11 @@ use freya::prelude::*;
 use crate::{
     dictation::{AssistantSettings, DictationBar},
     entries::EntriesScreen,
+    ledger_ui::LedgerUiView,
+    ledgers::LedgersScreen,
     model::{Model, Snapshot, use_model},
     peers::PeersScreen,
     platform::use_insets,
-    program_ui::ProgramUiView,
-    programs::LedgersScreen,
     theme::{use_init_palette, use_palette},
     widgets::*,
 };
@@ -92,7 +92,7 @@ pub fn app() -> impl IntoElement {
         .child(rect().expanded().offset_y(-pan).child(body))
 }
 
-const SECTIONS: [&str; 3] = ["Program", "Entries", "Peers"];
+const SECTIONS: [&str; 3] = ["Ledger", "Entries", "Peers"];
 
 /// Where the user is: a tab of the selected ledger, or the settings, over them.
 #[derive(Clone, Copy, PartialEq)]
@@ -102,8 +102,8 @@ pub struct Nav {
 }
 
 impl Nav {
-    /// Shows the selected ledger's program, leaving the settings.
-    pub fn show_program(mut self) {
+    /// Shows the selected ledger's state module, leaving the settings.
+    pub fn show_ui(mut self) {
         self.settings.set(false);
         self.section.set(0);
     }
@@ -160,7 +160,7 @@ impl Component for Shell {
         } else {
             let labels: Vec<String> = SECTIONS.iter().map(|s| s.to_string()).collect();
             let content: Element = match section() {
-                0 => ProgramScreen.into(),
+                0 => UiScreen.into(),
                 1 => EntriesScreen.into(),
                 _ => PeersScreen.into(),
             };
@@ -279,9 +279,9 @@ impl Component for LedgerPicker {
 /// The selected ledger's UI, which can be switched to its others, what went wrong with it
 /// lately, and dictation into it.
 #[derive(PartialEq)]
-struct ProgramScreen;
+struct UiScreen;
 
-impl Component for ProgramScreen {
+impl Component for UiScreen {
     fn render(&self) -> impl IntoElement {
         let p = use_palette();
         let model = use_model();
@@ -296,7 +296,8 @@ impl Component for ProgramScreen {
                 .width(Size::fill())
                 .spacing(12.)
                 .child(text(
-                    "No ledger open. Start one with a program (a .wasm file) in the settings, \
+                    "No ledger open. Start one with a state module (a .wasm file) in the \
+                     settings, \
                      or get one a peer shares with this device on the Peers tab.",
                 ))
                 .child(
@@ -326,8 +327,8 @@ impl Component for ProgramScreen {
                 el.child(tinted_card(p.error, p.on_error).child(text(halted)))
             })
             .maybe(!view.ui.root.is_empty(), |el| el.child(DictationBar))
-            .child(ProgramUiView {
-                revision: model.app.program_ui().map_or(0, |ui| ui.revision()),
+            .child(LedgerUiView {
+                revision: model.app.ledger_ui().map_or(0, |ui| ui.revision()),
             })
             .maybe(!view.status.is_empty(), |el| {
                 el.child(small(view.status.clone(), p.text_muted))

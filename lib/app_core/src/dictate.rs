@@ -1,8 +1,8 @@
-//! Dictation: what the user said (or typed) put into the program's UI by a model, which works it
-//! like the user would. It sees the form, fills its fields and, when asked to add what was said,
-//! presses the program's own buttons, so the program turns it into entries as it does for the
-//! user (units, choices) and rejects what it doesn't take, which the model then reads. Nothing
-//! needs to know the entries' shape besides the program.
+//! Dictation: what the user said (or typed) put into a ledger's UI by a model, which works
+//! it like the user would. It sees the form, fills its fields and, when asked to add what was said,
+//! presses the state module's own buttons, so the state module turns it into entries as it does for
+//! the user (units, choices) and rejects what it doesn't take, which the model then reads. Nothing
+//! needs to know the entries' shape besides the state module.
 
 use crate::{
     engine::Engine,
@@ -21,8 +21,8 @@ const MAX_DESCRIPTION: usize = 12_000;
 const MAX_ITEMS: usize = 8;
 
 const SYSTEM: &str = "\
-You put what the user of an app said into the form of the program it shows, as they would by \
-hand. You see the program's UI as a list of elements, each with its id, and work it with tools: \
+You put what the user of an app said into the form of the UI it shows, as they would by hand. \
+You see the UI as a list of elements, each with its id, and work it with tools: \
 `fill` sets a field, a choice, a checkbox or which tab shows, and `press` presses a button. \
 Every call answers with the UI as it is afterwards.
 
@@ -42,7 +42,7 @@ const FILL_ONLY: &str = "\
 const ADD: &str = "\
 - Add what the user said: fill the form, press its button to add it, then check what the UI \
   says (a notice, an error) before going on. Add one entry per thing said (e.g. two expenses \
-  are two). If the program rejects one, fix it if you can tell how, or else leave it and say \
+  are two). If the ledger rejects one, fix it if you can tell how, or else leave it and say \
   why at the end. Don't press anything that deletes or changes what's there already.";
 
 /// What the user asked for.
@@ -54,13 +54,13 @@ pub enum Mode {
     Add,
 }
 
-/// Has the model put `said` into the program's UI, the engine's. `changed` is called whenever it
-/// did something, to redraw. Returns what the model says it did.
+/// Has the model put `said` into the UI the engine runs. `changed` is called whenever
+/// it did something, to redraw. Returns what the model says it did.
 pub async fn dictate<S: Store + Send + Sync + 'static>(
     client: &Client,
     provider: &Provider,
     engine: &Engine<S>,
-    program: &str,
+    ledger: &str,
     said: &str,
     mode: Mode,
     changed: &dyn Fn(),
@@ -75,7 +75,7 @@ pub async fn dictate<S: Store + Send + Sync + 'static>(
     let tools = tools(mode);
     let now = chrono::Local::now().format("%A %Y-%m-%d %H:%M");
     let mut history = vec![Turn::User(format!(
-        "The program is {program}. It's {now}.\n\nIts UI:\n{}\nThe user said: {said}",
+        "The ledger is {ledger}. It's {now}.\n\nIts UI:\n{}\nThe user said: {said}",
         describe(&engine.view().0)
     ))];
     let conversation = format!("dictate-{}", rigatonn::now_secs());
@@ -212,7 +212,7 @@ fn act<S: Store + Send + Sync + 'static>(
     for input in inputs {
         engine.input(id, input);
     }
-    // a press may have added entries, which the program redraws for soon: the model looks now
+    // a press may have added entries, which the UI redraws for soon: the model looks now
     if call.name == "press" {
         engine.refresh();
     }

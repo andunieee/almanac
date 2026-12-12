@@ -34,7 +34,7 @@ struct Cli {
     #[arg(long)]
     ledger: Option<LedgerId>,
 
-    /// a program (.wasm): founds a ledger running it if there's none yet. As the ledger's
+    /// a state module (.wasm): founds a ledger running it if there's none yet. As the ledger's
     /// leader, if the ledger runs another build, runs this one from then on (its state is
     /// rebuilt with it)
     #[arg(long)]
@@ -115,11 +115,11 @@ enum Commands {
         #[arg(default_value = "/")]
         path: String,
     },
-    /// rebuild the state from scratch by running every entry through the program again
+    /// rebuild the state from scratch by running every entry through the state module again
     Replay,
     /// print the ledger's id, which its members sync it by, and this peer's
     Id,
-    /// print the ledger's config: its leader, members, rule, program and other modules
+    /// print the ledger's config: its leader, members, rule, state module and other modules
     Config,
     /// as the ledger's leader: make a module (.wasm) its UI called `name`, or take that UI out
     /// if there's no file
@@ -163,7 +163,7 @@ enum Commands {
 type Lib = Library<MdbxStore>;
 
 /// Opens the library, founding a ledger with `--filename` if there's none yet, and runs the
-/// program given on the ledger asked for, if this peer leads it.
+/// state module given on the ledger asked for, if this peer leads it.
 fn load(cli: &Cli) -> anyhow::Result<(std::sync::Arc<Lib>, iroh::SecretKey)> {
     let secret = net::load_or_create_secret(&cli.dir)?;
     let (library, problems) = Library::open(&cli.dir.join("ledgers"), net::author_of(&secret))?;
@@ -171,7 +171,7 @@ fn load(cli: &Cli) -> anyhow::Result<(std::sync::Arc<Lib>, iroh::SecretKey)> {
         writeln!(std::io::stderr(), "{problem}")?;
     }
     let wasm = cli.filename.as_ref().map(std::fs::read).transpose()?;
-    // named after the program's file, e.g. `counter` for `example_counter.wasm`
+    // named after the state module's file, e.g. `counter` for `state_counter.wasm`
     let file_name = || {
         let name = cli
             .filename
@@ -179,7 +179,7 @@ fn load(cli: &Cli) -> anyhow::Result<(std::sync::Arc<Lib>, iroh::SecretKey)> {
             .and_then(|f| std::path::Path::new(f).file_stem())
             .map(|stem| stem.to_string_lossy().into_owned())
             .unwrap_or_default();
-        name.strip_prefix("example_").unwrap_or(&name).to_string()
+        name.strip_prefix("state_").unwrap_or(&name).to_string()
     };
     if let Some(wasm) = &wasm
         && library.list().is_empty()
@@ -189,13 +189,13 @@ fn load(cli: &Cli) -> anyhow::Result<(std::sync::Arc<Lib>, iroh::SecretKey)> {
         writeln!(std::io::stderr(), "founded ledger {}", ledger.id)?;
     } else if let Some(wasm) = wasm
         && let Ok(ledger) = pick(cli, &library)
-        && ledger.config().program != ModuleHash::of(&wasm)
+        && ledger.config().state != ModuleHash::of(&wasm)
     {
         anyhow::ensure!(
             ledger.env().leads(),
             "the ledger runs another build, which only its leader changes"
         );
-        print_report(&library.update_program(&ledger.id, wasm)?)?;
+        print_report(&library.update_state(&ledger.id, wasm)?)?;
     }
     Ok((std::sync::Arc::new(library), secret))
 }
@@ -212,7 +212,7 @@ fn pick(
         None => match library.list().as_slice() {
             [only] => Ok(only.clone()),
             [] => Err(anyhow!(
-                "there's no ledger here: give a program with --filename"
+                "there's no ledger here: give a state module with --filename"
             )),
             _ => Err(anyhow!(
                 "there are several ledgers here: pick one with --ledger"
@@ -318,7 +318,7 @@ fn print_report(report: &ApplyReport) -> anyhow::Result<()> {
     if let Some((id, why)) = &report.halted {
         writeln!(
             std::io::stderr(),
-            "  the program halted right before entry {id}: {why}"
+            "  the state module halted right before entry {id}: {why}"
         )?;
     }
     Ok(())
@@ -475,7 +475,7 @@ fn main() -> anyhow::Result<()> {
                 return Err(anyhow!("entry {id} not found"));
             }
             if let Some(failure) = env.failure(id)? {
-                writeln!(std::io::stderr(), "the program rejects it: {failure}")?;
+                writeln!(std::io::stderr(), "the state module rejects it: {failure}")?;
             }
             writeln!(std::io::stdout(), "{}", serde_yaml::to_string(&versions)?)?;
         }
@@ -498,7 +498,7 @@ fn main() -> anyhow::Result<()> {
                 "version": config.version,
                 "name": config.name,
                 "leader": key(&config.leader),
-                "program": config.program.to_hex(),
+                "state": config.state.to_hex(),
                 "uis": config.uis.iter().map(|m| serde_json::json!({
                     "name": m.name,
                     "module": m.module.to_hex(),

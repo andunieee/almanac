@@ -1,5 +1,5 @@
 //! The service's pages: the landing page, signing up and in, and the dashboard, where users
-//! make ledgers and programs, add entries, read states, publish views, make API keys and see
+//! make ledgers and state modules, add entries, read states, publish views, make API keys and see
 //! what they spend. It talks to the service's JSON API, same origin.
 
 use leptos::prelude::*;

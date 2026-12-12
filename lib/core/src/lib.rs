@@ -1,6 +1,6 @@
 mod author;
+mod ids;
 mod ledger;
-mod program;
 mod run;
 mod store;
 mod store_mem;
@@ -14,11 +14,11 @@ mod store_mdbx;
 mod store_redb;
 
 pub use author::{Author, InvalidVersion, verify};
+pub use ids::{LedgerId, ModuleHash, ParseHexError};
 pub use ledger::{
     CONFIG_FORMAT, Config, DEFAULT_RULE, InvalidConfig, Member, Module, Role, Rule, SignedConfig,
     extends, take_over, verify_chain,
 };
-pub use program::{LedgerId, ModuleHash, ParseHexError};
 pub use run::{
     ApplyReport, DEFAULT_FUEL_PER_ENTRY, DEFAULT_MAX_MEMORY, DEFAULT_MAX_SNAPSHOTS,
     DEFAULT_SNAPSHOT_INTERVAL, Impact, Modules, Query, RawEntry, RunEnvironment, RunError,
@@ -72,7 +72,7 @@ pub mod testing {
         vec![founder.sign_config(config)]
     }
 
-    /// A tiny program for tests: on every entry it increments `c` and sets `last` to the size
+    /// A tiny state module for tests: on every entry it increments `c` and sets `last` to the size
     /// of the encoded entry, which makes the state depend on the order entries are applied in.
     /// Entries that encode to more than 200 bytes halt it, and those to more than 100 are
     /// skipped.

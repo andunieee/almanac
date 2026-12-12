@@ -1,5 +1,5 @@
 //! The ledgers this device holds, which their members share. Each has its own entries, synced
-//! with its other members, and a leader who picks the program everybody runs over them (which
+//! with its other members, and a leader who picks the state module everybody runs over them (which
 //! builds its state) and the modules that show it (UIs, views, forms), who the members are (and
 //! what they're called), and the rule that says who may write what. Only the leader changes
 //! those; everyone else follows.
@@ -18,7 +18,7 @@ impl Component for LedgersScreen {
         let model = use_model();
         let nav = use_nav();
         let mut problem = use_state(|| None::<String>);
-        // the program picked for a new ledger, which is named before it's founded
+        // the state module picked for a new ledger, which is named before it's founded
         let mut picked = use_state(|| None::<Vec<u8>>);
         let mut name = use_state(String::new);
         let (ledgers, peers) = model
@@ -28,7 +28,7 @@ impl Component for LedgersScreen {
             .unwrap_or_default();
         let pick = move |()| {
             spawn(async move {
-                if let Some((file, wasm)) = platform::pick_program().await {
+                if let Some((file, wasm)) = platform::pick_module().await {
                     name.set(program_name(&file));
                     picked.set(Some(wasm));
                     problem.set(None);
@@ -42,7 +42,7 @@ impl Component for LedgersScreen {
             let failed = model.found_ledger(name.peek().clone(), wasm);
             if failed.is_none() {
                 picked.set(None);
-                nav.show_program();
+                nav.show_ui();
             }
             problem.set(failed);
         };
@@ -52,8 +52,9 @@ impl Component for LedgersScreen {
                 .child(title("New ledger"))
                 .child(Field::new(name).label("Ledger".to_string()))
                 .child(small(
-                    "The ledger holds the entries its members share; the program makes its \
-                     state of them, and shows it. Its leader can run another build of it later.",
+                    "The ledger holds the entries its members share; the state module picked \
+                     makes its state of them. Its leader can run another build of it later, and \
+                     add UIs that show it.",
                     p.text_muted,
                 ))
                 .maybe_child(failure(&p, problem.read().clone()))
@@ -70,7 +71,7 @@ impl Component for LedgersScreen {
                 .spacing(12.)
                 .child(button_row().child(Btn::new("New ledger…").on_press(pick)))
                 .child(small(
-                    "A new ledger runs the program picked (a .wasm file), which builds its \
+                    "A new ledger runs the state module picked (a .wasm file), which builds its \
                      state from its entries. Ledgers peers share with this device are offered \
                      on the Peers tab.",
                     p.text_muted,
@@ -89,7 +90,7 @@ impl Component for LedgersScreen {
             )
             .maybe(ledgers.is_empty(), |el| {
                 el.child(text(
-                    "No ledgers yet. Start one with a program (a .wasm file), or get one a \
+                    "No ledgers yet. Start one with a state module (a .wasm file), or get one a \
                      peer shares with this device.",
                 ))
             })
@@ -97,13 +98,13 @@ impl Component for LedgersScreen {
     }
 }
 
-/// A name for a ledger from its program's file's: "shared_expenses" is "Shared expenses".
+/// A name for a ledger from its state module's file's: "shared_expenses" is "Shared expenses".
 fn program_name(file: &str) -> String {
     let words = file.trim().replace(['_', '-'], " ");
     let mut chars = words.chars();
     match chars.next() {
         Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => "Program".into(),
+        None => "Ledger".into(),
     }
 }
 
@@ -179,8 +180,8 @@ impl Component for LedgerCard {
                     move |()| {
                         let (model, id) = (model.clone(), id.clone());
                         spawn(async move {
-                            if let Some((_, wasm)) = platform::pick_program().await {
-                                problem.set(model.update_program(&id, wasm));
+                            if let Some((_, wasm)) = platform::pick_module().await {
+                                problem.set(model.update_state(&id, wasm));
                             }
                         });
                     }
@@ -190,7 +191,7 @@ impl Component for LedgerCard {
                         let (model, id) = (model.clone(), id.clone());
                         el.child(Btn::new("Open").text().on_press(move |()| {
                             problem.set(model.select_ledger(&id));
-                            nav.show_program();
+                            nav.show_ui();
                         }))
                     })
                     .maybe(ledger.leads, |el| {
@@ -208,7 +209,7 @@ impl Component for LedgerCard {
                                 .text()
                                 .on_press(move |()| editing.set(Editing::Members)),
                         )
-                        .child(Btn::new("Update program…").text().on_press(update))
+                        .child(Btn::new("Update state module…").text().on_press(update))
                         .child(
                             Btn::new("Modules")
                                 .text()
@@ -314,7 +315,7 @@ impl Component for LedgerCard {
                 .join(" · "),
                 p.text_muted,
             ))
-            .child(code(format!("program {}", ledger.module), p.text_muted))
+            .child(code(format!("state module {}", ledger.state), p.text_muted))
             .child(code(format!("rule: {}", ledger.rule), p.text_muted))
             .child(code(
                 format!("{} · config {}", ledger.short, ledger.version),
@@ -357,7 +358,7 @@ impl Component for LedgerCard {
     }
 }
 
-/// The modules a ledger names besides its program, as its leader sees them: UIs and views can
+/// The modules a ledger names besides its state module, as its leader sees them: UIs and views can
 /// be added (from a file, named), replaced or taken out, and so can its forms.
 #[derive(PartialEq)]
 struct Modules(LedgerView);
@@ -379,7 +380,7 @@ impl Component for Modules {
             move |()| {
                 let (model, id, role) = (model.clone(), id.clone(), role.clone());
                 spawn(async move {
-                    if let Some((file, wasm)) = platform::pick_program().await {
+                    if let Some((file, wasm)) = platform::pick_module().await {
                         match role {
                             Some(role) => problem.set(model.set_module(&id, role, Some(wasm))),
                             None => {
@@ -477,7 +478,7 @@ impl Component for Modules {
             })
             .child(small(
                 "UIs show the state and ask for entries; views answer a server's visitors with \
-                 pages of it; forms describe the entries the program takes, for apps that edit \
+                 pages of it; forms describe the entries the state module takes, for apps that edit \
                  them. Every member gets them.",
                 p.text_muted,
             ))

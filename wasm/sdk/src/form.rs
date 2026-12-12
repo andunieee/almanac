@@ -1,6 +1,6 @@
 //! The forms' side (see [`rigatonn_common::form`] for the whole picture): a module of its own,
-//! which a ledger's config names besides its program. It implements [`Form`] and exports it with
-//! [`form_app!`](crate::form_app):
+//! which a ledger's config names besides its state module. It implements [`Form`] and exports it
+//! with [`form_app!`](crate::form_app):
 //!
 //! ```ignore
 //! struct ShopForm;
@@ -21,7 +21,7 @@
 pub use rigatonn_common::form::{FormSchema, KeyForm, KindForm, SuggestRequest, Suggestion};
 pub use serde_json::Value;
 
-/// What entries a ledger's program takes, for apps that make and edit them themselves.
+/// What entries a ledger's state module takes, for apps that make and edit them themselves.
 pub trait Form {
     /// The kinds of entries it takes.
     fn schema() -> FormSchema;

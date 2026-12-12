@@ -16,5 +16,5 @@ maplit = { workspace = true }
 fastrand = { version = "2", optional = true }
 
 [features]
-# generating entry ids (hosts need it, programs don't)
+# generating entry ids (hosts need it, modules don't)
 ids = ["dep:fastrand"]

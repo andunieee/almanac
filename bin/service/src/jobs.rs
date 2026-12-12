@@ -1,4 +1,4 @@
-//! Models writing programs and views for users, in the background: the dashboard starts one,
+//! Models writing state modules and views for users, in the background: the dashboard starts one,
 //! then follows what it says and does until it's done. Each user has one going at most. The
 //! tokens it spends and the fuel its tries burn are its user's.
 
@@ -6,10 +6,10 @@ use crate::{
     auth::Caller,
     billing::Metric,
     db::{Access, UserId, View, ViewKind},
-    programs::{self, From},
+    modules::{self, From},
     state::AppState,
 };
-use rigatonn_serve::{ApiError, agent::Event, ledgers::LedgerOutput, programs as written, writer};
+use rigatonn_serve::{ApiError, agent::Event, ledgers::LedgerOutput, states as written, writer};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -33,7 +33,7 @@ pub struct Job {
     pub id: String,
     #[serde(skip)]
     pub user: UserId,
-    /// `program` or `view`
+    /// `state module` or `view`
     pub kind: &'static str,
     pub ask: String,
     pub events: Vec<Step>,
@@ -56,14 +56,14 @@ pub enum Outcome {
     Failed(String),
 }
 
-/// What a program a model writes is for.
+/// What a state module a model writes is for.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Target {
     /// a new ledger, called this
     NewLedger(String),
-    /// another build of a ledger's program
-    Program(String),
+    /// another build of a ledger's state module
+    State(String),
 }
 
 impl Jobs {
@@ -148,8 +148,8 @@ fn provider(state: &AppState) -> Result<rigatonn_serve::llm::Provider, ApiError>
         .ok_or_else(|| ApiError::bad_request("this service has no model set up to write with"))
 }
 
-/// Has a model write a program for `target`, starting from `from` if it's given.
-pub fn start_program(
+/// Has a model write a state module for `target`, starting from `from` if it's given.
+pub fn start_state(
     state: &Arc<AppState>,
     caller: &Caller,
     ask: String,
@@ -161,16 +161,16 @@ pub fn start_program(
     let provider = provider(state)?;
     let ledger = match &target {
         Target::NewLedger(_) => None,
-        Target::Program(ledger) => {
+        Target::State(ledger) => {
             caller.reaches(state, ledger, true)?;
             Some(state.peer.ledger(ledger)?)
         }
     };
     let revise = from
         .as_ref()
-        .map(|from| programs::source_of(state, caller, from))
+        .map(|from| modules::source_of(state, caller, from))
         .transpose()?;
-    let job = state.jobs.start(caller.user.id, "program", &ask)?;
+    let job = state.jobs.start(caller.user.id, "state", &ask)?;
     let id = job.lock().unwrap().id.clone();
     let fuel = Arc::new(AtomicU64::new(0));
     let ledger_id = ledger.as_ref().map(|l| l.id.to_hex()).unwrap_or_default();
@@ -182,7 +182,7 @@ pub fn start_program(
                 user: user.clone(),
                 key: None,
             };
-            wait(save_program(&state, &caller, saved, target.clone())).map_err(|e| e.to_string())
+            wait(save_state(&state, &caller, saved, target.clone())).map_err(|e| e.to_string())
         }
     };
     let task = written::Job {
@@ -202,14 +202,14 @@ pub fn start_program(
     Ok(id)
 }
 
-/// Does what a program the model saved is for. Returns the ledger it's in.
-async fn save_program(
+/// Does what a state module the model saved is for. Returns the ledger it's in.
+async fn save_state(
     state: &AppState,
     caller: &Caller,
     saved: written::Saved,
     target: Target,
 ) -> Result<String, ApiError> {
-    programs::keep_source(state, caller, &saved.wasm, &saved.source)?;
+    modules::keep_source(state, caller, &saved.wasm, &saved.source)?;
     // it was compiled by the model's tool, which counts as one
     state
         .db
@@ -220,8 +220,8 @@ async fn save_program(
             let ledger = found(state, caller, name, saved.wasm).await?;
             Ok(ledger.id)
         }
-        Target::Program(ledger) => {
-            state.peer.update_program(&ledger, saved.wasm).await?;
+        Target::State(ledger) => {
+            state.peer.update_state(&ledger, saved.wasm).await?;
             Ok(ledger)
         }
     }

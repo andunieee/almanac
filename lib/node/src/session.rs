@@ -15,7 +15,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 pub type SharedEnv<S> = Arc<Mutex<RunEnvironment<S>>>;
 
-/// Big enough for a program's WASM.
+/// Big enough for a state module's WASM.
 const MAX_FRAME: usize = 64 * 1024 * 1024;
 /// Entries per turn; the rest are sent in later turns.
 const MAX_ENTRIES_PER_TURN: usize = 256;

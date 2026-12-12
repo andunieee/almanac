@@ -16,7 +16,7 @@ use rigatonn_serve::{
     ApiError,
     ledgers::{
         ConfigRequest, ConfigResponse, EntriesParams, EntryRequest, EntryResponse, LedgerOutput,
-        Peer, ProgramResponse, ledger_output,
+        ModuleResponse, Peer, ledger_output,
     },
 };
 use serde::Deserialize;
@@ -84,7 +84,7 @@ pub struct FoundQuery {
     name: Option<String>,
 }
 
-/// Founds a ledger the server leads, running the program in the body.
+/// Founds a ledger the server leads, running the state module in the body.
 pub(crate) async fn found(
     AxumState(state): AxumState<Arc<AppState>>,
     headers: HeaderMap,
@@ -149,21 +149,19 @@ pub(crate) async fn configure(
     Ok(Json(state.peer.configure(&ledger, request).await?))
 }
 
-/// Runs another build of the ledger's program (the body), which only works if the server leads
+/// Runs another build of the ledger's state module (the body), which only works if the server leads
 /// it: every member runs it from then on, and its state is rebuilt with it.
-pub(crate) async fn update_program(
+pub(crate) async fn update_state(
     AxumState(state): AxumState<Arc<AppState>>,
     Path(ledger): Path<String>,
     headers: HeaderMap,
     wasm: Bytes,
-) -> Result<Json<ProgramResponse>, ApiError> {
+) -> Result<Json<ModuleResponse>, ApiError> {
     authorize(&headers, &state, Some(&ledger), true)?;
-    Ok(Json(
-        state.peer.update_program(&ledger, wasm.to_vec()).await?,
-    ))
+    Ok(Json(state.peer.update_state(&ledger, wasm.to_vec()).await?))
 }
 
-/// Adds an entry, which the ledger's program must accept.
+/// Adds an entry, which the ledger's state module must accept.
 pub(crate) async fn entry(
     AxumState(state): AxumState<Arc<AppState>>,
     Path(ledger): Path<String>,

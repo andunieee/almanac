@@ -1,7 +1,7 @@
 //! A Rigatonn peer that runs as a server: the same as the apps' (it holds ledgers, founds them or
 //! joins them, and syncs them with their other members over iroh), without their UI. On top:
 //!
-//! - an HTTP API (see `api`), for programs, with the API keys its admins make;
+//! - an HTTP API (see `api`), for other programs, with the API keys its admins make;
 //! - views (see `views`): pages at `/v/<view>` that publish what the ledgers hold, open to
 //!   anyone or to some users, built in or wasm modules;
 //! - a dashboard (see `dashboard`), a hyperb app where its admins set all that up, kept in
@@ -204,8 +204,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/{ledger}/join", post(api::join))
         .route("/api/{ledger}/config", put(api::configure))
         .route(
-            "/api/{ledger}/program",
-            put(api::update_program).layer(DefaultBodyLimit::max(MAX_WASM_SIZE)),
+            "/api/{ledger}/modules/state",
+            put(api::update_state).layer(DefaultBodyLimit::max(MAX_WASM_SIZE)),
         )
         .route("/api/{ledger}/entry", post(api::entry))
         .route("/api/{ledger}/state", get(api::state))

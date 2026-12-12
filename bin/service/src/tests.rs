@@ -170,9 +170,9 @@ async fn users_make_ledgers_reach_them_and_pay_for_them() {
         .await;
     assert_eq!(status, StatusCode::OK, "{ledger}");
     let id = ledger["id"].as_str().unwrap().to_string();
-    assert_eq!(ledger["program"].as_str().map(str::len), Some(64));
+    assert_eq!(ledger["state"].as_str().map(str::len), Some(64));
 
-    // entries, through the program, which skips what's wrong
+    // entries, through the state module, which skips what's wrong
     let (status, _) = service
         .call(&ana, "POST", &format!("/api/{id}/entry"), Some(json!({"kind": "expense", "data": {"amount": 1000, "paid_by": "ana", "split": "ana,bo"}})))
         .await;
@@ -195,12 +195,12 @@ async fn users_make_ledgers_reach_them_and_pay_for_them() {
         .await;
     assert_eq!(form["kinds"][0]["name"], "expense");
 
-    // the source is kept, and copying the program makes another ledger running it
+    // the source is kept, and copying the state module makes another ledger running it
     let (status, source) = service
         .call(
             &ana,
             "GET",
-            &format!("/app/api/ledgers/{id}/program/source"),
+            &format!("/app/api/ledgers/{id}/modules/state/source"),
             None,
         )
         .await;
@@ -215,7 +215,7 @@ async fn users_make_ledgers_reach_them_and_pay_for_them() {
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{copy}");
-    assert_eq!(copy["program"], ledger["program"]);
+    assert_eq!(copy["state"], ledger["state"]);
 
     // another user reaches none of it
     let (status, _) = service
@@ -351,7 +351,7 @@ async fn users_make_ledgers_reach_them_and_pay_for_them() {
     assert_eq!(
         of(Metric::Compiles),
         2,
-        "a template is compiled once: its program and its forms"
+        "a template is compiled once: its state module and its forms"
     );
     let (_, bill) = service.call(&ana, "GET", "/app/api/usage", None).await;
     assert!(bill["invoice"]["total"].as_f64().unwrap() > 0.0);

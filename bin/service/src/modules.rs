@@ -1,9 +1,8 @@
-//! Where the programs of new ledgers (and new builds of programs) come from, with their forms
-//! when they have some: a template, the program of one of the user's ledgers, or source they
-//! wrote, compiled here (see
-//! `rigatonn_serve::compile`). Compiled modules are kept by the hash of their source, so a
-//! source is only ever compiled once; the sources are kept by module, for their user to change
-//! them later.
+//! Where the state modules of new ledgers (and new builds of state modules) come from, with their
+//! forms when they have some: a template, the state module of one of the user's ledgers, or source
+//! they wrote, compiled here (see `rigatonn_serve::compile`). Compiled modules are kept by the hash
+//! of their source, so a source is only ever compiled once; the sources are kept by module, for
+//! their user to change them later.
 
 use crate::{auth::Caller, billing::Metric, state::AppState};
 use rigatonn::ModuleHash;
@@ -11,7 +10,7 @@ use rigatonn_serve::{ApiError, compile};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-/// A program to start from.
+/// A state module to start from.
 #[derive(Clone, Debug, Serialize)]
 pub struct Template {
     pub id: &'static str,
@@ -93,17 +92,17 @@ fn description(source: &str) -> String {
         .unwrap_or_default()
 }
 
-/// Where a program comes from.
+/// Where a state module comes from.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum From {
     Template(String),
-    /// the program of one of the user's ledgers, by its id
+    /// the state module of one of the user's ledgers, by its id
     Ledger(String),
     Source(String),
 }
 
-/// A program, ready to run.
+/// A state module, ready to run.
 pub struct Made {
     pub wasm: Vec<u8>,
     /// its source, if it's known
@@ -112,7 +111,7 @@ pub struct Made {
     pub forms: Option<Vec<u8>>,
 }
 
-/// The program `from` says, compiled if it must be.
+/// The state module `from` says, compiled if it must be.
 pub async fn make(state: &AppState, caller: &Caller, from: From) -> Result<Made, ApiError> {
     match from {
         From::Template(id) => {
@@ -127,12 +126,12 @@ pub async fn make(state: &AppState, caller: &Caller, from: From) -> Result<Made,
             caller.reaches(state, &ledger, false)?;
             let found = state.peer.ledger(&ledger)?;
             let config = found.config();
-            let module = config.program;
+            let module = config.state;
             let modules = found.modules();
             let wasm = modules
                 .get(&module)
                 .cloned()
-                .ok_or_else(|| ApiError::internal("the program's module is missing"))?;
+                .ok_or_else(|| ApiError::internal("the state module is missing"))?;
             let forms = config.forms.and_then(|forms| modules.get(&forms).cloned());
             let source = state
                 .db
@@ -160,13 +159,15 @@ pub fn source_of(state: &AppState, caller: &Caller, from: &From) -> Result<Strin
             .ok_or_else(|| ApiError::not_found("no such template")),
         From::Ledger(ledger) => {
             caller.reaches(state, ledger, false)?;
-            let module = state.peer.ledger(ledger)?.config().program;
+            let module = state.peer.ledger(ledger)?.config().state;
             state
                 .db
                 .source(caller.user.id, &module.to_hex())
                 .map_err(ApiError::internal_anyhow)?
                 .ok_or_else(|| {
-                    ApiError::not_found("that program wasn't compiled here: its source isn't known")
+                    ApiError::not_found(
+                        "that state module wasn't compiled here: its source isn't known",
+                    )
                 })
         }
         From::Source(source) => Ok(source.clone()),
@@ -222,7 +223,7 @@ pub fn keep_source(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rigatonn_serve::programs::{TryEntry, try_entries};
+    use rigatonn_serve::states::{TryEntry, try_entries};
     use serde_json::{Value, json};
 
     #[test]

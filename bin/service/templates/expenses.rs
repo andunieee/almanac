@@ -41,7 +41,7 @@ pub unsafe extern "C" fn process(ptr: *const u8, len: usize) {
     }
 }
 
-/// Why an entry wasn't applied: the state failed (the program halts), or the entry is wrong
+/// Why an entry wasn't applied: the state failed (the state module halts), or the entry is wrong
 /// (it's skipped).
 enum Why {
     State(StateError),

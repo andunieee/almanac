@@ -81,8 +81,8 @@ fn counts_through_rust() {
     testing::found(
         dir.path(),
         "Score",
-        testing::example("counter"),
-        vec![("Counter", testing::example_ui("counter"))],
+        testing::state("counter"),
+        vec![("Counter", testing::ui("counter"))],
     );
     let options = Options {
         data_dir: Some(dir.path().to_string_lossy().into_owned()),
@@ -98,8 +98,8 @@ fn counts_through_rust() {
     test.sync_and_update();
 
     wait_for(&mut test, "Count: 0", false);
-    snapshot(&mut test, "program");
-    // the program adds an entry, and redraws for it a moment later
+    snapshot(&mut test, "ui");
+    // the state module adds an entry, and redraws for it a moment later
     click(&mut test, "+ 1");
     wait_for(&mut test, "Count: 1", false);
 
@@ -108,11 +108,11 @@ fn counts_through_rust() {
     click(&mut test, "+ 5");
     wait_for(&mut test, "Count: 6", false);
 
-    // a local patch, without the program
+    // a local patch, without the UI
     click(&mut test, "Reset amount");
     wait_for(&mut test, "+ 1", false);
 
-    // what the program rejects comes back to it
+    // what the state module rejects comes back to it
     type_into(&mut test, "Amount", "1", "2.5");
     wait_for(&mut test, "+ 2.5", false);
     click(&mut test, "+ 2.5");
@@ -158,7 +158,7 @@ fn counts_through_rust() {
     click(&mut test, "Settings");
     wait_for(&mut test, "Score (open)", false);
     snapshot(&mut test, "ledgers");
-    assert!(shows(&test, "Update program…"));
+    assert!(shows(&test, "Update state module…"));
     assert!(shows(&test, "This device (Big desk) leads it."));
     assert!(shows(&test, "No other members."));
     // the leader edits the rule

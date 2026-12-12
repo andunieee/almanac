@@ -130,15 +130,15 @@ impl<S: Store + Send + 'static> Library<S> {
     }
 
     /// Founds a new ledger, which this peer leads (as a member called `me`), running the
-    /// program `wasm`. Fails if it isn't a valid program.
+    /// state module `wasm`. Fails if it isn't a valid state module.
     pub fn found(&self, name: &str, me: &str, wasm: Vec<u8>) -> anyhow::Result<Arc<Ledger<S>>> {
         let founder = Member {
             key: self.author.public(),
             name: me.trim().to_string(),
         };
-        let program = ModuleHash::of(&wasm);
-        let modules = Modules::from([(program, wasm)]);
-        let first = Config::first(founder, name, program);
+        let state = ModuleHash::of(&wasm);
+        let modules = Modules::from([(state, wasm)]);
+        let first = Config::first(founder, name, state);
         first.check().map_err(anyhow::Error::msg)?;
         self.join(vec![self.author.sign_config(first)], modules)
     }
@@ -210,10 +210,10 @@ impl<S: Store + Send + 'static> Library<S> {
         Ok(self.ledger(id)?.env().take_over()?)
     }
 
-    /// Runs another build of a ledger's program, as its leader: its state is rebuilt with it.
-    pub fn update_program(&self, id: &LedgerId, wasm: Vec<u8>) -> anyhow::Result<ApplyReport> {
+    /// Runs another build of a ledger's state module, as its leader: its state is rebuilt with it.
+    pub fn update_state(&self, id: &LedgerId, wasm: Vec<u8>) -> anyhow::Result<ApplyReport> {
         let module = ModuleHash::of(&wasm);
-        self.reconfigure(id, |c| c.program = module, Modules::from([(module, wasm)]))
+        self.reconfigure(id, |c| c.state = module, Modules::from([(module, wasm)]))
     }
 
     /// Names the module `wasm` for `role` in a ledger, as its leader, in place of what was there,
@@ -400,7 +400,7 @@ mod tests {
         // another build, which rejects every entry: only its module is left, and its file
         let strict = COUNTER_WAT.replace("(i32.const 100)", "(i32.const 1)");
         let report = leader
-            .update_program(&id, strict.clone().into_bytes())
+            .update_state(&id, strict.clone().into_bytes())
             .unwrap();
         assert_eq!(report.failed.len(), 3);
         assert_eq!(ledger.modules().len(), 1);
@@ -421,7 +421,7 @@ mod tests {
         let (member, problems) = Library::<RedbStore>::open(dirs.1.path(), author(2)).unwrap();
         assert!(problems.is_empty(), "{problems:?}");
         let joined = member.get(&id).unwrap();
-        assert_eq!(joined.config().program, module);
+        assert_eq!(joined.config().state, module);
         assert_eq!(joined.modules().len(), 1);
     }
 }

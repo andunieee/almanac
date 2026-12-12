@@ -13,9 +13,9 @@ pub struct AppState {
     pub llm: Arc<Client>,
     /// what asks Google who signed in
     pub http: reqwest::Client,
-    /// models writing programs and views
+    /// models writing state modules and views
     pub jobs: Jobs,
-    /// programs compiled, by the hash of their source
+    /// state modules compiled, by the hash of their source
     pub modules_dir: PathBuf,
     /// the peers to keep connected to, one ticket or node id per line
     pub peers_path: PathBuf,

@@ -1,5 +1,5 @@
+use crate::ids::LedgerId;
 use crate::ledger::{Config, SignedConfig};
-use crate::program::LedgerId;
 use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
 use rigatonn_common::entry::{Entry, EntryId, PeerPrefix, Signature};
 

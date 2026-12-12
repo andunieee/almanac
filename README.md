@@ -1,22 +1,23 @@
 # rigatonn
 
-Ledgers of signed entries, shared among their members' devices. Each ledger runs a **program**:
+Ledgers of signed entries, shared among their members' devices. Each ledger runs a **state module**:
 a WebAssembly module that reads every entry, in the order the events happened, and builds the
-ledger's **state** from them. Every peer runs the same program over the same entries, so they all
-reach the same state. Other modules show it: UIs, which also ask for new entries, views, which
-answer HTTP requests, and forms, which describe the entries the program takes.
+ledger's **state** from them. Every peer runs the same state module over the same entries, so they
+all reach the same state. Other modules show it: UIs, which also ask for new entries, views, which
+answer HTTP requests, and forms, which describe the entries the state module takes.
 
 - **entry**: something that happened: a kind (`"expense"`), values (`amount=1200`) and when.
   Editing or deleting one adds a new signed *version* of it.
-- **program**: a `.wasm` module that exports `process(entry)` and changes the state through
+- **state module**: a `.wasm` module that exports `process(entry)` and changes the state through
   host calls (`state_set`, `state_incr`, `state_push`…).
-- **ledger**: a log of entries plus a **config**: its leader, members, program, the modules that
+- **ledger**: a log of entries plus a **config**: its leader, members, state module, the modules
+  that
   show its state (UIs, views, forms) and a rule saying who may write what.
 
 | path               | crate                  | what it is                                                                              |
 | ---                | ---                    | ---                                                                                     |
-| `lib/common`       | `rigatonn_common`      | entries, state keys and values, and what programs, UIs and views exchange with the host |
-| `lib/core`         | `rigatonn`             | runs programs over entries (wasmtime), stores everything, applies the config and rule   |
+| `lib/common`       | `rigatonn_common`      | entries, state keys and values, and what state modules, UIs and views exchange with the host |
+| `lib/core`         | `rigatonn`             | runs state modules over entries (wasmtime), stores everything, applies the config and rule   |
 | `lib/node`         | `rigatonn_node`        | the ledgers a peer holds, and syncing them over iroh                                    |
 | `lib/serve`        | `rigatonn_serve`       | what servers share: the HTTP API's ledger operations, views, compiling Rust into them   |
 | `lib/llm`          | `rigatonn_llm`         | the models the server's assistant and the app's dictation use                           |
@@ -27,26 +28,26 @@ answer HTTP requests, and forms, which describe the entries the program takes.
 | `bin/service`      | `rigatonn_service`     | a hosted peer for many users, who pay for what they use (see its README)                |
 | `bin/entries`      | `rigatonn_entries`     | a desktop app to look at, add and edit a ledger's entries                               |
 | `wasm/sdk`         | `rigatonn_wasm_shared` | the modules' side: host calls, `ui_app!`, `view_app!`, `form_app!`                      |
-| `wasm/programs`    | `example_*`            | example programs: `counter`, `shop`, `expenses`                                         |
+| `wasm/states`    | `example_*`            | example state modules: `counter`, `shop`, `expenses`                                         |
 | `wasm/uis`         | `ui_*`                 | example UIs: `counter`, `shop`, `expense_report`, `expense_stats`                       |
 | `wasm/views`       | `view_*`               | example views: `expense_report`                                                         |
 | `wasm/forms`       | `forms_*`              | example forms: `shop`                                                                   |
 
-## A new ledger with a new program, from scratch
+## A new ledger with a new state module, from scratch
 
-This guide writes a program, `tally`, that counts things. It founds a ledger running it, adds
-entries, gives the program a UI and changes it. Commands run from the repository root, and need
+This guide writes a state module, `tally`, that counts things. It founds a ledger running it, adds
+entries, gives the state module a UI and changes it. Commands run from the repository root, and need
 the wasm target (`rustup target add wasm32-unknown-unknown`).
 
-### 1. Write the program
+### 1. Write the state module
 
-Crates under `wasm/programs/` are workspace members.
+Crates under `wasm/states/` are workspace members.
 
-`wasm/programs/tally/Cargo.toml`:
+`wasm/states/tally/Cargo.toml`:
 
 ```toml
 [package]
-name = "example_tally"
+name = "state_tally"
 version.workspace = true
 edition.workspace = true
 
@@ -61,7 +62,7 @@ anyhow = { workspace = true }
 log = { workspace = true }
 ```
 
-`wasm/programs/tally/src/lib.rs`:
+`wasm/states/tally/src/lib.rs`:
 
 ```rust
 use anyhow::{anyhow, bail};
@@ -118,24 +119,24 @@ entry leaves no trace. Each entry runs on limited fuel (about 10⁹ instructions
 (256 MiB).
 
 `return_skip` *skips* the entry, here when the error is about the entry (a missing `item`).
-`return_err` *halts* the program, here when the error comes from the state host calls (see
+`return_err` *halts* the state module, here when the error comes from the state host calls (see
 step 7).
 
 ### 2. Build it, and the CLI
 
 ```sh
-cargo build --release -p example_tally --target wasm32-unknown-unknown
+cargo build --release -p state_tally --target wasm32-unknown-unknown
 cargo build -p rigatonn_cli
 ```
 
-The module is at `target/wasm32-unknown-unknown/release/example_tally.wasm`.
+The module is at `target/wasm32-unknown-unknown/release/state_tally.wasm`.
 
 ### 3. Found a ledger running it
 
 Giving `--filename` to a peer with no ledgers founds one, whatever the command:
 
 ```sh
-target/debug/cli --dir tmp/tally --filename target/wasm32-unknown-unknown/release/example_tally.wasm config
+target/debug/cli --dir tmp/tally --filename target/wasm32-unknown-unknown/release/state_tally.wasm config
 ```
 
 ```
@@ -186,11 +187,11 @@ target/debug/cli --dir tmp/tally history <entry id>        # every version of an
 1. The id packs when the event happened (33 bits of unix seconds), a counter and random bits,
    so ids sort by time and peers never make the same one.
 2. The version is signed for this ledger and checked against the rule, a CEL expression.
-3. The program runs it. If it skips or halts at it, the entry is refused and not stored.
+3. The state module runs it. If it skips or halts at it, the entry is refused and not stored.
 4. The entry and the state changes are committed together. Every 1000 entries, a snapshot of
    the state is kept.
 
-The state is stored as rows keyed by path, so a program touches only what it reads and writes.
+The state is stored as rows keyed by path, so a state module touches only what it reads and writes.
 `state` reassembles the rows under a path as JSON.
 
 ### 5. Entries out of order: backdated, approximate, edited, deleted
@@ -207,7 +208,7 @@ target/debug/cli --dir tmp/tally entries --edit
 target/debug/cli --dir tmp/tally revert <entry id> <version key>
 ```
 
-**Inside:** programs see entries in the order their events happened. An entry that goes before
+**Inside:** state modules see entries in the order their events happened. An entry that goes before
 the newest one applied rolls the state back to the snapshot before it and replays from there.
 This covers backdated entries, edits and deletions of old ones, and entries synced from other
 peers. An edit adds a newer version with the same id, and a deletion adds an empty ("void")
@@ -216,7 +217,7 @@ reported ("entry … is now rejected").
 
 ### 6. Give the ledger a UI
 
-A UI is a module of its own, which the ledger's config names besides its program: a
+A UI is a module of its own, which the ledger's config names besides its state module: a
 [hypereffect](https://andunieee.github.io/hypereffect/) server of the state, with signals (the
 view's data) and elements bound to them. Crates under `wasm/uis/` are workspace members.
 
@@ -316,16 +317,16 @@ Item: ⟨⟩ (#item)
 5. `cel(...)` expressions, `bind` and `Handler::patch` run in the renderer, with no round trip to
    the UI. The CLI, the app and the server's dashboard all render the same messages.
 
-A ledger names two other kinds of modules besides its program: **views** (`set-view`), which
+A ledger names two other kinds of modules besides its state module: **views** (`set-view`), which
 answer HTTP requests with pages of the state (`view <name> <path>` asks one; servers publish
-them), and **forms** (`set-forms`), which describe the entries the program takes, for apps that
+them), and **forms** (`set-forms`), which describe the entries the state module takes, for apps that
 edit entries themselves.
 
-### 7. Change the program
+### 7. Change the state module
 
 ```sh
-cargo build --release -p example_tally --target wasm32-unknown-unknown
-target/debug/cli --dir tmp/tally --filename target/wasm32-unknown-unknown/release/example_tally.wasm state
+cargo build --release -p state_tally --target wasm32-unknown-unknown
+target/debug/cli --dir tmp/tally --filename target/wasm32-unknown-unknown/release/state_tally.wasm state
 ```
 
 ```
@@ -333,10 +334,10 @@ applied 4 entries
 ```
 
 **Inside:** only the leader can do this. The new build has another hash, so the leader writes
-and signs config version 2 naming it. The program's state is thrown away and rebuilt from the
+and signs config version 2 naming it. The state is thrown away and rebuilt from the
 whole log. Members pick up the new config and module when they next sync, and rebuild too.
 
-**Halting:** if the program calls `rigatonn_wasm_shared::return_err` while processing an entry,
+**Halting:** if the state module calls `rigatonn_wasm_shared::return_err` while processing an entry,
 or crashes (a panic, running out of fuel), it halts right before that entry:
 
 ```
@@ -349,9 +350,10 @@ target/debug/cli --dir tmp/tally entry -k count -d 'item="kiwis"'
 # Error: the program is halted at entry 358df00c80002f4f, before it: plums are out of season
 ```
 
-**Inside:** the state stays as it was before the entry, and no entries can be made after it.
-Entries keep syncing. Every catch-up retries the entry, so the program resumes once the entry is edited or deleted, or a fixed build is given. Skipping is
-for entries that are wrong; halting is for programs that are.
+**Inside:** the state stays as it was before the entry, and no entries can be made after it. Entries
+keep syncing. Every catch-up retries the entry, so the state module resumes once the entry is edited
+or deleted, or a fixed build is given. Skipping is for entries that are wrong; halting is for state
+modules that are.
 
 ### 8. Try it in the app
 
@@ -359,7 +361,7 @@ for entries that are wrong; halting is for programs that are.
 cargo run -p rigatonn_app
 ```
 
-In the settings, pick the program's `.wasm` file to found a ledger running it, then add the
+In the settings, pick the state module's `.wasm` file to found a ledger running it, then add the
 UI's in its Modules. The app renders the UI (with buttons to switch, if there are several) and
 lists the entries with their times ("around 9h").
 
@@ -384,7 +386,7 @@ target/debug/cli --dir tmp/tally2 join --peer <the leader's node id>
 2. The two logs are compared by fingerprints of key ranges, narrowing down to the versions each
    side lacks, and only those are sent.
 3. The joining peer checks each entry's signature and the rule, then runs the entries through
-   the program itself. It reaches the same state without being sent one.
+   the state module itself. It reaches the same state without being sent one.
 
 `replay` rebuilds the state from the log, and `catch-up` applies entries stored but not yet
 applied.
@@ -395,6 +397,6 @@ applied.
 cargo test -p rigatonn -p rigatonn_common -p rigatonn_node -p app_core -p rigatonn_app
 ```
 
-To test a program, do as this guide does: found a ledger with it in a throwaway `--dir`, add
+To test a state module, do as this guide does: found a ledger with it in a throwaway `--dir`, add
 entries and check the state. Tests can do the same in Rust: `app_core/src/testing.rs` builds an
 example to wasm, and `app_core/tests/counter.rs` drives a ledger running it, UI included.
