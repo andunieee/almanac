@@ -17,6 +17,9 @@ use std::{
     },
 };
 
+/// What models do on the server: it writes modules, and takes no dictation.
+pub const USES: [Use; 3] = [Use::States, Use::Uis, Use::Views];
+
 /// The built-in views, which can be turned off but not deleted: their ids, and what they are.
 pub const BUILTIN_VIEWS: &[(&str, &str)] = &[
     (
@@ -80,14 +83,14 @@ fn ai_or_older<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Ai, D::Error> {
                     api_key: provider.api_key,
                     model: String::new(),
                 };
-                let id = ai.save(account, models, "");
+                let id = ai.save(account, models, "", &USES);
                 if !provider.model.is_empty() {
                     ai.used(&id, &provider.model);
                 }
                 // what was in use takes every use
                 if older.current.as_ref() == Some(&provider.base_url) && !provider.model.is_empty()
                 {
-                    for what in Use::ALL {
+                    for what in USES {
                         ai.pick(&[], what, &id, &provider.model).ok();
                     }
                 }
@@ -246,6 +249,8 @@ impl Store {
         if settings.secret.is_empty() {
             settings.secret = random_hex(32);
         }
+        // the server takes no dictation, which adding an account once picked a model for
+        settings.ai.picks.remove(&Use::Dictation);
         // `ask` views named their model by its provider's URL, now by its account's id
         for view in &mut settings.views {
             if let Some((url, model)) = view.params.get("model").and_then(|m| m.split_once(' '))
@@ -405,7 +410,8 @@ mod tests {
         let (ppq, router) = (&ai.accounts[0].id, &ai.accounts[1].id);
         assert_eq!(ai.models[ppq], ["a", "b"]);
         assert_eq!(ai.recent[ppq], ["a"]);
-        for what in Use::ALL {
+        assert!(ai.provider(&[], Use::Dictation).is_none());
+        for what in USES {
             let provider = ai.provider(&[], what).unwrap();
             assert_eq!(
                 (provider.api_key.as_str(), provider.model.as_str()),

@@ -220,13 +220,14 @@ impl Ai {
     }
 
     /// Adds `account` as one of its own, or changes the one with its id (an empty key keeping the
-    /// one it had), with the models it listed if it did. Uses that take no model yet take
-    /// `model` of it. Returns its id.
+    /// one it had), with the models it listed if it did. Those of `uses` that take no model yet
+    /// take `model` of it. Returns its id.
     pub fn save(
         &mut self,
         mut account: Account,
         models: Option<Vec<String>>,
         model: &str,
+        uses: &[Use],
     ) -> String {
         if account.id.is_empty() {
             account.id = new_id();
@@ -246,7 +247,7 @@ impl Ai {
         }
         let model = model.trim();
         if !model.is_empty() {
-            for what in Use::ALL {
+            for &what in uses {
                 self.picks.entry(what).or_insert_with(|| Pick {
                     account: id.clone(),
                     model: model.to_string(),
@@ -309,8 +310,14 @@ mod tests {
             account("", "https://api.ppq.ai/v1", "k1"),
             Some(vec!["m1".into()]),
             "m1",
+            &Use::ALL,
         );
-        let b = ai.save(account("", "https://api.ppq.ai/v1", "k2"), None, "m2");
+        let b = ai.save(
+            account("", "https://api.ppq.ai/v1", "k2"),
+            None,
+            "m2",
+            &Use::ALL,
+        );
         assert_ne!(a, b);
         assert_eq!(ai.accounts.len(), 2);
         // the first one added took every use
@@ -329,7 +336,7 @@ mod tests {
         let mut renamed = ai.accounts[0].clone();
         renamed.name = "work".into();
         renamed.api_key.clear();
-        ai.save(renamed, None, "");
+        ai.save(renamed, None, "", &Use::ALL);
         assert_eq!(ai.accounts[0].api_key, "k1");
         assert_eq!(ai.pool(&[])[0].label(), "work");
 
@@ -345,6 +352,7 @@ mod tests {
             account("mine", "https://openrouter.ai/api/v1", "k"),
             None,
             "",
+            &Use::ALL,
         );
         let mut lent = account("lent", "https://api.anthropic.com/v1", "s");
         lent.model = "claude".into();

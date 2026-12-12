@@ -88,7 +88,7 @@ pub(crate) fn load(data_dir: &Path) -> Ai {
             model: String::new(),
         };
         let models = (!old.models.is_empty()).then_some(old.models);
-        ai.save(account, models, &old.model);
+        ai.save(account, models, &old.model, &Use::ALL);
         if save(data_dir, &ai).is_ok() {
             std::fs::remove_file(data_dir.join(OLD_FILE)).ok();
         }
@@ -257,7 +257,7 @@ impl RigatonnApp {
                 .as_ref()
                 .and_then(|m| m.first().cloned())
                 .unwrap_or_default();
-            shared.change_ai(|ai, _| Ok(ai.save(account, models, &first)))?;
+            shared.change_ai(|ai, _| Ok(ai.save(account, models, &first, &Use::ALL)))?;
             Ok(note)
         }
     }

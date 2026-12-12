@@ -1698,7 +1698,7 @@ impl Dashboard {
                 .variant("h2")
                 .text("What each use takes"),
         );
-        for what in Use::ALL {
+        for what in settings::USES {
             nodes.push(self.use_card(what, &pool));
         }
         nodes.extend(self.sharing_cards(settings));
@@ -1825,12 +1825,6 @@ impl Dashboard {
                     )))
                     .bind(format!("{at}.model")),
             );
-        }
-        if what == Use::Dictation {
-            children.push(vtree::text(el("here")).variant("caption").text(
-                "The server takes no dictation itself: it's kept for when it does, as the \
-                     app's is.",
-            ));
         }
         children.push(
             vtree::button(el("use"))
@@ -2064,7 +2058,7 @@ impl Dashboard {
             .shared
             .state
             .settings
-            .change(|s| Ok(s.ai.save(account, models, &first)));
+            .change(|s| Ok(s.ai.save(account, models, &first, &settings::USES)));
         match saved {
             Ok(id) => {
                 // the uses it took start over, with what they are now
@@ -2132,6 +2126,7 @@ impl Dashboard {
             .as_ref()
             .and_then(Value::as_str)
             .and_then(Use::parse)
+            .filter(|what| settings::USES.contains(what))
         else {
             return;
         };
@@ -2198,7 +2193,7 @@ impl Dashboard {
     fn fill_ai_fields(&mut self, out: &mut Outbox) {
         let settings = self.shared.state.settings.read();
         let mut fields = Map::new();
-        for what in Use::ALL {
+        for what in settings::USES {
             let loaded = format!("use:{}", what.as_str());
             if !self.loaded.contains(&loaded) {
                 self.loaded.push(loaded);
