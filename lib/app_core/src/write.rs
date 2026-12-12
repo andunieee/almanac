@@ -13,8 +13,6 @@ use std::path::{Path, PathBuf};
 /// What a model writing a module is doing, or did last.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WritingView {
-    /// this device can write modules: why not, if it can't
-    pub unavailable: Option<String>,
     /// a model is at it
     pub busy: bool,
     /// what it said, and the tools it used (`step`), in order
@@ -58,21 +56,10 @@ pub(crate) fn ensure(data_dir: &Path) -> Result<(), AppError> {
     )))
 }
 
-impl Shared {
-    /// Why this device can't write modules, if it can't.
-    fn unavailable(&self) -> Option<String> {
-        (!crate::ai::does(rigatonn_llm::Use::States))
-            .then(|| "Modules are written on desktops, which compile them.".into())
-    }
-}
-
 impl RigatonnApp {
     /// What a model writing a module is doing, or did last.
     pub fn writing(&self) -> WritingView {
-        WritingView {
-            unavailable: self.shared.unavailable(),
-            ..lock(&self.shared.writing).clone()
-        }
+        lock(&self.shared.writing).clone()
     }
 
     /// Has a model write `what` (`ledger` for a new ledger called `name`, `state`, `ui` or `view`
@@ -85,9 +72,6 @@ impl RigatonnApp {
         name: String,
         ask: String,
     ) -> Result<(), AppError> {
-        if let Some(why) = self.shared.unavailable() {
-            return Err(failed(why));
-        }
         desktop::write(&self.shared, ledger, what, name, ask)
     }
 }

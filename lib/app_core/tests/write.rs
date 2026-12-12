@@ -76,7 +76,6 @@ fn a_model_writes_a_ui() {
     let data = Some(dir.path().to_string_lossy().into());
     let app = RigatonnApp::open(data, "desk".into(), false, Arc::new(Quiet)).unwrap();
     let id = app.found_ledger("Score".into(), state("counter")).unwrap();
-    assert!(app.writing().unavailable.is_none());
     assert!(
         app.write_module(id.clone(), "ui".into(), "".into(), "show it".into())
             .is_err()

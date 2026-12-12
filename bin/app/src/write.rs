@@ -6,7 +6,7 @@ use freya::prelude::*;
 
 use crate::{model::use_model, theme::use_palette, widgets::*};
 
-/// Whether this device writes modules: desktops do, with a wasm SDK.
+/// Whether this device writes modules: desktops do, as they compile them.
 pub fn here() -> bool {
     !cfg!(target_os = "android")
 }
@@ -48,9 +48,6 @@ impl Component for WriteModule {
             .as_ref()
             .map(|s| s.writing.clone())
             .unwrap_or_default();
-        if let Some(why) = &writing.unavailable {
-            return card(&p).child(small(why.clone(), p.text_muted));
-        }
         let named = matches!(what(), "ledger" | "ui" | "view");
         let existing = match what() {
             "ui" => self.uis.clone(),
