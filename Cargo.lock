@@ -3006,7 +3006,6 @@ dependencies = [
 name = "forms_shop"
 version = "0.1.0"
 dependencies = [
- "log",
  "rigatonn_common",
  "rigatonn_wasm_shared",
  "serde",

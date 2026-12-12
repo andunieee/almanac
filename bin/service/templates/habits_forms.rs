@@ -4,16 +4,7 @@
 use rigatonn_wasm_shared::{
     form::{Form, FormSchema, KeyForm, KindForm},
     form_app,
-    logger::Logger,
 };
-
-static LOGGER: Logger = Logger;
-
-#[unsafe(no_mangle)]
-pub extern "C" fn init() {
-    let _ = log::set_logger(&LOGGER);
-    log::set_max_level(log::LevelFilter::Info);
-}
 
 struct Entries;
 

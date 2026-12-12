@@ -1,6 +1,6 @@
 //! The forms' side (see [`rigatonn_common::form`] for the whole picture): a module of its own,
-//! which a ledger's config names besides its program, and which exports `init` as programs do.
-//! It implements [`Form`] and exports it with [`form_app!`](crate::form_app):
+//! which a ledger's config names besides its program. It implements [`Form`] and exports it with
+//! [`form_app!`](crate::form_app):
 //!
 //! ```ignore
 //! struct ShopForm;
@@ -39,15 +39,23 @@ pub fn reply(value: &impl serde::Serialize) {
     unsafe { crate::form_reply(json.as_ptr(), json.len()) }
 }
 
-/// Exports a [`Form`] as the module's forms. The host calls `form_schema()`, and
-/// `form_suggest(ptr, len)` with a [`SuggestRequest`] as JSON, allocated with the module's
-/// `malloc` and freed here.
+/// Exports a [`Form`] as the module's forms, with the `init` forms export (which sets up the
+/// logger). The host calls `form_schema()`, and `form_suggest(ptr, len)` with a
+/// [`SuggestRequest`] as JSON, allocated with the module's `malloc` and freed here.
 #[macro_export]
 macro_rules! form_app {
     ($form:ty) => {
         mod __rigatonn_form {
             use super::*;
             use $crate::form::{Form, reply};
+
+            static LOGGER: $crate::logger::Logger = $crate::logger::Logger;
+
+            #[unsafe(no_mangle)]
+            pub extern "C" fn init() {
+                let _ = $crate::log::set_logger(&LOGGER);
+                $crate::log::set_max_level($crate::log::LevelFilter::Info);
+            }
 
             #[unsafe(no_mangle)]
             pub extern "C" fn form_schema() {

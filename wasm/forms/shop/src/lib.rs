@@ -5,19 +5,9 @@ use rigatonn_common::{key::KeyPart, key_path, value};
 use rigatonn_wasm_shared::{
     StateError,
     form::{Form, FormSchema, KeyForm, KindForm, SuggestRequest, Suggestion},
-    form_app,
-    logger::Logger,
-    state_get,
+    form_app, state_get,
 };
 use serde_json::json;
-
-static LOGGER: Logger = Logger;
-
-#[unsafe(no_mangle)]
-pub extern "C" fn init() {
-    log::set_logger(&LOGGER).unwrap();
-    log::set_max_level(log::LevelFilter::Debug);
-}
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 struct Item {
