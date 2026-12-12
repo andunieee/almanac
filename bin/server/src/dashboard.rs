@@ -10,7 +10,7 @@
 
 use crate::{
     ai::{
-        llm::{self, PRESETS, Provider, Wire},
+        llm::{self, Account, PRESETS, Use, Wire},
         writer,
     },
     api::AppState,
@@ -55,11 +55,16 @@ pub struct Shared {
 
 /// What work done away from a session tells it when it's done.
 enum Done {
-    /// what a provider listed, to add it (`connect`) or to know its models
+    /// what an account listed, to save it (`save`) or to know its models
     Models {
-        provider: Provider,
-        connect: bool,
+        account: Account,
+        save: bool,
         result: Result<Vec<String>, String>,
+    },
+    /// a ledger shares an account, or stops
+    Shared {
+        ledger: String,
+        result: Result<(), String>,
     },
     Writer(agent::Event),
 }
@@ -207,7 +212,7 @@ struct Dashboard {
     /// whether the caller was an admin when it was last drawn
     admitted: bool,
     /// the settings and ledgers it was drawn from, to tell when they change
-    seen: (u64, usize),
+    seen: (u64, usize, u64),
     /// the views whose fields were filled in, so what's typed there isn't overwritten
     loaded: Vec<String>,
     /// where work done away from the session reports
@@ -282,7 +287,7 @@ impl Dashboard {
             files: Files::new(),
             shown: None,
             admitted: false,
-            seen: (u64::MAX, 0),
+            seen: (u64::MAX, 0, 0),
             loaded: Vec::new(),
         }
     }
@@ -298,10 +303,13 @@ impl Dashboard {
             .any(|a| a.key == key)
     }
 
-    fn seen_now(&self) -> (u64, usize) {
+    fn seen_now(&self) -> (u64, usize, u64) {
+        let ledgers = self.shared.state.peer.library.list();
         (
             self.shared.state.settings.generation(),
-            self.shared.state.peer.library.list().len(),
+            ledgers.len(),
+            // a new config may share accounts, or stop
+            ledgers.iter().map(|l| l.config().version).sum(),
         )
     }
 
@@ -1366,7 +1374,7 @@ impl App for Dashboard {
             name: Some("rigatonn server".into()),
             ..Default::default()
         });
-        out.signal(json!({ "tab": "tab-server", "view_new": {}, "user_new": {}, "key_new": { "ledger": "", "write": false }, "admin_new": {}, "pair": {}, "ai_new": { "preset": "anthropic", "wire": "openai" }, "writer": { "target": "", "ledger": "" } }));
+        out.signal(json!({ "tab": "tab-server", "view_new": {}, "user_new": {}, "key_new": { "ledger": "", "write": false }, "admin_new": {}, "pair": {}, "ai_form": { "id": "", "preset": "anthropic", "wire": "openai" }, "writer": { "target": "", "ledger": "" } }));
         self.draw(out);
     }
 
@@ -1412,10 +1420,13 @@ impl App for Dashboard {
                     Err(err) => out.signal(json!({ "admin_new": { "result": feedback("failure", err) } })),
                 }
             }
-            "connect_provider" => self.connect_provider(out, action),
-            "refresh_models" => self.refresh_models(action),
-            "use_provider" => self.use_provider(out, action),
-            "remove_provider" => self.remove_provider(out, action),
+            "new_account" => self.new_account(out),
+            "edit_account" => self.edit_account(out, action),
+            "save_account" => self.save_account(out, action),
+            "list_models" => self.list_models_again(action),
+            "remove_account" => self.remove_account(out, action),
+            "pick_model" => self.pick_model(out, action),
+            "share_account" => self.share_account(out, action),
             "write_view" => self.write_view(out, action),
             "remove_admin" => {
                 if let Some(key) = action.payload.as_ref().and_then(Value::as_str) {
@@ -1455,60 +1466,80 @@ impl Drop for Dashboard {
     }
 }
 
-/// The assistant: the providers of models, and a model writing views.
+/// The models: accounts with providers of them (the server's own, and those the leaders of its
+/// ledgers share with it), the model each use takes, and which accounts the ledgers it leads
+/// share. The app has the same settings.
 impl Dashboard {
     fn ai_tab(&self, settings: &settings::Settings) -> Vec<Node> {
-        let current = settings.ai.current();
-        let mut nodes = vec![vtree::text("ai-about").text(match current {
-            Some(p) => format!(
-                "Writing views with {} on {}. Each provider keeps the model last used with it.",
-                p.model,
-                p.name()
-            ),
-            None => "Add a provider of models to have them write views.".to_string(),
-        })];
-        for provider in &settings.ai.providers {
-            let k = name_key(&provider.base_url);
+        let shared = self.shared.state.peer.shared_accounts();
+        let pool = settings.ai.pool(&shared);
+        let mut nodes = vec![vtree::text("ai-about").variant("caption").text(
+            "Accounts with providers of models: the server's own, and those the leaders of its \
+             ledgers share with it. What a model is asked goes to its provider.",
+        )];
+        for listed in &pool {
+            let account = &listed.account;
+            let k = name_key(&account.id);
             let el = |name: &str| format!("ai-{k}-{name}");
-            let on = |name: &str| Handler::action(name).payload(provider.base_url.as_str());
-            let in_use = current.is_some_and(|c| c.base_url == provider.base_url);
-            let options: Vec<Value> = provider
-                .choices()
-                .into_iter()
-                .map(|m| json!({ "value": m, "label": m }))
-                .collect();
+            let on = |name: &str| Handler::action(name).payload(account.id.as_str());
+            let own = listed.shared_by.is_empty();
+            let mut actions = vec![
+                vtree::button(el("refresh"))
+                    .label("List its models again")
+                    .on_press(on("list_models")),
+            ];
+            if own {
+                actions.insert(
+                    0,
+                    vtree::button(el("edit"))
+                        .label("Change")
+                        .on_press(on("edit_account")),
+                );
+                actions.push(
+                    vtree::button(el("remove"))
+                        .label("Remove")
+                        .variant("failure")
+                        .on_press(on("remove_account")),
+                );
+            }
             nodes.push(
-                vtree::card(el("card"))
-                    .title(format!(
-                        "{}{}",
-                        provider.name(),
-                        if in_use { " (in use)" } else { "" }
-                    ))
-                    .children([
-                        vtree::text(el("url"))
-                            .variant("caption")
-                            .text(provider.base_url.clone()),
-                        vtree::select(el("model"))
-                            .label("Model")
-                            .options(Value::Array(options))
-                            .bind(format!("ai.{k}.model")),
-                        vtree::row(el("actions")).wrap(true).children([
-                            vtree::button(el("use"))
-                                .label(if in_use { "Use this model" } else { "Use it" })
-                                .variant("primary")
-                                .on_press(on("use_provider")),
-                            vtree::button(el("refresh"))
-                                .label("List its models again")
-                                .on_press(on("refresh_models")),
-                            vtree::button(el("remove"))
-                                .label("Remove")
-                                .variant("failure")
-                                .on_press(on("remove_provider")),
-                        ]),
-                        notice(&el("result"), &format!("ai.{k}.result")),
-                    ]),
+                vtree::card(el("card")).title(listed.label()).children([
+                    vtree::text(el("url")).variant("caption").text(format!(
+                        "{} · {}",
+                        llm::provider_name(&account.preset, &account.base_url),
+                        account.base_url
+                    )),
+                    vtree::text(el("whose")).variant("caption").text(if own {
+                        "The server's own.".to_string()
+                    } else {
+                        format!("Shared by the leader of {}.", listed.shared_by.join(", "))
+                    }),
+                    vtree::text(el("models"))
+                        .variant("caption")
+                        .text(if listed.listed {
+                            format!("{} models to pick from.", listed.suggestions.len())
+                        } else {
+                            "It didn't list its models: type the one to use.".to_string()
+                        }),
+                    vtree::row(el("actions")).wrap(true).children(actions),
+                    notice(&el("result"), &format!("account.{k}.result")),
+                ]),
             );
         }
+        nodes.push(self.account_form());
+        nodes.push(
+            vtree::text("uses-title")
+                .variant("h2")
+                .text("What each use takes"),
+        );
+        for what in Use::ALL {
+            nodes.push(self.use_card(what, &pool));
+        }
+        nodes.extend(self.sharing_cards(settings));
+        nodes
+    }
+
+    fn account_form(&self) -> Node {
         let presets: Vec<Value> = PRESETS
             .iter()
             .map(|p| json!({ "value": p.id, "label": p.name }))
@@ -1517,159 +1548,375 @@ impl Dashboard {
             .iter()
             .map(|p| (p.id.to_string(), Value::String(p.hint.to_string())))
             .collect();
-        let custom = cel("has(s.ai_new.preset) && s.ai_new.preset == 'custom'");
-        nodes.push(
-            vtree::card("ai-new").title("Add a provider").children([
-                vtree::select("ai-new-preset")
+        let mut known = vec![json!({ "value": "", "label": "Known addresses" })];
+        known.extend(
+            llm::COMPATIBLE
+                .iter()
+                .map(|(name, url)| json!({ "value": url, "label": format!("{name}: {url}") })),
+        );
+        let custom = cel("has(s.ai_form.preset) && s.ai_form.preset == 'custom'");
+        let editing = cel("has(s.ai_form.id) && s.ai_form.id != ''");
+        vtree::card("ai-form")
+            .title("Add or change an account")
+            .children([
+                vtree::text("ai-form-editing")
+                    .variant("caption")
+                    .text("Changing an account: an empty key keeps the one it has.")
+                    .visible(editing.clone()),
+                vtree::select("ai-form-preset")
                     .label("Provider")
                     .options(Value::Array(presets))
-                    .bind("ai_new.preset"),
-                vtree::text("ai-new-hint")
+                    .bind("ai_form.preset"),
+                vtree::text("ai-form-hint")
                     .variant("caption")
                     .text(cel(format!(
-                        "has(s.ai_new.preset) ? {}[s.ai_new.preset] : ''",
+                        "has(s.ai_form.preset) ? {}[s.ai_form.preset] : ''",
                         Value::Object(hints)
                     ))),
-                vtree::input("ai-new-url")
+                vtree::input("ai-form-name")
+                    .label("What to call it")
+                    .placeholder("work, personal…")
+                    .bind("ai_form.name"),
+                vtree::input("ai-form-url")
                     .label("Its address")
                     .placeholder("https://…/v1")
                     .visible(custom.clone())
-                    .bind("ai_new.base_url"),
-                vtree::select("ai-new-wire")
+                    .bind("ai_form.base_url"),
+                // picking one fills the address in, which can be typed over
+                vtree::select("ai-form-known")
+                    .label("Or one known to speak OpenAI's API")
+                    .options(Value::Array(known))
+                    .visible(custom.clone())
+                    .bind("ai_form.base_url"),
+                vtree::select("ai-form-wire")
                     .label("It speaks")
                     .options(json!([
                         { "value": "openai", "label": "OpenAI's chat completions" },
                         { "value": "anthropic", "label": "Anthropic's messages" },
                     ]))
                     .visible(custom)
-                    .bind("ai_new.wire"),
-                vtree::input("ai-new-key")
+                    .bind("ai_form.wire"),
+                vtree::input("ai-form-key")
                     .label("API key")
                     .variant("password")
-                    .bind("ai_new.key"),
-                vtree::button("ai-new-connect")
-                    .label("Connect")
-                    .variant("primary")
-                    .on_press(Handler::action("connect_provider").indicator("_connecting")),
-                vtree::progress("ai-new-busy")
+                    .bind("ai_form.key"),
+                vtree::row("ai-form-actions").wrap(true).children([
+                    vtree::button("ai-form-save")
+                        .label("Save")
+                        .variant("primary")
+                        .on_press(Handler::action("save_account").indicator("_saving")),
+                    vtree::button("ai-form-new")
+                        .label("Add another instead")
+                        .visible(editing)
+                        .on_press(Handler::action("new_account")),
+                ]),
+                vtree::progress("ai-form-busy")
                     .variant("spinner")
                     .label("Asking it for its models")
-                    .visible(cel("has(s._connecting) && s._connecting")),
-                notice("ai-new-result", "ai_new.result"),
-            ]),
+                    .visible(cel("has(s._saving) && s._saving")),
+                notice("ai-form-result", "ai_form.result"),
+            ])
+    }
+
+    /// A use, and the model it takes: an account's, picked or typed.
+    fn use_card(&self, what: Use, pool: &[llm::Listed]) -> Node {
+        let at = format!("uses.{}", what.as_str());
+        let el = |name: &str| format!("use-{}-{name}", what.as_str());
+        let mut accounts = vec![json!({ "value": "", "label": "Pick an account" })];
+        accounts.extend(
+            pool.iter()
+                .map(|l| json!({ "value": l.account.id, "label": l.label() })),
         );
+        let mut children = vec![
+            vtree::text(el("about"))
+                .variant("caption")
+                .text(what.about()),
+            vtree::select(el("account"))
+                .label("Account")
+                .options(Value::Array(accounts))
+                .bind(format!("{at}.account")),
+            vtree::input(el("model"))
+                .label("Model")
+                .placeholder("its name, as the provider calls it")
+                .bind(format!("{at}.model")),
+        ];
+        // the suggestions of the account picked, which fill the model in
+        for listed in pool.iter().filter(|l| !l.suggestions.is_empty()) {
+            let mut options = vec![json!({ "value": "", "label": "Last used, then listed" })];
+            options.extend(
+                listed
+                    .suggestions
+                    .iter()
+                    .map(|m| json!({ "value": m, "label": m })),
+            );
+            children.push(
+                vtree::select(el(&format!("suggest-{}", name_key(&listed.account.id))))
+                    .label("Its models")
+                    .options(Value::Array(options))
+                    .visible(cel(format!(
+                        "has(s.{at}.account) && s.{at}.account == {}",
+                        Value::String(listed.account.id.clone())
+                    )))
+                    .bind(format!("{at}.model")),
+            );
+        }
+        if what == Use::Dictation {
+            children.push(vtree::text(el("here")).variant("caption").text(
+                "The server takes no dictation itself: it's kept for when it does, as the \
+                     app's is.",
+            ));
+        }
+        children.push(
+            vtree::button(el("use"))
+                .label("Use it")
+                .variant("primary")
+                .on_press(Handler::action("pick_model").payload(what.as_str())),
+        );
+        children.push(notice(&el("result"), &format!("{at}.result")));
+        vtree::card(el("card"))
+            .title(what.label())
+            .children(children)
+    }
+
+    /// For each ledger the server leads, which of its own accounts it shares with the members.
+    fn sharing_cards(&self, settings: &settings::Settings) -> Vec<Node> {
+        let led: Vec<_> = self
+            .shared
+            .state
+            .peer
+            .library
+            .list()
+            .into_iter()
+            .filter(|l| l.env().leads())
+            .collect();
+        if led.is_empty() {
+            return Vec::new();
+        }
+        let mut nodes = vec![
+            vtree::text("share-title")
+                .variant("h2")
+                .text("Shared with members"),
+            vtree::text("share-about").variant("caption").text(
+                "The ledgers the server leads may share its accounts with their members, keys \
+                 and all, which they keep: to take one back from them, revoke its key with its \
+                 provider.",
+            ),
+        ];
+        for ledger in led {
+            let config = ledger.config();
+            let k = name_key(&ledger.id.to_hex());
+            let rows = settings.ai.accounts.iter().map(|account| {
+                let shared = config.ai.iter().any(|a| a.id == account.id);
+                vtree::row(format!("share-{k}-{}", name_key(&account.id)))
+                    .wrap(true)
+                    .children([
+                        vtree::text(format!("share-{k}-{}-name", name_key(&account.id))).text(
+                            format!(
+                                "{}{}",
+                                llm::pool::label(account),
+                                if shared { " (shared)" } else { "" }
+                            ),
+                        ),
+                        vtree::button(format!("share-{k}-{}-go", name_key(&account.id)))
+                            .label(if shared { "Stop sharing" } else { "Share" })
+                            .on_press(Handler::action("share_account").payload(json!({
+                                "ledger": ledger.id.to_hex(),
+                                "account": account.id,
+                                "share": !shared,
+                            }))),
+                    ])
+            });
+            let mut children: Vec<Node> = rows.collect();
+            if children.is_empty() {
+                children.push(
+                    vtree::text(format!("share-{k}-none"))
+                        .variant("caption")
+                        .text("The server has no accounts of its own to share."),
+                );
+            }
+            children.push(notice(
+                &format!("share-{k}-result"),
+                &format!("share.{k}.result"),
+            ));
+            nodes.push(
+                vtree::card(format!("share-{k}"))
+                    .title(config.name.clone())
+                    .children(children),
+            );
+        }
         nodes
     }
 
-    fn connect_provider(&mut self, out: &mut Outbox, action: &Action) {
-        let preset = text(action, "ai_new.preset");
-        let Some(preset) = llm::preset(&preset) else {
-            return out.signal(json!({ "ai_new": { "result": feedback("failure", "Pick a provider.") }, "_connecting": false }));
+    fn new_account(&mut self, out: &mut Outbox) {
+        out.signal(json!({ "ai_form": { "id": "", "preset": "anthropic", "name": "", "base_url": "", "wire": "openai", "key": "", "result": null } }));
+    }
+
+    fn edit_account(&mut self, out: &mut Outbox, action: &Action) {
+        let id = action.payload.as_ref().and_then(Value::as_str);
+        let settings = self.shared.state.settings.read();
+        if let Some(account) = settings
+            .ai
+            .accounts
+            .iter()
+            .find(|a| Some(a.id.as_str()) == id)
+        {
+            out.signal(json!({ "ai_form": {
+                "id": account.id,
+                "preset": account.preset,
+                "name": account.name,
+                "base_url": account.base_url,
+                "wire": account.wire.as_str(),
+                "key": "",
+                "result": null,
+            } }));
+        }
+    }
+
+    fn save_account(&mut self, out: &mut Outbox, action: &Action) {
+        let failure = |out: &mut Outbox, err: &str| {
+            out.signal(
+                json!({ "ai_form": { "result": feedback("failure", err) }, "_saving": false }),
+            )
+        };
+        let Some(preset) = llm::preset(&text(action, "ai_form.preset")) else {
+            return failure(out, "Pick a provider.");
         };
         let (base_url, wire) = if preset.id == "custom" {
-            let wire = Wire::parse(&text(action, "ai_new.wire")).unwrap_or(Wire::OpenAi);
-            (text(action, "ai_new.base_url"), wire)
+            let wire = Wire::parse(&text(action, "ai_form.wire")).unwrap_or(Wire::OpenAi);
+            (text(action, "ai_form.base_url"), wire)
         } else {
             (preset.base_url.to_string(), preset.wire)
         };
+        let base_url = llm::normalized(&base_url);
         if base_url.is_empty() {
-            return out.signal(json!({ "ai_new": { "result": feedback("failure", "Its address, please.") }, "_connecting": false }));
+            return failure(out, "Its address, please.");
         }
-        let provider = Provider {
-            provider: preset.id.to_string(),
-            base_url: llm::normalized(&base_url),
-            wire,
-            api_key: text(action, "ai_new.key"),
-            model: String::new(),
-            models: Vec::new(),
+        let id = text(action, "ai_form.id");
+        let had = {
+            let settings = self.shared.state.settings.read();
+            settings.ai.accounts.iter().find(|a| a.id == id).cloned()
         };
-        self.list_models(provider, true);
+        if !id.is_empty() && had.is_none() {
+            return failure(out, "That account is gone.");
+        }
+        let api_key = match text(action, "ai_form.key") {
+            key if key.is_empty() => had.map(|h| h.api_key).unwrap_or_default(),
+            key => key,
+        };
+        let account = Account {
+            id,
+            name: text(action, "ai_form.name"),
+            preset: preset.id.to_string(),
+            base_url,
+            wire,
+            api_key,
+            model: String::new(),
+        };
+        self.list_models(account, true);
     }
 
-    /// Asks a provider for its models, reporting to the session.
-    fn list_models(&self, provider: Provider, connect: bool) {
+    /// Asks an account for its models, reporting to the session.
+    fn list_models(&self, account: Account, save: bool) {
         let (llm, done) = (self.shared.llm.clone(), self.done.clone());
         tokio::spawn(async move {
             let result = llm
-                .models(&provider.base_url, provider.wire, &provider.api_key)
+                .models(&account.base_url, account.wire, &account.api_key)
                 .await;
             let _ = done.send(Done::Models {
-                provider,
-                connect,
+                account,
+                save,
                 result,
             });
         });
     }
 
-    fn refresh_models(&mut self, action: &Action) {
-        let base_url = action.payload.as_ref().and_then(Value::as_str);
-        let settings = self.shared.state.settings.read();
-        if let Some(provider) = settings
-            .ai
-            .providers
-            .iter()
-            .find(|p| Some(p.base_url.as_str()) == base_url)
-        {
-            self.list_models(provider.clone(), false);
+    fn list_models_again(&mut self, action: &Action) {
+        let id = action
+            .payload
+            .as_ref()
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let shared = self.shared.state.peer.shared_accounts();
+        let account = self.shared.state.settings.read().ai.account(&shared, id);
+        if let Some(account) = account {
+            self.list_models(account, false);
         }
     }
 
+    /// What an account listed: saved with it, if it's being saved, even if it listed none.
     fn models_listed(
         &mut self,
         out: &mut Outbox,
-        mut provider: Provider,
-        connect: bool,
+        account: Account,
+        save: bool,
         result: Result<Vec<String>, String>,
     ) {
-        let k = name_key(&provider.base_url);
-        let models = match result {
-            Ok(models) => models,
-            Err(err) if connect => {
-                return out.signal(json!({ "ai_new": { "result": feedback("failure", err) }, "_connecting": false }));
+        if !save {
+            let k = name_key(&account.id);
+            let models = match result {
+                Ok(models) => models,
+                Err(err) => {
+                    return out.signal(
+                        json!({ "account": { &k: { "result": feedback("failure", err) } } }),
+                    );
+                }
+            };
+            let count = models.len();
+            let changed = self.shared.state.settings.change(|s| {
+                s.ai.models.insert(account.id.clone(), models);
+                Ok(())
+            });
+            out.signal(match changed {
+                Ok(()) => json!({ "account": { &k: { "result": feedback("success", format!("It has {count} models.")) } } }),
+                Err(err) => json!({ "account": { &k: { "result": feedback("failure", err) } } }),
+            });
+            return self.draw(out);
+        }
+        let (models, note) = match result {
+            Ok(models) if !models.is_empty() => {
+                let note = format!(
+                    "Saved {}: it has {} models.",
+                    llm::pool::label(&account),
+                    models.len()
+                );
+                (Some(models), note)
             }
-            Err(err) => {
-                return out.signal(json!({ "ai": { &k: { "result": feedback("failure", err) } } }));
-            }
+            Ok(_) => (
+                None,
+                "Saved: it listed no models, so type the one to use.".into(),
+            ),
+            Err(err) => (
+                None,
+                format!("Saved, but it didn't list its models ({err}): type the one to use."),
+            ),
         };
-        let changed = self.shared.state.settings.change(|s| {
-            match s
-                .ai
-                .providers
-                .iter_mut()
-                .find(|p| p.base_url == provider.base_url)
-            {
-                Some(saved) => {
-                    if connect {
-                        saved.api_key = provider.api_key.clone();
-                    }
-                    saved.models = models.clone();
-                    provider = saved.clone();
-                }
-                None => {
-                    provider.model = models.first().cloned().unwrap_or_default();
-                    provider.models = models.clone();
-                    s.ai.providers.push(provider.clone());
-                }
+        let first = models
+            .as_ref()
+            .and_then(|m| m.first().cloned())
+            .unwrap_or_default();
+        let saved = self
+            .shared
+            .state
+            .settings
+            .change(|s| Ok(s.ai.save(account, models, &first)));
+        match saved {
+            Ok(id) => {
+                // the uses it took start over, with what they are now
+                self.loaded.retain(|l| !l.starts_with("use:"));
+                out.signal(json!({
+                    "ai_form": { "id": id, "key": "", "result": feedback("success", note) },
+                    "_saving": false,
+                }));
             }
-            if connect {
-                s.ai.current = Some(provider.base_url.clone());
-            }
-            Ok(())
-        });
-        match (changed, connect) {
-            (Err(err), _) => out.signal(json!({ "ai_new": { "result": feedback("failure", err) }, "_connecting": false })),
-            (Ok(()), true) => out.signal(json!({
-                "ai_new": { "key": "", "result": feedback("success", format!("Connected to {}: it has {} models. Pick the one to use below.", provider.name(), models.len())) },
-                "ai": { &k: { "model": provider.model } },
-                "_connecting": false,
-            })),
-            (Ok(()), false) => out.signal(json!({ "ai": { &k: { "result": feedback("success", format!("It has {} models.", models.len())) } } })),
+            Err(err) => out.signal(
+                json!({ "ai_form": { "result": feedback("failure", err) }, "_saving": false }),
+            ),
         }
         self.draw(out);
     }
 
-    fn use_provider(&mut self, out: &mut Outbox, action: &Action) {
-        let Some(base_url) = action
+    fn remove_account(&mut self, out: &mut Outbox, action: &Action) {
+        let Some(id) = action
             .payload
             .as_ref()
             .and_then(Value::as_str)
@@ -1677,76 +1924,151 @@ impl Dashboard {
         else {
             return;
         };
-        let k = name_key(&base_url);
-        let model = text(action, &format!("ai.{k}.model"));
-        let result = self.shared.state.settings.change(|s| {
-            let provider =
-                s.ai.providers
-                    .iter_mut()
-                    .find(|p| p.base_url == base_url)
-                    .ok_or("That provider is gone.")?;
-            if !model.is_empty() {
-                provider.model = model.clone();
-            }
-            if provider.model.is_empty() {
-                return Err("Pick a model.".to_string());
-            }
-            s.ai.current = Some(base_url.clone());
-            Ok(())
-        });
-        out.signal(match result {
-            Ok(()) => json!({ "ai": { &k: { "result": feedback("success", "Writing views with it from now on.") } } }),
-            Err(err) => json!({ "ai": { &k: { "result": feedback("failure", err) } } }),
-        });
-        self.draw(out);
-    }
-
-    fn remove_provider(&mut self, out: &mut Outbox, action: &Action) {
-        let Some(base_url) = action
-            .payload
-            .as_ref()
-            .and_then(Value::as_str)
-            .map(String::from)
-        else {
-            return;
-        };
+        // the ledgers it leads stop sharing it
+        let peer = self.shared.state.peer.clone();
+        let led: Vec<String> = peer
+            .library
+            .list()
+            .into_iter()
+            .filter(|l| l.env().leads() && l.config().ai.iter().any(|a| a.id == id))
+            .map(|l| l.id.to_hex())
+            .collect();
+        let account = self
+            .shared
+            .state
+            .settings
+            .read()
+            .ai
+            .accounts
+            .iter()
+            .find(|a| a.id == id)
+            .cloned();
         let _ = self.shared.state.settings.change(|s| {
-            s.ai.providers.retain(|p| p.base_url != base_url);
-            if s.ai.current.as_deref() == Some(base_url.as_str()) {
-                s.ai.current = s.ai.providers.first().map(|p| p.base_url.clone());
-            }
+            s.ai.remove(&id);
             Ok(())
         });
+        self.loaded.retain(|l| !l.starts_with("use:"));
+        if let Some(account) = account {
+            tokio::spawn(async move {
+                for ledger in led {
+                    if let Err(err) = peer.share_account(&ledger, account.clone(), false).await {
+                        eprintln!("couldn't stop {ledger} sharing a removed account: {err}");
+                    }
+                }
+            });
+        }
         self.draw(out);
     }
 
-    /// The models' picks, for the providers whose fields aren't filled in yet.
+    fn pick_model(&mut self, out: &mut Outbox, action: &Action) {
+        let Some(what) = action
+            .payload
+            .as_ref()
+            .and_then(Value::as_str)
+            .and_then(Use::parse)
+        else {
+            return;
+        };
+        let at = format!("uses.{}", what.as_str());
+        let (account, model) = (
+            text(action, &format!("{at}.account")),
+            text(action, &format!("{at}.model")),
+        );
+        let shared = self.shared.state.peer.shared_accounts();
+        let result = self
+            .shared
+            .state
+            .settings
+            .change(|s| s.ai.pick(&shared, what, &account, &model));
+        out.signal(json!({ "uses": { what.as_str(): { "result": match result {
+            Ok(()) => feedback("success", format!("{} takes {model} from now on.", what.label())),
+            Err(err) => feedback("failure", err),
+        } } } }));
+        self.draw(out);
+    }
+
+    fn share_account(&mut self, out: &mut Outbox, action: &Action) {
+        let Some(payload) = action.payload.clone() else {
+            return;
+        };
+        let ledger = payload["ledger"].as_str().unwrap_or_default().to_string();
+        let share = payload["share"].as_bool().unwrap_or(false);
+        let account = {
+            let settings = self.shared.state.settings.read();
+            let id = payload["account"].as_str();
+            settings
+                .ai
+                .accounts
+                .iter()
+                .find(|a| Some(a.id.as_str()) == id)
+                .cloned()
+        };
+        let k = name_key(&ledger);
+        let Some(mut account) = account else {
+            return out.signal(json!({ "share": { &k: { "result": feedback("failure", "Only the server's own accounts can be shared.") } } }));
+        };
+        // with the model the server used last with it
+        account.model = self
+            .shared
+            .state
+            .settings
+            .read()
+            .ai
+            .recent
+            .get(&account.id)
+            .and_then(|r| r.first().cloned())
+            .unwrap_or_default();
+        let (peer, done) = (self.shared.state.peer.clone(), self.done.clone());
+        tokio::spawn(async move {
+            let result = peer.share_account(&ledger, account, share).await;
+            let _ = done.send(Done::Shared {
+                ledger,
+                result: result.map_err(|e| e.to_string()),
+            });
+        });
+    }
+
+    /// The uses' picks, for those whose fields aren't filled in yet.
     fn fill_ai_fields(&mut self, out: &mut Outbox) {
         let settings = self.shared.state.settings.read();
         let mut fields = Map::new();
-        for provider in &settings.ai.providers {
-            let k = name_key(&provider.base_url);
-            let loaded = format!("ai:{k}");
+        for what in Use::ALL {
+            let loaded = format!("use:{}", what.as_str());
             if !self.loaded.contains(&loaded) {
                 self.loaded.push(loaded);
-                fields.insert(k, json!({ "model": provider.model }));
+                let pick = settings.ai.picks.get(&what);
+                fields.insert(
+                    what.as_str().to_string(),
+                    json!({
+                        "account": pick.map(|p| p.account.as_str()).unwrap_or(""),
+                        "model": pick.map(|p| p.model.as_str()).unwrap_or(""),
+                    }),
+                );
             }
         }
         drop(settings);
         if !fields.is_empty() {
-            out.signal(json!({ "ai": fields }));
+            out.signal(json!({ "uses": fields }));
         }
     }
 
+    /// The model `what` takes, of the server's accounts or those shared with it.
+    fn provider_for(&self, settings: &settings::Settings, what: Use) -> Option<llm::Provider> {
+        settings
+            .ai
+            .provider(&self.shared.state.peer.shared_accounts(), what)
+    }
+
     fn writer_card(&self, settings: &settings::Settings) -> Node {
-        let model = match settings.ai.current() {
+        let provider = self.provider_for(settings, Use::Views);
+        let model = match &provider {
             _ if !self.shared.sdk.join("externs").exists() => format!(
                 "Views can't be compiled here yet: build the wasm SDK with `just wasm-sdk`, \
                  and give the server its path in RIGATONN_WASM_SDK (it looks in {}).",
                 self.shared.sdk.display()
             ),
             Some(p) => format!("{} on {} writes it", p.model, p.name()),
-            None => "Add a provider of models in the AI tab first.".to_string(),
+            None => "Pick a model for writing views in the AI tab first.".to_string(),
         };
         let mut targets = vec![json!({ "value": "", "label": "A new view" })];
         for view in &settings.views {
@@ -1791,7 +2113,7 @@ impl Dashboard {
                 vtree::button("writer-go")
                     .label("Write it")
                     .variant("primary")
-                    .disabled(self.busy || settings.ai.current().is_none())
+                    .disabled(self.busy || provider.is_none())
                     .on_press(Handler::action("write_view")),
                 vtree::progress("writer-busy")
                     .variant("spinner")
@@ -1804,12 +2126,12 @@ impl Dashboard {
 
     /// Every model of every provider, for a view to answer with: `<provider URL> <model>`.
     fn model_options(&self, settings: &settings::Settings) -> Value {
-        let mut options = vec![json!({ "value": "", "label": "The one the dashboard uses" })];
-        for provider in &settings.ai.providers {
-            for model in provider.choices() {
+        let mut options = vec![json!({ "value": "", "label": "The one views are written with" })];
+        for listed in settings.ai.pool(&self.shared.state.peer.shared_accounts()) {
+            for model in &listed.suggestions {
                 options.push(json!({
-                    "value": format!("{} {model}", provider.base_url),
-                    "label": format!("{} › {model}", provider.name()),
+                    "value": format!("{} {model}", listed.account.id),
+                    "label": format!("{} › {model}", listed.label()),
                 }));
             }
         }
@@ -1825,9 +2147,8 @@ impl Dashboard {
             let settings = state.settings.get();
             let provider = settings
                 .ai
-                .current()
-                .cloned()
-                .ok_or("Add a provider of models in the AI tab first.")?;
+                .provider(&state.peer.shared_accounts(), Use::Views)
+                .ok_or("Pick a model for writing views in the AI tab first.")?;
             let ask = text(action, "writer.ask");
             if ask.is_empty() {
                 return Err("Say what it shows.".to_string());
@@ -1913,10 +2234,17 @@ impl Dashboard {
         }
         match done {
             Done::Models {
-                provider,
-                connect,
+                account,
+                save,
                 result,
-            } => self.models_listed(out, provider, connect, result),
+            } => self.models_listed(out, account, save, result),
+            Done::Shared { ledger, result } => {
+                if let Err(err) = result {
+                    let k = name_key(&ledger);
+                    out.signal(json!({ "share": { &k: { "result": feedback("failure", err) } } }));
+                }
+                self.draw(out);
+            }
             Done::Writer(agent::Event::Used(_)) => {}
             Done::Writer(agent::Event::Said(text)) => {
                 self.writing.push((false, text));

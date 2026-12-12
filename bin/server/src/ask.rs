@@ -10,7 +10,7 @@
 //! what the canvas sent (its actions).
 
 use crate::{
-    ai::llm::{Call, Client as Llm, Outcome, Provider, Tool, Turn},
+    ai::llm::{self, Call, Client as Llm, Outcome, Provider, Tool, Turn, Use},
     api::AppState,
     settings::View,
     views,
@@ -112,18 +112,17 @@ impl Asks {
     }
 }
 
-/// The model the view uses: the one its settings name (`<provider URL> <model>`), or the
-/// one the dashboard uses.
+/// The model the view uses: the one its settings name (`<account id> <model>`), or the one
+/// views are written with.
 fn provider_of(state: &AppState, view: &View) -> Option<Provider> {
     let settings = state.settings.read();
-    if let Some((url, model)) = view.params.get("model").and_then(|m| m.split_once(' '))
-        && let Some(provider) = settings.ai.providers.iter().find(|p| p.base_url == url)
+    let shared = state.peer.shared_accounts();
+    if let Some((id, model)) = view.params.get("model").and_then(|m| m.split_once(' '))
+        && let Some(account) = settings.ai.account(&shared, id)
     {
-        let mut provider = provider.clone();
-        provider.model = model.to_string();
-        return Some(provider);
+        return Some(llm::pool::provider(&account, model));
     }
-    settings.ai.current().cloned()
+    settings.ai.provider(&shared, Use::Views)
 }
 
 fn failed(status: StatusCode, message: &str) -> Response {

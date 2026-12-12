@@ -2,7 +2,7 @@
 //! the users views can be open to, the API keys, and the views. The dashboard changes it; it's
 //! plain JSON, so it can be edited by hand while the server is stopped.
 
-use crate::ai::llm::Provider;
+use crate::ai::llm::{self, Account, Ai, Provider, Use};
 use argon2::{
     Argon2, PasswordHash, PasswordHasher, PasswordVerifier,
     password_hash::{SaltString, rand_core::OsRng as PasswordRng},
@@ -43,27 +43,67 @@ pub struct Settings {
     /// signs the cookies of users who signed in to views
     #[serde(default)]
     pub secret: String,
-    /// the models the dashboard's assistant may use
-    #[serde(default)]
+    /// the accounts with providers of models, and the model each use takes
+    #[serde(default, deserialize_with = "ai_or_older")]
     pub ai: Ai,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct Ai {
-    /// each with the model last picked for it
+/// What `ai` was before there could be many accounts of one provider: providers told apart by
+/// their URLs, each with the model last picked for it, and the one in use.
+#[derive(Deserialize)]
+struct Older {
+    providers: Vec<Provider>,
     #[serde(default)]
-    pub providers: Vec<Provider>,
-    /// the base URL of the one in use
-    #[serde(default)]
-    pub current: Option<String>,
+    current: Option<String>,
 }
 
-impl Ai {
-    /// The provider in use, with its model.
-    pub fn current(&self) -> Option<&Provider> {
-        let current = self.current.as_ref()?;
-        self.providers.iter().find(|p| &p.base_url == current)
-    }
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Saved {
+    Older(Older),
+    Now(Ai),
+}
+
+fn ai_or_older<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Ai, D::Error> {
+    Ok(match Saved::deserialize(d)? {
+        Saved::Now(ai) => ai,
+        Saved::Older(older) => {
+            let mut ai = Ai::default();
+            for provider in older.providers {
+                let models = (!provider.models.is_empty()).then_some(provider.models);
+                let account = Account {
+                    id: String::new(),
+                    name: String::new(),
+                    preset: provider.provider,
+                    base_url: provider.base_url.clone(),
+                    wire: provider.wire,
+                    api_key: provider.api_key,
+                    model: String::new(),
+                };
+                let id = ai.save(account, models, "");
+                if !provider.model.is_empty() {
+                    ai.used(&id, &provider.model);
+                }
+                // what was in use takes every use
+                if older.current.as_ref() == Some(&provider.base_url) && !provider.model.is_empty()
+                {
+                    for what in Use::ALL {
+                        ai.pick(&[], what, &id, &provider.model).ok();
+                    }
+                }
+            }
+            ai
+        }
+    })
+}
+
+/// The id of the account at `base_url`, for what named providers by their URLs.
+fn account_at<'a>(ai: &'a Ai, base_url: &str) -> Option<&'a str> {
+    let base_url = llm::normalized(base_url);
+    ai.accounts
+        .iter()
+        .find(|a| a.base_url == base_url)
+        .map(|a| a.id.as_str())
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -206,6 +246,18 @@ impl Store {
         if settings.secret.is_empty() {
             settings.secret = random_hex(32);
         }
+        // `ask` views named their model by its provider's URL, now by its account's id
+        for view in &mut settings.views {
+            if let Some((url, model)) = view.params.get("model").and_then(|m| m.split_once(' '))
+                && url.contains("://")
+            {
+                let named = account_at(&settings.ai, url).map(|id| format!("{id} {model}"));
+                match named {
+                    Some(named) => view.params.insert("model".into(), named),
+                    None => view.params.remove("model"),
+                };
+            }
+        }
         for (at, (id, _)) in BUILTIN_VIEWS.iter().enumerate() {
             if !settings.views.iter().any(|v| v.builtin() == Some(id)) {
                 // first, in their order
@@ -325,5 +377,45 @@ mod tests {
         // asking spends on a model: nobody may until the admin says who
         assert_eq!(reopened.views[1].builtin(), Some("ask"));
         assert_eq!(reopened.views[1].users, Some(Vec::new()));
+    }
+
+    #[test]
+    fn older_providers_become_accounts() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("server.json"),
+            r#"{
+                "ai": {
+                    "providers": [
+                        {"provider": "ppq", "base_url": "https://api.ppq.ai/v1", "wire": "openai",
+                         "api_key": "k1", "model": "a", "models": ["a", "b"]},
+                        {"provider": "openrouter", "base_url": "https://openrouter.ai/api/v1",
+                         "wire": "openai", "api_key": "k2", "model": "c"}
+                    ],
+                    "current": "https://openrouter.ai/api/v1"
+                },
+                "views": [{"id": "ask", "kind": {"builtin": "ask"},
+                           "params": {"model": "https://api.ppq.ai/v1 b"}}]
+            }"#,
+        )
+        .unwrap();
+        let settings = Store::open(dir.path()).unwrap().get();
+        let ai = &settings.ai;
+        assert_eq!(ai.accounts.len(), 2);
+        let (ppq, router) = (&ai.accounts[0].id, &ai.accounts[1].id);
+        assert_eq!(ai.models[ppq], ["a", "b"]);
+        assert_eq!(ai.recent[ppq], ["a"]);
+        for what in Use::ALL {
+            let provider = ai.provider(&[], what).unwrap();
+            assert_eq!(
+                (provider.api_key.as_str(), provider.model.as_str()),
+                ("k2", "c")
+            );
+        }
+        let ask = settings.views.iter().find(|v| v.id == "ask").unwrap();
+        assert_eq!(ask.params["model"], format!("{ppq} b"));
+        assert_ne!(ppq, router);
+        // and it's saved in the new shape, which reads back the same
+        assert_eq!(Store::open(dir.path()).unwrap().get().ai, *ai);
     }
 }
