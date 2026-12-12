@@ -1,5 +1,5 @@
-//! Runs a program's UI: its handlers send hypereffect messages that the renderer resolves into
-//! widgets, and the actions the user fires go back to them, and may become entries.
+//! Runs one of a ledger's UIs: its handlers send hypereffect messages that the renderer resolves
+//! into widgets, and the actions the user fires go back to them, and may become entries.
 
 use crate::view::{Input, Renderer, UiView};
 use hypereffect::client::{PickedFile, ResolvedTree};
@@ -16,7 +16,7 @@ use std::{
     time::Duration,
 };
 
-/// How long state changes are collected before the program redraws for them.
+/// How long state changes are collected before the UI redraws for them.
 const REFRESH_DELAY: Duration = Duration::from_millis(100);
 /// Restarts of a crashed UI before giving up on it.
 const MAX_RESTARTS: u32 = 3;
@@ -28,6 +28,8 @@ type Callback = Box<dyn Fn() + Send + Sync>;
 
 pub struct Engine<S: Store + 'static> {
     env: SharedEnv<S>,
+    /// the UI it runs, by name; none if the ledger has none
+    ui: Option<String>,
     inner: Mutex<Inner<S>>,
     /// wakes the thread that redraws for state changes
     refresh: mpsc::Sender<()>,
@@ -35,7 +37,7 @@ pub struct Engine<S: Store + 'static> {
     on_local_change: Callback,
     /// called when the view changed on its own (not right after [`Engine::input`])
     on_redraw: Callback,
-    /// goes up whenever the program sent something to draw
+    /// goes up whenever the UI sent something to draw
     revision: AtomicU64,
 }
 
@@ -48,16 +50,18 @@ struct Inner<S: Store + 'static> {
 }
 
 impl<S: Store + Send + Sync + 'static> Engine<S> {
-    /// Starts the UI of the ledger's program. The callbacks are called without any lock held,
-    /// from whatever thread is around.
+    /// Starts the ledger's UI called `ui`, if there's one. The callbacks are called without any
+    /// lock held, from whatever thread is around.
     pub fn start(
         env: SharedEnv<S>,
+        ui: Option<String>,
         on_local_change: impl Fn() + Send + Sync + 'static,
         on_redraw: impl Fn() + Send + Sync + 'static,
     ) -> Arc<Self> {
         let (refresh, requests) = mpsc::channel();
         let engine = Arc::new(Engine {
             env,
+            ui,
             inner: Mutex::new(Inner {
                 session: None,
                 renderer: Renderer::new(),
@@ -85,7 +89,7 @@ impl<S: Store + Send + Sync + 'static> Engine<S> {
         }
     }
 
-    /// The program's UI as it should be drawn now, and what went wrong lately.
+    /// The UI as it should be drawn now, and what went wrong lately.
     pub fn view(&self) -> (UiView, String) {
         let mut inner = self.lock();
         let view = inner.inner.renderer.view();
@@ -94,7 +98,7 @@ impl<S: Store + Send + Sync + 'static> Engine<S> {
 
     /// Takes what the user did with the element `id`. The view reflects it right away.
     pub fn input(&self, id: &str, input: Input) {
-        // from outside the view (dictation, say): what's drawn changed even if the program
+        // from outside the view (dictation, say): what's drawn changed even if the UI
         // didn't send anything
         self.revision.fetch_add(1, Ordering::Relaxed);
         let mut guard = self.lock();
@@ -119,7 +123,7 @@ impl<S: Store + Send + Sync + 'static> Engine<S> {
     }
 
     /// Runs the handler of element `id` for `event` (`onPress`, `onChange`...), and sends the
-    /// program the action it fires.
+    /// UI the action it fires.
     pub fn act(&self, id: &str, event: &str) {
         let mut guard = self.lock();
         if let Some(action) = guard.inner.renderer.trigger(id, event) {
@@ -127,7 +131,7 @@ impl<S: Store + Send + Sync + 'static> Engine<S> {
         }
     }
 
-    /// The user picked `files` in the file control `id`: the program hears its `onChange`.
+    /// The user picked `files` in the file control `id`: the UI hears its `onChange`.
     pub fn pick_files(&self, id: &str, files: Vec<PickedFile>) {
         let mut guard = self.lock();
         if let Some(action) = guard.inner.renderer.pick_files(id, files) {
@@ -135,23 +139,23 @@ impl<S: Store + Send + Sync + 'static> Engine<S> {
         }
     }
 
-    /// What the program logged, since the last call.
+    /// What the UI logged, since the last call.
     pub fn take_logs(&self) -> Vec<Log> {
         self.lock().inner.renderer.take_logs()
     }
 
-    /// Changes whenever the program sent something to draw; no other engine's ever is the same.
+    /// Changes whenever the UI sent something to draw; no other engine's ever is the same.
     pub fn revision(&self) -> u64 {
         self.revision.load(Ordering::Relaxed)
     }
 
     /// The state may have changed (entries were added here, or arrived from a peer): the
-    /// program redraws soon, once for everything that changes until then.
+    /// UI redraws soon, once for everything that changes until then.
     pub fn state_changed(&self) {
         self.refresh.send(()).ok();
     }
 
-    /// Has the program redraw for the current state right away.
+    /// Has the UI redraw for the current state right away.
     pub fn refresh(&self) {
         self.lock().refresh();
     }
@@ -187,11 +191,14 @@ impl<S: Store + Send + Sync + 'static> Guard<'_, S> {
 
     fn open_session(&mut self) {
         let engine = self.engine;
+        let Some(ui) = &engine.ui else {
+            return self.note("This ledger has no UI.");
+        };
         let session = engine
             .env
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .ui_session();
+            .ui_session(ui);
         match session {
             Ok(Some(session)) => {
                 self.inner.session = Some(session);
@@ -200,8 +207,8 @@ impl<S: Store + Send + Sync + 'static> Guard<'_, S> {
                     self.play(output);
                 }
             }
-            Ok(None) => self.note("This program has no UI."),
-            Err(err) => self.note(format!("Couldn't start the program's UI: {err}")),
+            Ok(None) => self.note(format!("The ledger has no UI called {ui}.")),
+            Err(err) => self.note(format!("Couldn't start the UI: {err}")),
         }
     }
 
@@ -251,7 +258,7 @@ impl<S: Store + Send + Sync + 'static> Guard<'_, S> {
         };
         self.engine.revision.fetch_add(1, Ordering::Relaxed);
         for diagnostic in self.inner.renderer.take_diagnostics() {
-            eprintln!("ui: bad message from the program: {diagnostic}");
+            eprintln!("ui: bad message from the UI: {diagnostic}");
         }
         for err in errors {
             self.note(err);
@@ -281,10 +288,10 @@ impl<S: Store + Send + Sync + 'static> Guard<'_, S> {
         self.engine.revision.fetch_add(1, Ordering::Relaxed);
         self.inner.restarts += 1;
         if self.inner.restarts > MAX_RESTARTS {
-            self.note(format!("The program's UI keeps crashing: {err}"));
+            self.note(format!("The UI keeps crashing: {err}"));
             return;
         }
-        self.note(format!("The program's UI crashed and was restarted: {err}"));
+        self.note(format!("The UI crashed and was restarted: {err}"));
         self.open_session();
     }
 }

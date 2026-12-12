@@ -474,6 +474,10 @@ pub async fn list_views(
 pub struct ViewRequest {
     id: String,
     ledger: String,
+    /// for a new view: one of the views its ledger's config names, by its name, rather than a
+    /// query view
+    #[serde(default)]
+    ledger_view: Option<String>,
     #[serde(default)]
     title: String,
     #[serde(default)]
@@ -487,8 +491,8 @@ fn enabled() -> bool {
     true
 }
 
-/// Makes a query view, or changes any of the user's views: its ledger, title, settings and
-/// who may open it. A view's link is made when it's first open to anyone with it.
+/// Makes a query view, or one of the views a ledger names, or changes any of the user's views:
+/// its ledger, title, settings and who may open it. A view's link is made when it's first open to anyone with it.
 pub async fn put_view(
     State(state): S,
     method: Method,
@@ -498,6 +502,23 @@ pub async fn put_view(
     let caller = dashboard(&state, &method, &headers)?;
     caller.reaches(&state, &request.ledger, false)?;
     let existing = state.db.view(&request.id).map_err(internal)?;
+    let kind = match request.ledger_view.filter(|v| !v.is_empty()) {
+        Some(name) => {
+            if state
+                .peer
+                .ledger(&request.ledger)?
+                .config()
+                .view(&name)
+                .is_none()
+            {
+                return Err(ApiError::not_found(format!(
+                    "the ledger has no view called {name}"
+                )));
+            }
+            ViewKind::Ledger(name)
+        }
+        None => ViewKind::Query,
+    };
     let mut view = match existing {
         Some(view) if view.user == caller.user.id => view,
         Some(_) => return Err(ApiError::bad_request("that address is taken")),
@@ -505,7 +526,7 @@ pub async fn put_view(
             id: request.id.clone(),
             user: caller.user.id,
             ledger: request.ledger.clone(),
-            kind: ViewKind::Query,
+            kind,
             title: String::new(),
             params: BTreeMap::new(),
             access: Access::Private,

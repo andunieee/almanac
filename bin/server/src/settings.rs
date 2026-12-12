@@ -134,13 +134,15 @@ pub enum ViewKind {
     Builtin(String),
     /// the hash of its module, kept in `<data dir>/views/<hash>.wasm`
     Wasm(String),
+    /// one of the views its ledger's config names, by its name, which its leader keeps
+    Ledger(String),
 }
 
 impl View {
     pub fn builtin(&self) -> Option<&str> {
         match &self.kind {
             ViewKind::Builtin(id) => Some(id),
-            ViewKind::Wasm(_) => None,
+            ViewKind::Wasm(_) | ViewKind::Ledger(_) => None,
         }
     }
 

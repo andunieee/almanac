@@ -6,11 +6,13 @@
 
 use base64::Engine as _;
 use hmac::{Hmac, Mac};
-use rigatonn::{LedgerId, MdbxStore, Query as EntriesQuery, Row, ViewHost, ViewModule, ViewSource};
+use rigatonn::{LedgerId, MdbxStore, ViewHost, ViewModule};
 use rigatonn_common::{
-    entry::{Entry, entry_to_json},
+    entry::entry_to_json,
     view::{EntriesQuery as ViewEntries, ViewRequest, ViewResponse},
 };
+use rigatonn_node::views::LedgerSource;
+pub use rigatonn_node::views::entries;
 use rigatonn_node::{Ledger, Library};
 use sha2::Sha256;
 use std::{
@@ -74,7 +76,7 @@ impl Views {
     ) -> Result<ViewResponse, String> {
         let module = self.host.compile(wasm).map_err(|e| e.to_string())?;
         self.host
-            .run(&module, LedgerSource { ledger }, request)
+            .run(&module, LedgerSource(ledger), request)
             .map_err(|e| e.to_string())
     }
 
@@ -92,8 +94,41 @@ impl Views {
         };
         let (response, spent) = self
             .host
-            .run_metered(&module, LedgerSource { ledger }, request);
+            .run_metered(&module, LedgerSource(ledger), request);
         (response.map_err(|e| e.to_string()), spent)
+    }
+
+    /// Answers `request` with the view called `name` that `ledger`'s config names, reading
+    /// it; `None` if there's none. Blocks while it runs. Says too how much fuel it burned,
+    /// answering or not.
+    pub fn run_ledger(
+        &self,
+        ledger: Arc<Ledger<MdbxStore>>,
+        name: &str,
+        request: &ViewRequest,
+    ) -> Option<(Result<ViewResponse, String>, u64)> {
+        let hash = ledger.config().view(name)?.module;
+        let module = self.compiled.lock().unwrap().get(&hash.to_hex()).cloned();
+        let module = match module {
+            Some(module) => module,
+            None => {
+                let Some(wasm) = ledger.modules().get(&hash).cloned() else {
+                    return Some((Err("its module isn't here yet".into()), 0));
+                };
+                match self.host.compile(&wasm) {
+                    Ok(module) => {
+                        let mut compiled = self.compiled.lock().unwrap();
+                        compiled.insert(hash.to_hex(), module.clone());
+                        module
+                    }
+                    Err(err) => return Some((Err(err.to_string()), 0)),
+                }
+            }
+        };
+        let (response, spent) = self
+            .host
+            .run_metered(&module, LedgerSource(ledger), request);
+        Some((response.map_err(|e| e.to_string()), spent))
     }
 
     /// Deletes the modules not in `used` (their hashes), and their sources.
@@ -135,47 +170,6 @@ impl Views {
             .insert(hash.to_string(), module.clone());
         Ok(module)
     }
-}
-
-/// What a view reads: a ledger.
-struct LedgerSource {
-    ledger: Arc<Ledger<MdbxStore>>,
-}
-
-impl ViewSource for LedgerSource {
-    fn state(&self, prefix: &[u8]) -> anyhow::Result<Vec<Row>> {
-        self.ledger.env().state_rows(prefix)
-    }
-
-    fn entries(&self, query: &ViewEntries) -> anyhow::Result<Vec<Entry>> {
-        entries(&self.ledger, query)
-    }
-}
-
-/// The live entries `query` matches, without signatures.
-pub fn entries(ledger: &Ledger<MdbxStore>, query: &ViewEntries) -> anyhow::Result<Vec<Entry>> {
-    let mut entries: Vec<Entry> = ledger
-        .env()
-        .entries(EntriesQuery::ByTime {
-            since: query.since,
-            until: query.until,
-            limit: None,
-        })?
-        .into_iter()
-        .filter(|e| query.kinds.is_empty() || query.kinds.contains(&e.kind))
-        .map(|mut e| {
-            e.signature = None;
-            e
-        })
-        .collect();
-    if let Some(limit) = query.limit {
-        if query.since.is_some() {
-            entries.truncate(limit);
-        } else {
-            entries.drain(..entries.len().saturating_sub(limit));
-        }
-    }
-    Ok(entries)
 }
 
 pub fn ledger_of(library: &Library<MdbxStore>, id: &str) -> Option<Arc<Ledger<MdbxStore>>> {

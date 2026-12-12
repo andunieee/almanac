@@ -1,4 +1,4 @@
-//! A text renderer for programs' UIs: prints their elements and reads what to do from stdin.
+//! A text renderer for ledgers' UIs: prints their elements and reads what to do from stdin.
 
 use anyhow::{Context, anyhow, bail};
 use hypereffect::client::{Client, ResolvedTree};
@@ -15,10 +15,11 @@ const HELP: &str = "commands:
   dismiss <id>          close a dialog
   quit";
 
-pub fn run<S: Store + 'static>(env: &mut RunEnvironment<S>) -> anyhow::Result<()> {
+/// Runs the ledger's UI called `name`.
+pub fn run<S: Store + 'static>(env: &mut RunEnvironment<S>, name: &str) -> anyhow::Result<()> {
     let mut session = env
-        .ui_session()?
-        .ok_or_else(|| anyhow!("the program has no UI"))?;
+        .ui_session(name)?
+        .ok_or_else(|| anyhow!("the ledger has no UI called {name}"))?;
     let mut client = Client::new();
     client.hello();
     let output = session.hello(&Map::new())?;

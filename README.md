@@ -3,14 +3,15 @@
 Ledgers of signed entries, shared among their members' devices. Each ledger runs a **program**:
 a WebAssembly module that reads every entry, in the order the events happened, and builds the
 ledger's **state** from them. Every peer runs the same program over the same entries, so they all
-reach the same state. A program can also have a UI that asks for new entries.
+reach the same state. Other modules show it: UIs, which also ask for new entries, views, which
+answer HTTP requests, and forms, which describe the entries the program takes.
 
 - **entry**: something that happened: a kind (`"expense"`), values (`amount=1200`) and when.
   Editing or deleting one adds a new signed *version* of it.
 - **program**: a `.wasm` module that exports `process(entry)` and changes the state through
-  host calls (`state_set`, `state_incr`, `state_push`…). It may also export a UI.
-- **ledger**: a log of entries plus a **config**: its leader, members, program and a rule saying
-  who may write what.
+  host calls (`state_set`, `state_incr`, `state_push`…).
+- **ledger**: a log of entries plus a **config**: its leader, members, program, the modules that
+  show its state (UIs, views, forms) and a rule saying who may write what.
 
 | path               | crate                  | what it is                                                                              |
 | ---                | ---                    | ---                                                                                     |
@@ -25,9 +26,11 @@ reach the same state. A program can also have a UI that asks for new entries.
 | `bin/server`       | `rigatonn_server`      | a self-hosted peer, with an HTTP API and views for whoever its admins let in            |
 | `bin/service`      | `rigatonn_service`     | a hosted peer for many users, who pay for what they use (see its README)                |
 | `bin/entries`      | `rigatonn_entries`     | a desktop app to look at, add and edit a ledger's entries                               |
-| `wasm/sdk`         | `rigatonn_wasm_shared` | the program side: host calls, the `Ui` trait and `ui_app!`                              |
+| `wasm/sdk`         | `rigatonn_wasm_shared` | the modules' side: host calls, `ui_app!`, `view_app!`, `form_app!`                      |
 | `wasm/programs`    | `example_*`            | example programs: `counter`, `shop`, `expenses`                                         |
-| `wasm/views`       | `view_*`               | example views                                                                           |
+| `wasm/uis`         | `ui_*`                 | example UIs: `counter`, `shop`, `expense_report`, `expense_stats`                       |
+| `wasm/views`       | `view_*`               | example views: `expense_report`                                                         |
+| `wasm/forms`       | `forms_*`              | example forms: `shop`                                                                   |
 
 ## A new ledger with a new program, from scratch
 
@@ -211,14 +214,35 @@ peers. An edit adds a newer version with the same id, and a deletion adds an emp
 one; the newest version is the one applied. Entries that no longer apply after the replay are
 reported ("entry … is now rejected").
 
-### 6. Give the program a UI
+### 6. Give the ledger a UI
 
-A program can describe a UI as a [hypereffect](https://andunieee.github.io/hypereffect/)
-server: signals (the view's data) and elements bound to them. Add to `lib.rs`:
+A UI is a module of its own, which the ledger's config names besides its program: a
+[hypereffect](https://andunieee.github.io/hypereffect/) server of the state, with signals (the
+view's data) and elements bound to them. Crates under `wasm/uis/` are workspace members.
+
+`wasm/uis/tally/Cargo.toml`:
+
+```toml
+[package]
+name = "ui_tally"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+rigatonn_common = { path = "../../../lib/common" }
+rigatonn_wasm_shared = { path = "../../sdk" }
+log = { workspace = true }
+```
+
+`wasm/uis/tally/src/lib.rs`:
 
 ```rust
+use rigatonn_common::{key::KeyPart, key_path};
 use rigatonn_wasm_shared::{
-    StateError, logger::Logger, return_err, return_skip, state_get, state_incr,
+    state_get,
     ui::{
         Action, EntryRequest, EntryValues, Handler, Map, Outbox, Ui, Value, add_entry, button,
         cel, column, input, json, text,
@@ -261,9 +285,11 @@ impl Ui for TallyUi {
 }
 ```
 
-Rebuild it, give the ledger the new build (step 7), then:
+Build it, name it the ledger's UI `Tally`, and run it:
 
 ```sh
+cargo build --release -p ui_tally --target wasm32-unknown-unknown
+target/debug/cli --dir tmp/tally set-ui Tally target/wasm32-unknown-unknown/release/ui_tally.wasm
 target/debug/cli --dir tmp/tally ui
 ```
 
@@ -277,15 +303,24 @@ Item: ⟨⟩ (#item)
 
 **Inside:**
 
-1. The UI runs in its own long-lived instance of the module, apart from the ones processing
-   entries, so it can keep view state (a cart, a selected tab) in memory.
-2. `ui_app!` exports the handlers: `ui_hello` (a renderer connected), `ui_action` (the user did
-   something), `ui_state_changed` (entries came in) and `ui_entry` (what became of an entry the
-   UI asked for).
-3. Handlers can read the state but not change it. `add_entry` asks the host for an entry, which
+1. The leader signs a new config naming the module as the UI `Tally`. Its state stays as it
+   is: a UI only reads it.
+2. A UI runs in a long-lived instance of its own, so it can keep view state (a cart, a selected
+   tab) in memory. A ledger can have several, to show the same state different ways; `ui
+   <name>` picks one, and the app switches between them.
+3. `ui_app!` exports `init` and the handlers: `ui_hello` (a renderer connected), `ui_action`
+   (the user did something), `ui_state_changed` (entries came in) and `ui_entry` (what became of
+   an entry the UI asked for).
+4. Handlers can read the state but not change it. `add_entry` asks the host for an entry, which
    it adds once the handler returns, through `process` like any other.
-4. `cel(...)` expressions, `bind` and `Handler::patch` run in the renderer, with no round trip to
-   the program. The CLI, the app and the server's dashboard all render the same messages.
+5. `cel(...)` expressions, `bind` and `Handler::patch` run in the renderer, with no round trip to
+   the UI. The CLI, the app and the server's dashboard all render the same messages.
+
+A ledger names two other kinds of modules besides its program: **views** (`set-view`), which
+answer HTTP requests with pages of the state (`view <name> <path>` asks one; servers publish
+them), and **forms** (`set-forms`), which describe the entries the program takes, for apps that
+edit entries themselves. A program that describes its entries (with `form_app!`) is its
+ledger's forms.
 
 ### 7. Change the program
 
@@ -325,11 +360,12 @@ for entries that are wrong; halting is for programs that are.
 cargo run -p rigatonn_app
 ```
 
-In the settings, pick the program's `.wasm` file to found a ledger running it. The app renders
-the program's UI and lists the entries with their times ("around 9h").
+In the settings, pick the program's `.wasm` file to found a ledger running it, then add the
+UI's in its Modules. The app renders the UI (with buttons to switch, if there are several) and
+lists the entries with their times ("around 9h").
 
-For Android, build the APK with `./gradlew assembleDebug` in `bin/app/android`, and copy the module
-to the device with `adb push <file>.wasm /sdcard/Download/` to pick it there.
+For Android, build the APK with `./gradlew assembleDebug` in `bin/app/android`, and copy the
+modules to the device with `adb push <file>.wasm /sdcard/Download/` to pick them there.
 
 ### 9. Share the ledger
 

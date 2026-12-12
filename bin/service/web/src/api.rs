@@ -124,6 +124,9 @@ pub struct Ledger {
     pub version: u64,
     /// the hash of its program's module
     pub program: String,
+    /// the names of its views
+    #[serde(default)]
+    pub views: Vec<String>,
     pub leader: String,
     pub leads: bool,
     pub members: Vec<Member>,
@@ -222,6 +225,8 @@ pub struct View {
 pub enum ViewKind {
     Query,
     Wasm(String),
+    /// one of the views its ledger names, by its name
+    Ledger(String),
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]

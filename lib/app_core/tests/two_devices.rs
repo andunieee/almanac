@@ -4,7 +4,10 @@
 //! a leader adds, by the names it gives them, reach every member; and they find each other on
 //! the local network (`just test-ui`).
 
-use rigatonn_app_core::{AppListener, Input, LedgerView, RigatonnApp, Widget, testing::example};
+use rigatonn_app_core::{
+    AppListener, Input, LedgerView, RigatonnApp, Role, Widget,
+    testing::{example, example_ui},
+};
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -21,10 +24,13 @@ fn open(dir: &std::path::Path, name: &str) -> Arc<RigatonnApp> {
     RigatonnApp::open(dir, name.into(), false, Arc::new(Quiet)).unwrap()
 }
 
-/// Founds a ledger, Score, running the counter example, which `app` leads.
+/// Founds a ledger, Score, running the counter example with its UI, which `app` leads.
 fn found_counter(app: &RigatonnApp) -> LedgerView {
     let id = app
         .found_ledger("Score".into(), example("counter"))
+        .unwrap();
+    let ui = Role::Ui("Counter".into());
+    app.set_module(id.clone(), ui, Some(example_ui("counter")))
         .unwrap();
     ledger(app, &id).unwrap()
 }
@@ -80,11 +86,14 @@ fn two_devices_sync() {
     assert!(a.found_ledger("Bad".into(), b"not wasm".to_vec()).is_err());
     // each founds a ledger of its own, as its only member, and its UI runs
     let counter = found_counter(&a);
-    assert!(counter.leads && counter.name == "Score" && counter.selected && counter.has_ui);
+    assert!(counter.leads && counter.name == "Score" && counter.selected);
+    assert_eq!(counter.uis, ["Counter"]);
     assert_eq!(counter.leader, "Al's laptop");
     assert_eq!(counter.members.len(), 1);
     assert_ne!(counter.id, found_counter(&b).id);
-    assert_eq!(a.view().ledger.as_deref(), Some("Score"));
+    let view = a.view();
+    assert_eq!(view.ledger.as_deref(), Some("Score"));
+    assert_eq!(view.ui_name.as_deref(), Some("Counter"));
 
     press(&a, "+ 1");
     wait_for("the entry", || a.entries(10).unwrap().len() == 1);
@@ -179,6 +188,35 @@ fn two_devices_sync() {
     });
     assert_eq!(b.entries(10).unwrap()[0].values, original.values);
 
+    // a adds another UI, which b gets, and can switch to; then a takes it out
+    let again = Role::Ui("Again".into());
+    assert!(
+        b.set_module(
+            counter.id.clone(),
+            again.clone(),
+            Some(example_ui("counter"))
+        )
+        .is_err()
+    );
+    a.set_module(
+        counter.id.clone(),
+        again.clone(),
+        Some(example_ui("counter")),
+    )
+    .unwrap();
+    wait_for("b to get the UI", || {
+        ledger(&b, &counter.id).unwrap().uis == ["Counter", "Again"]
+    });
+    assert!(b.select_ui(counter.id.clone(), "Other".into()).is_err());
+    b.select_ui(counter.id.clone(), "Again".into()).unwrap();
+    let view = b.view();
+    assert_eq!(view.ui_name.as_deref(), Some("Again"));
+    assert_eq!(view.uis, ["Counter", "Again"]);
+    a.set_module(counter.id.clone(), again, None).unwrap();
+    wait_for("b to drop it", || {
+        b.view().ui_name.as_deref() == Some("Counter")
+    });
+
     // a runs another build, which rejects every entry: b follows, keeping the entry, and sees
     // it rejected
     let strict = rigatonn::testing::COUNTER_WAT.replace("(i32.const 100)", "(i32.const 1)");
@@ -192,7 +230,7 @@ fn two_devices_sync() {
         1
     );
     let updated = ledger(&a, &counter.id).unwrap();
-    assert!(updated.module != counter.module && !updated.has_ui);
+    assert!(updated.module != counter.module && updated.uis == ["Counter"]);
     wait_for("b to follow", || {
         ledger(&b, &counter.id).unwrap().module == updated.module
     });

@@ -15,14 +15,14 @@ mod store_redb;
 
 pub use author::{Author, InvalidVersion, verify};
 pub use ledger::{
-    CONFIG_FORMAT, Config, DEFAULT_RULE, InvalidConfig, Member, Rule, SignedConfig, extends,
-    take_over, verify_chain,
+    CONFIG_FORMAT, Config, DEFAULT_RULE, InvalidConfig, Member, Module, Role, Rule, SignedConfig,
+    extends, take_over, verify_chain,
 };
 pub use program::{LedgerId, ModuleHash, ParseHexError};
 pub use run::{
     ApplyReport, DEFAULT_FUEL_PER_ENTRY, DEFAULT_MAX_MEMORY, DEFAULT_MAX_SNAPSHOTS,
     DEFAULT_SNAPSHOT_INTERVAL, Impact, Modules, Query, RawEntry, RunEnvironment, RunError,
-    TableSizes, now_secs, table_sizes,
+    TableSizes, exports, now_secs, table_sizes,
 };
 pub use store::{ReadTxn, Row, Store, Table, WriteTxn};
 pub use store_mem::MemStore;
@@ -46,8 +46,17 @@ pub mod testing {
     /// The first config of a ledger `founder` leads, running `wasm`: the same one every time,
     /// so tests can put several stores in it.
     pub fn ledger(founder: &Author, wasm: &[u8]) -> Vec<SignedConfig> {
+        ledger_where(founder, wasm, |_| {})
+    }
+
+    /// [`ledger`], with what `change` does to its config.
+    pub fn ledger_where(
+        founder: &Author,
+        wasm: &[u8],
+        change: impl FnOnce(&mut Config),
+    ) -> Vec<SignedConfig> {
         let seed = [0; 16];
-        let config = Config {
+        let mut config = Config {
             ledger: LedgerId::founded(&founder.public(), &seed),
             seed,
             ..Config::first(
@@ -59,6 +68,7 @@ pub mod testing {
                 ModuleHash::of(wasm),
             )
         };
+        change(&mut config);
         vec![founder.sign_config(config)]
     }
 

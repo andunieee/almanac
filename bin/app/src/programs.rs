@@ -1,10 +1,11 @@
 //! The ledgers this device holds, which their members share. Each has its own entries, synced
 //! with its other members, and a leader who picks the program everybody runs over them (which
-//! builds its state), who the members are (and what they're called), and the rule that says who
-//! may write what. Only the leader changes those; everyone else follows.
+//! builds its state) and the modules that show it (UIs, views, forms), who the members are (and
+//! what they're called), and the rule that says who may write what. Only the leader changes
+//! those; everyone else follows.
 
 use freya::prelude::*;
-use rigatonn_app_core::{LedgerView, PeerView};
+use rigatonn_app_core::{LedgerView, PeerView, Role};
 
 use crate::{model::use_model, platform, theme::use_palette, use_nav, widgets::*};
 
@@ -113,6 +114,7 @@ enum Editing {
     Name,
     Rule,
     Members,
+    Modules,
     Removing,
 }
 
@@ -157,7 +159,9 @@ impl Component for LedgerCard {
                     }))
                     .child(Btn::new("Cancel").text().on_press(close))
             }
-            Editing::Members => button_row().child(Btn::new("Done").text().on_press(close)),
+            Editing::Members | Editing::Modules => {
+                button_row().child(Btn::new("Done").text().on_press(close))
+            }
             Editing::Removing => {
                 let (model, id) = (model.clone(), id.clone());
                 button_row()
@@ -205,6 +209,11 @@ impl Component for LedgerCard {
                                 .on_press(move |()| editing.set(Editing::Members)),
                         )
                         .child(Btn::new("Update program…").text().on_press(update))
+                        .child(
+                            Btn::new("Modules")
+                                .text()
+                                .on_press(move |()| editing.set(Editing::Modules)),
+                        )
                     })
                     .child(
                         Btn::new("Remove…")
@@ -287,14 +296,25 @@ impl Component for LedgerCard {
                 },
                 p.text_muted,
             ))
-            .child(code(
-                format!(
-                    "program {}{}",
-                    ledger.module,
-                    if ledger.has_ui { "" } else { " · no UI" }
-                ),
+            .child(small(
+                [
+                    match ledger.uis.as_slice() {
+                        [] => "No UI".to_string(),
+                        uis => format!("UIs: {}", uis.join(", ")),
+                    },
+                    match ledger.views.as_slice() {
+                        [] => String::new(),
+                        views => format!("views: {}", views.join(", ")),
+                    },
+                    if ledger.forms { "forms".into() } else { String::new() },
+                ]
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join(" · "),
                 p.text_muted,
             ))
+            .child(code(format!("program {}", ledger.module), p.text_muted))
             .child(code(format!("rule: {}", ledger.rule), p.text_muted))
             .child(code(
                 format!("{} · config {}", ledger.short, ledger.version),
@@ -316,6 +336,9 @@ impl Component for LedgerCard {
             .maybe(editing() == Editing::Members, |el| {
                 el.child(Members(ledger.clone(), self.1.clone()))
             })
+            .maybe(editing() == Editing::Modules, |el| {
+                el.child(Modules(ledger.clone()))
+            })
             .maybe(editing() == Editing::Removing, |el| {
                 el.child(small(
                     format!(
@@ -332,6 +355,138 @@ impl Component for LedgerCard {
     fn render_key(&self) -> DiffKey {
         DiffKey::from(&self.0.id)
     }
+}
+
+/// The modules a ledger names besides its program, as its leader sees them: UIs and views can
+/// be added (from a file, named), replaced or taken out, and so can its forms.
+#[derive(PartialEq)]
+struct Modules(LedgerView);
+
+impl Component for Modules {
+    fn render(&self) -> impl IntoElement {
+        let p = use_palette();
+        let model = use_model();
+        let mut problem = use_state(|| None::<String>);
+        // a UI or view picked to add, being named: whether it's a UI, and its WASM
+        let mut adding = use_state(|| None::<(bool, Vec<u8>)>);
+        let mut name = use_state(String::new);
+        let ledger = &self.0;
+        let id = ledger.id.clone();
+
+        // picks a file for `role`, or to add a UI or a view if there's no role yet
+        let pick = |role: Option<Role>, ui: bool| {
+            let (model, id) = (model.clone(), id.clone());
+            move |()| {
+                let (model, id, role) = (model.clone(), id.clone(), role.clone());
+                spawn(async move {
+                    if let Some((file, wasm)) = platform::pick_program().await {
+                        match role {
+                            Some(role) => problem.set(model.set_module(&id, role, Some(wasm))),
+                            None => {
+                                name.set(program_name(&file));
+                                adding.set(Some((ui, wasm)));
+                                problem.set(None);
+                            }
+                        }
+                    }
+                });
+            }
+        };
+        let row = |role: Role, label: String| {
+            let (model, id, out) = (model.clone(), id.clone(), role.clone());
+            button_row()
+                .child(label_text(&p, label))
+                .child(
+                    Btn::new("Replace…")
+                        .text()
+                        .on_press(pick(Some(role), false)),
+                )
+                .child(
+                    Btn::new("Take out")
+                        .text()
+                        .on_press(move |()| problem.set(model.set_module(&id, out.clone(), None))),
+                )
+                .into_element()
+        };
+        let add = {
+            let (model, id) = (model.clone(), id.clone());
+            move |()| {
+                let Some((ui, wasm)) = adding.peek().clone() else {
+                    return;
+                };
+                let name = name.peek().clone();
+                let role = if ui { Role::Ui(name) } else { Role::View(name) };
+                let failed = model.set_module(&id, role, Some(wasm));
+                if failed.is_none() {
+                    adding.set(None);
+                }
+                problem.set(failed);
+            }
+        };
+
+        rect()
+            .width(Size::fill())
+            .spacing(6.)
+            .children(
+                ledger
+                    .uis
+                    .iter()
+                    .map(|ui| row(Role::Ui(ui.clone()), format!("UI {ui}"))),
+            )
+            .children(
+                ledger
+                    .views
+                    .iter()
+                    .map(|view| row(Role::View(view.clone()), format!("View {view}"))),
+            )
+            .maybe(ledger.forms, |el| {
+                el.child(row(Role::Forms, "Forms".into()))
+            })
+            .child(
+                button_row()
+                    .child(Btn::new("Add a UI…").text().on_press(pick(None, true)))
+                    .child(Btn::new("Add a view…").text().on_press(pick(None, false)))
+                    .maybe(!ledger.forms, |el| {
+                        el.child(
+                            Btn::new("Add forms…")
+                                .text()
+                                .on_press(pick(Some(Role::Forms), false)),
+                        )
+                    }),
+            )
+            .map(adding.read().clone(), |el, (ui, _)| {
+                el.child(
+                    Field::new(name).label(
+                        if ui {
+                            "The UI's name"
+                        } else {
+                            "The view's name"
+                        }
+                        .to_string(),
+                    ),
+                )
+                .child(
+                    button_row()
+                        .child(Btn::new("Add").text().on_press(add.clone()))
+                        .child(
+                            Btn::new("Cancel")
+                                .text()
+                                .on_press(move |()| adding.set(None)),
+                        ),
+                )
+            })
+            .child(small(
+                "UIs show the state and ask for entries; views answer a server's visitors with \
+                 pages of it; forms describe the entries the program takes, for apps that edit \
+                 them. Every member gets them.",
+                p.text_muted,
+            ))
+            .maybe_child(failure(&p, problem.read().clone()))
+    }
+}
+
+fn label_text(p: &crate::theme::Palette, text: String) -> impl IntoElement {
+    label().font_size(12.).color(p.text).text(text)
 }
 
 /// A ledger's members, as its leader sees them: they can be taken out or offered to lead, and

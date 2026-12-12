@@ -483,6 +483,21 @@ impl Dashboard {
         nodes
     }
 
+    /// Every view of every ledger, as options of a select: `<ledger id>/<the view's name>`.
+    fn ledger_views(&self) -> Value {
+        let mut views = vec![json!({ "value": "", "label": "None: the module above" })];
+        for ledger in self.shared.state.peer.library.list() {
+            let config = ledger.config();
+            for view in &config.views {
+                views.push(json!({
+                    "value": format!("{}/{}", ledger.id.to_hex(), view.name),
+                    "label": format!("{} › {}", config.name, view.name),
+                }));
+            }
+        }
+        Value::Array(views)
+    }
+
     /// Every ledger, as options of the selects of a view.
     fn ledger_options(&self, any: &str) -> Value {
         let mut ledgers = vec![json!({ "value": "", "label": any })];
@@ -516,6 +531,10 @@ impl Dashboard {
                     .label("Its module (.wasm)")
                     .set("accept", ".wasm,application/wasm")
                     .bind("view_new.module"),
+                vtree::select("view-new-ledger-view")
+                    .label("Or one of a ledger's views, which its leader keeps")
+                    .options(self.ledger_views())
+                    .bind("view_new.ledger_view"),
                 vtree::button("view-new-add")
                     .label("Add view")
                     .variant("primary")
@@ -550,6 +569,7 @@ impl Dashboard {
                 ),
                 true,
             ),
+            ViewKind::Ledger(name) => (format!("Its ledger's view {name}"), true),
         };
         let ledgers = self.ledger_options(if deletable {
             "Pick its ledger"
@@ -733,8 +753,15 @@ impl Dashboard {
             if !settings::valid_view_id(&id) {
                 return Err("Its address needs lowercase letters, digits and dashes.".to_string());
             }
-            let wasm = self.picked(action, "view_new.module")?;
-            let hash = self.shared.state.views.add(&wasm)?;
+            // `<ledger id>/<its view's name>`
+            let ledger_view = text(action, "view_new.ledger_view");
+            let (kind, ledger) = match ledger_view.split_once('/') {
+                Some((ledger, name)) => (ViewKind::Ledger(name.into()), Some(ledger.to_string())),
+                None => {
+                    let wasm = self.picked(action, "view_new.module")?;
+                    (ViewKind::Wasm(self.shared.state.views.add(&wasm)?), None)
+                }
+            };
             let title = text(action, "view_new.title");
             self.shared.state.settings.change(|s| {
                 if s.views.iter().any(|v| v.id == id) {
@@ -742,10 +769,10 @@ impl Dashboard {
                 }
                 s.views.push(View {
                     id: id.clone(),
-                    kind: ViewKind::Wasm(hash),
+                    kind,
                     enabled: false,
                     title,
-                    ledger: None,
+                    ledger,
                     params: BTreeMap::new(),
                     users: Some(Vec::new()),
                     link: None,
@@ -757,7 +784,7 @@ impl Dashboard {
         match result {
             Ok(id) => {
                 out.signal(json!({
-                    "view_new": { "id": "", "title": "", "module": [], "result": feedback("success", format!("Added /v/{id}: pick its ledger, then publish it.")) },
+                    "view_new": { "id": "", "title": "", "module": [], "ledger_view": "", "result": feedback("success", format!("Added /v/{id}: set it up, then publish it.")) },
                 }));
                 self.draw(out);
             }

@@ -1,12 +1,11 @@
-//! The whole loop with the counter example (`just test-ui`): the program sends its
-//! elements, buttons fire actions that become entries, and the program redraws for the state
-//! they changed.
+//! The whole loop with the counter example (`just test-ui`): its UI sends its elements, buttons
+//! fire actions that become entries, and the UI redraws for the state they changed.
 
-use rigatonn::{
-    Author, MemStore, RunEnvironment,
-    testing::{ledger, modules},
+use rigatonn::{Author, MemStore, Module, ModuleHash, RunEnvironment, testing::ledger_where};
+use rigatonn_app_core::{
+    Engine, Input, Widget,
+    testing::{example, example_ui},
 };
-use rigatonn_app_core::{Engine, Input, Widget, testing::example};
 use std::{
     sync::{
         Arc, Mutex,
@@ -63,18 +62,19 @@ fn wait_for(engine: &Engine<MemStore>, text: &str) -> bool {
 
 #[test]
 fn counter_round_trip() {
-    let wasm = example("counter");
+    let (wasm, ui) = (example("counter"), example_ui("counter"));
     let author = Author::from_secret([1; 32]);
-    let chain = ledger(&author, &wasm);
-    let env =
-        RunEnvironment::<MemStore>::join(std::path::Path::new(""), &modules(&wasm), author, chain)
-            .unwrap();
+    let chain = ledger_where(&author, &wasm, |c| c.uis.push(Module::new("Counter", &ui)));
+    let modules = [&wasm, &ui].map(|w| (ModuleHash::of(w), w.clone())).into();
+    let env = RunEnvironment::<MemStore>::join(std::path::Path::new(""), &modules, author, chain)
+        .unwrap();
     let env = Arc::new(Mutex::new(env));
     let local_changes = Arc::new(AtomicUsize::new(0));
     let redraws = Arc::new(AtomicUsize::new(0));
     let (counted, redrawn) = (local_changes.clone(), redraws.clone());
     let engine = Engine::start(
         env.clone(),
+        Some("Counter".into()),
         move || {
             counted.fetch_add(1, Ordering::SeqCst);
         },

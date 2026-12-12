@@ -1,28 +1,28 @@
-//! Programs' UIs: the program is a [hypereffect](https://andunieee.github.io/hypereffect/)
-//! server, and the host the transport between it and a renderer.
+//! Ledgers' UIs: modules the config names (see [`crate::Config::uis`]), each a
+//! [hypereffect](https://andunieee.github.io/hypereffect/) server of the ledger's state, with
+//! the host the transport between it and a renderer.
 //!
-//! A program with a UI exports these handlers besides `process`:
+//! A UI exports `memory`, `malloc`, `init` and these handlers:
 //!
 //! - `ui_hello(ptr, len)`, called with the renderer's hello signals as JSON when a session
-//!   starts: the program sends its signals and elements then;
+//!   starts: the UI sends its signals and elements then;
 //! - `ui_action(ptr, len)`, called with a hypereffect [`Action`] as JSON when the user does
 //!   something with an action handler;
 //! - `ui_state_changed()`, called whenever the state may have changed, batched;
 //! - `ui_entry(ptr, len)`, called with an [`EntryResult`] as JSON to report what became of an
-//!   entry the program asked for.
+//!   entry the UI asked for.
 //!
-//! The program owns the buffers, which the host allocated with its `malloc`. The handlers
-//! answer by calling `ui_send(ptr, len)` with hypereffect server messages, as lines, and
+//! The UI owns the buffers, which the host allocated with its `malloc`. The handlers answer by
+//! calling `ui_send(ptr, len)` with hypereffect server messages, as lines, and
 //! `ui_add_entry(ptr, len)` with an [`EntryRequest`] as JSON, as many times as they like. They
-//! can read the state, but not change it: only entries do that, and those are added once the
-//! handler returns. They run in one long-lived instance, separate from the ones entries are
-//! processed in, so the program can keep view state (a cart, the selected tab) in its memory
-//! between calls.
+//! can read the state, but not change it: only entries do that, and those are added (if the
+//! program takes them) once the handler returns. A session is one long-lived instance, so the
+//! UI can keep view state (a cart, the selected tab) in its memory between calls.
 //!
-//! A program's entry forms (see [`rigatonn_common::form`]) run in a session of their own, from
-//! [`RunEnvironment::form_session`], in the same way.
+//! The ledger's forms (see [`rigatonn_common::form`], [`crate::Config::forms`]) run in a session
+//! of their own, from [`RunEnvironment::form_session`], in the same way.
 
-use crate::run::{RunEnvironment, RunError, give_rows, guest_bytes, stored_state};
+use crate::run::{Compiled, RunEnvironment, RunError, give_rows, guest_bytes, stored_state};
 use crate::store::Store;
 use hypereffect::{Action, LineBuffer, Map, ServerMessage, Value};
 use rigatonn_common::form::{self, FormSchema, SuggestRequest, Suggestion};
@@ -32,11 +32,15 @@ use std::sync::Arc;
 use wasmtime::{Caller, Instance, Linker, StoreLimits, StoreLimitsBuilder};
 
 pub const HELLO_EXPORT: &str = "ui_hello";
+/// What a UI exports, besides its other handlers.
+pub(crate) const UI_EXPORTS: &[&str] = &["memory", "malloc", "init", HELLO_EXPORT];
+/// What forms export, besides `form_suggest`.
+pub(crate) const FORMS_EXPORTS: &[&str] = &["memory", "malloc", "init", form::SCHEMA_EXPORT];
 pub const ACTION_EXPORT: &str = "ui_action";
 pub const STATE_CHANGED_EXPORT: &str = "ui_state_changed";
 pub const ENTRY_EXPORT: &str = "ui_entry";
 
-/// A running instance of the program's UI handlers.
+/// A running instance of a UI's handlers, or the forms'.
 pub struct UiSession<S: Store + 'static> {
     store: wasmtime::Store<UiData<S>>,
     instance: Instance,
@@ -48,7 +52,7 @@ pub struct UiSession<S: Store + 'static> {
 struct UiData<S> {
     db: Arc<S>,
     output: UiOutput,
-    /// set when a host function failed for reasons that aren't the program's fault
+    /// set when a host function failed for reasons that aren't the module's fault
     host_error: Option<String>,
     limits: StoreLimits,
 }
@@ -58,9 +62,9 @@ struct UiData<S> {
 pub struct UiOutput {
     /// for the renderer
     pub messages: Vec<ServerMessage>,
-    /// entries the program asked for
+    /// entries the UI asked for
     pub entries: Vec<EntryRequest>,
-    /// what the program reported with `return_err` (or `return_skip`), and what it sent that
+    /// what the module reported with `return_err` (or `return_skip`), and what it sent that
     /// wasn't valid
     pub errors: Vec<String>,
     /// what form handlers answered with `form_reply`
@@ -71,10 +75,10 @@ pub struct UiOutput {
 pub enum UiError {
     /// the instance trapped (it panicked, ran out of fuel or memory, or broke a rule like
     /// writing to the state); start a new session, and drop what the renderer has of this one
-    #[error("the program's UI crashed: {0:#}")]
+    #[error("the UI crashed: {0:#}")]
     Crashed(wasmtime::Error),
 
-    #[error("the program's UI crashed earlier; start a new session")]
+    #[error("the UI crashed earlier; start a new session")]
     Dead,
 
     #[error(transparent)]
@@ -82,33 +86,31 @@ pub enum UiError {
 }
 
 impl<S: Store + 'static> RunEnvironment<S> {
-    /// Whether the ledger's program has a UI.
-    pub fn has_ui(&self) -> bool {
-        self.program
-            .module
-            .exports()
-            .any(|e| e.name() == HELLO_EXPORT)
+    /// The names of the ledger's UIs, in its config's order.
+    pub fn uis(&self) -> Vec<String> {
+        self.uis.iter().map(|(name, _)| name.clone()).collect()
     }
 
-    /// Starts an instance of the program's UI handlers. `None` if the program has no UI. Say
+    /// Starts an instance of the UI called `name`. `None` if the ledger has no such UI. Say
     /// [`UiSession::hello`] to it next.
-    pub fn ui_session(&self) -> Result<Option<UiSession<S>>, RunError> {
-        self.session(HELLO_EXPORT)
-    }
-
-    /// Starts an instance of the program's entry form handlers, to call
-    /// [`UiSession::form_schema`] and [`UiSession::form_suggest`] on. `None` if the program
-    /// doesn't describe its entries.
-    pub fn form_session(&self) -> Result<Option<UiSession<S>>, RunError> {
-        self.session(form::SCHEMA_EXPORT)
-    }
-
-    /// An instance of the program to call handlers of, if it exports `export`.
-    fn session(&self, export: &str) -> Result<Option<UiSession<S>>, RunError> {
-        let runner = &self.program;
-        if !runner.module.exports().any(|e| e.name() == export) {
-            return Ok(None);
+    pub fn ui_session(&self, name: &str) -> Result<Option<UiSession<S>>, RunError> {
+        match self.uis.iter().find(|(n, _)| n == name) {
+            Some((_, ui)) => self.session(ui).map(Some),
+            None => Ok(None),
         }
+    }
+
+    /// Starts an instance of the ledger's forms, to call [`UiSession::form_schema`] and
+    /// [`UiSession::form_suggest`] on. `None` if it has none.
+    pub fn form_session(&self) -> Result<Option<UiSession<S>>, RunError> {
+        self.forms
+            .as_ref()
+            .map(|forms| self.session(forms))
+            .transpose()
+    }
+
+    /// An instance of `module` to call handlers of.
+    fn session(&self, module: &Compiled) -> Result<UiSession<S>, RunError> {
         let mut store = wasmtime::Store::new(
             &self.engine,
             UiData {
@@ -126,21 +128,21 @@ impl<S: Store + 'static> RunEnvironment<S> {
             .map_err(RunError::Wasm)?;
         let linker = ui_linker::<S>(&self.engine)?;
         let instance = linker
-            .instantiate(&mut store, &runner.module)
+            .instantiate(&mut store, &module.module)
             .map_err(RunError::Wasm)?;
         instance
             .get_typed_func::<(), ()>(&mut store, "init")
             .and_then(|init| init.call(&mut store, ()))
             .map_err(RunError::Wasm)?;
-        Ok(Some(UiSession {
+        Ok(UiSession {
             store,
             instance,
             fuel_per_call: self.fuel_per_entry,
             dead: false,
-        }))
+        })
     }
 
-    /// Adds an entry the program's UI asked for. Rejections by the program, and its being
+    /// Adds an entry a UI asked for. Rejections by the program, and its being
     /// halted, are an outcome, not an error.
     pub fn add_requested(&mut self, request: &EntryRequest) -> Result<EntryOutcome, RunError> {
         let values = entry_values(&request.values);
@@ -171,28 +173,28 @@ impl<S: Store + 'static> UiSession<S> {
         self.call_with_json(HELLO_EXPORT, signals)
     }
 
-    /// Tells the program what the user did.
+    /// Tells the UI what the user did.
     pub fn action(&mut self, action: &Action) -> Result<UiOutput, UiError> {
         self.call_with_json(ACTION_EXPORT, action)
     }
 
-    /// Tells the program the state may have changed.
+    /// Tells the UI the state may have changed.
     pub fn state_changed(&mut self) -> Result<UiOutput, UiError> {
         self.call(|instance, store| {
             match instance.get_typed_func::<(), ()>(&mut *store, STATE_CHANGED_EXPORT) {
                 Ok(f) => f.call(&mut *store, ()),
-                // the program doesn't care
+                // the UI doesn't care
                 Err(_) => Ok(()),
             }
         })
     }
 
-    /// Tells the program what became of an entry it asked for.
+    /// Tells the UI what became of an entry it asked for.
     pub fn entry(&mut self, result: &EntryResult) -> Result<UiOutput, UiError> {
         self.call_with_json(ENTRY_EXPORT, result)
     }
 
-    /// The kinds of entries the program takes, as it describes them.
+    /// The kinds of entries the program takes, as the forms describe them.
     pub fn form_schema(&mut self) -> Result<FormSchema, UiError> {
         let output = self.call(|instance, store| {
             instance
@@ -202,7 +204,7 @@ impl<S: Store + 'static> UiSession<S> {
         reply(output)
     }
 
-    /// Values to suggest for one being typed, best first; none if the program doesn't
+    /// Values to suggest for one being typed, best first; none if the forms don't
     /// suggest any.
     pub fn form_suggest(&mut self, request: &SuggestRequest) -> Result<Vec<Suggestion>, UiError> {
         if self
@@ -216,7 +218,7 @@ impl<S: Store + 'static> UiSession<S> {
     }
 
     /// Plays out what a handler produced: messages go to `apply`, errors to `on_error`, and
-    /// the entries the program asked for are added, after which the program is told how that
+    /// the entries the UI asked for are added, after which the UI is told how that
     /// went (which may produce more of everything). Returns whether any entry was added, in
     /// which case the state changed and the caller should call [`Self::state_changed`] (soon,
     /// or right away).
@@ -251,7 +253,7 @@ impl<S: Store + 'static> UiSession<S> {
         }
     }
 
-    /// Runs a handler that takes JSON, if the program has it.
+    /// Runs a handler that takes JSON, if the module has it.
     fn call_with_json(
         &mut self,
         export: &str,
@@ -259,7 +261,7 @@ impl<S: Store + 'static> UiSession<S> {
     ) -> Result<UiOutput, UiError> {
         if self.instance.get_export(&mut self.store, export).is_none() {
             return Ok(UiOutput {
-                errors: vec![format!("the program has no {export}")],
+                errors: vec![format!("the module has no {export}")],
                 ..Default::default()
             });
         }
@@ -304,10 +306,10 @@ impl<S: Store + 'static> UiSession<S> {
 fn reply<T: serde::de::DeserializeOwned>(output: UiOutput) -> Result<T, UiError> {
     let bytes = output.replies.last().ok_or_else(|| {
         let why = output.errors.join("; ");
-        RunError::BadWasm(format!("the program didn't answer: {why}"))
+        RunError::BadWasm(format!("the module didn't answer: {why}"))
     })?;
     serde_json::from_slice(bytes)
-        .map_err(|e| RunError::BadWasm(format!("the program's answer isn't valid: {e}")).into())
+        .map_err(|e| RunError::BadWasm(format!("the module's answer isn't valid: {e}")).into())
 }
 
 /// Copies `bytes` into a buffer allocated with the guest's `malloc`, from outside a host call.
@@ -461,10 +463,10 @@ mod tests {
     use super::*;
     use crate::{MemStore, RunError};
 
-    /// A program whose UI handlers send a fixed message; whose hello asks for an entry; whose
-    /// action handler echoes the action back (which isn't a valid message), reports an error,
-    /// and tries to change the state when the action is long. Its `process` tries to send a
-    /// message, so every entry is rejected.
+    /// A UI whose handlers send a fixed message; whose hello asks for an entry; whose action
+    /// handler echoes the action back (which isn't a valid message), reports an error, and
+    /// tries to change the state when the action is long. It's a program too, whose `process`
+    /// tries to send a message, so every entry is rejected.
     const UI_WAT: &str = r#"
 (module
   (import "env" "state_modify_internal" (func $modify (param i32 i32 i32 i32 i32) (result i32)))
@@ -499,15 +501,31 @@ mod tests {
       (then (drop (call $modify (i32.const 64) (i32.const 2) (i32.const 80) (i32.const 11) (i32.const 7)))))))
 "#;
 
-    fn env_running(wat: &str) -> RunEnvironment<MemStore> {
+    /// A ledger running `program`, and `wat` as its UI `ui` if `ui`, and as its forms if
+    /// `forms`.
+    fn ledger(
+        program: &str,
+        wat: &str,
+        ui: bool,
+        forms: bool,
+    ) -> Result<RunEnvironment<MemStore>, RunError> {
         let author = crate::Author::from_secret([1; 32]);
-        let modules = crate::Modules::from([(crate::ModuleHash::of(wat.as_bytes()), wat.into())]);
-        let chain = crate::testing::ledger(&author, wat.as_bytes());
-        RunEnvironment::join(std::path::Path::new(""), &modules, author, chain).unwrap()
+        let modules = crate::Modules::from_iter(
+            [program, wat].map(|w| (crate::ModuleHash::of(w.as_bytes()), w.into())),
+        );
+        let chain = crate::testing::ledger_where(&author, program.as_bytes(), |c| {
+            if ui {
+                c.uis.push(crate::Module::new("ui", wat.as_bytes()));
+            }
+            if forms {
+                c.forms = Some(crate::ModuleHash::of(wat.as_bytes()));
+            }
+        });
+        RunEnvironment::join(std::path::Path::new(""), &modules, author, chain)
     }
 
     fn env() -> RunEnvironment<MemStore> {
-        env_running(UI_WAT)
+        ledger(UI_WAT, UI_WAT, true, false).unwrap()
     }
 
     fn action(name: &str) -> Action {
@@ -521,8 +539,8 @@ mod tests {
     #[test]
     fn handlers_send_messages_and_report_errors() {
         let env = env();
-        assert!(env.has_ui());
-        let mut ui = env.ui_session().unwrap().unwrap();
+        assert_eq!(env.uis(), vec!["ui".to_string()]);
+        let mut ui = env.ui_session("ui").unwrap().unwrap();
         let output = ui.state_changed().unwrap();
         assert_eq!(output.messages, vec![ServerMessage::remove("s")]);
         assert!(output.errors.is_empty());
@@ -539,7 +557,7 @@ mod tests {
     #[test]
     fn entries_are_added_and_reported_back() {
         let mut env = env();
-        let mut ui = env.ui_session().unwrap().unwrap();
+        let mut ui = env.ui_session("ui").unwrap().unwrap();
         let output = ui.hello(&Map::new()).unwrap();
         assert_eq!(
             output.entries,
@@ -562,7 +580,7 @@ mod tests {
     #[test]
     fn handlers_cant_change_the_state() {
         let env = env();
-        let mut ui = env.ui_session().unwrap().unwrap();
+        let mut ui = env.ui_session("ui").unwrap().unwrap();
         let err = ui.action(&action(&"x".repeat(300))).unwrap_err();
         assert!(matches!(err, UiError::Crashed(_)), "{err}");
         assert!(matches!(ui.state_changed(), Err(UiError::Dead)));
@@ -577,10 +595,20 @@ mod tests {
     }
 
     #[test]
-    fn programs_without_ui_have_no_session() {
-        let env = env_running(crate::testing::COUNTER_WAT);
-        assert!(!env.has_ui());
-        assert!(env.ui_session().unwrap().is_none());
+    fn ledgers_run_the_uis_their_config_names() {
+        let counter = crate::testing::COUNTER_WAT;
+        let env = ledger(counter, counter, false, false).unwrap();
+        assert!(env.uis().is_empty());
+        assert!(env.ui_session("ui").unwrap().is_none());
+        assert!(env.form_session().unwrap().is_none());
+        // a module named as a UI has to be one
+        assert!(matches!(
+            ledger(counter, counter, true, false),
+            Err(RunError::BadWasm(_))
+        ));
+        let env = ledger(counter, UI_WAT, true, false).unwrap();
+        assert!(env.ui_session("ui").unwrap().is_some());
+        assert!(env.ui_session("other").unwrap().is_none());
     }
 
     #[test]
@@ -594,8 +622,8 @@ mod tests {
         );
     }
 
-    /// A program that describes its entries: one kind, `k`, whose `a` is 1 or 2, of which it
-    /// suggests 1. `process` takes everything.
+    /// Forms that describe one kind of entries, `k`, whose `a` is 1 or 2, of which they suggest
+    /// 1. It's a program too, whose `process` takes everything.
     const FORM_WAT: &str = r#"
 (module
   (import "env" "form_reply" (func $reply (param i32 i32)))
@@ -618,9 +646,9 @@ mod tests {
 
     #[test]
     fn forms_describe_entries_and_suggest_values() {
-        let env = env_running(FORM_WAT);
-        assert!(env.ui_session().unwrap().is_none());
-        let mut form = env.form_session().unwrap().unwrap();
+        let forms = ledger(FORM_WAT, FORM_WAT, false, true).unwrap();
+        assert!(forms.ui_session("ui").unwrap().is_none());
+        let mut form = forms.form_session().unwrap().unwrap();
         let schema = form.form_schema().unwrap();
         assert_eq!(
             schema.key("k", "a").unwrap().choices,
@@ -637,7 +665,7 @@ mod tests {
             vec![Suggestion::new(1).label("one")]
         );
 
-        // programs that don't describe their entries have no form session
-        assert!(env_running(UI_WAT).form_session().unwrap().is_none());
+        // ledgers without forms have no form session
+        assert!(env().form_session().unwrap().is_none());
     }
 }

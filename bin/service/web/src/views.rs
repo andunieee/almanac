@@ -1,5 +1,6 @@
 //! The user's views: pages at `/v/<id>` publishing what a ledger holds. The query view browses
-//! its state and entries; a model writes others from what the user describes.
+//! its state and entries; a ledger may name views of its own, which its leader keeps; a model
+//! writes others from what the user describes.
 
 use crate::{Problem, api, copy, job::JobProgress, origin, shell::Shell};
 use leptos::{prelude::*, task::spawn_local};
@@ -27,6 +28,16 @@ pub fn Views() -> impl IntoView {
     let ledger = RwSignal::new(String::new());
     let ask = RwSignal::new(String::new());
     let kind = RwSignal::new("query".to_string());
+    // one of the ledger's views, for a view of that kind
+    let ledger_view = RwSignal::new(String::new());
+    let ledger_views = move || {
+        ledgers
+            .get()
+            .and_then(Result::ok)
+            .and_then(|ls| ls.into_iter().find(|l| l.id == ledger.get()))
+            .map(|l| l.views)
+            .unwrap_or_default()
+    };
     let error = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);
     let job = RwSignal::new(None::<String>);
@@ -44,8 +55,14 @@ pub fn Views() -> impl IntoView {
         busy.set(true);
         error.set(None);
         spawn_local(async move {
-            let result = if kind.get_untracked() == "query" {
-                let body = json!({ "id": address.get_untracked(), "ledger": ledger.get_untracked(), "access": "private" });
+            let result = if kind.get_untracked() != "model" {
+                let of_ledger = (kind.get_untracked() == "ledger").then(|| ledger_view.get_untracked());
+                let body = json!({
+                    "id": address.get_untracked(),
+                    "ledger": ledger.get_untracked(),
+                    "ledger_view": of_ledger,
+                    "access": "private",
+                });
                 api::put::<Value>("/app/api/views", &body)
                     .await
                     .map(|_| reload.update(|n| *n += 1))
@@ -123,7 +140,11 @@ pub fn Views() -> impl IntoView {
                                     <header>
                                         <h3><a href=page.clone() target="_blank">"/v/"{v.id.clone()}</a></h3>
                                         <span class="muted small">
-                                            {match &v.kind { api::ViewKind::Query => "query view", api::ViewKind::Wasm(_) => "written by a model" }}
+                                            {match &v.kind {
+                                                api::ViewKind::Query => "query view".to_string(),
+                                                api::ViewKind::Wasm(_) => "written by a model".to_string(),
+                                                api::ViewKind::Ledger(name) => format!("its view {name}"),
+                                            }}
                                             " of "{ledger_name(&v.ledger)}
                                         </span>
                                     </header>
@@ -169,10 +190,25 @@ pub fn Views() -> impl IntoView {
                     </div>
                     <div class="row">
                         <label class="check"><input type="radio" name="kind" checked on:change=move |_| kind.set("query".into())/>"A query view: its state and entries, to browse"</label>
+                        <Show when=move || !ledger_views().is_empty()>
+                            <label class="check"><input type="radio" name="kind" on:change=move |_| kind.set("ledger".into())/>"One of the ledger's own views"</label>
+                        </Show>
                         <Show when=models>
                             <label class="check"><input type="radio" name="kind" on:change=move |_| kind.set("model".into())/>"One a model writes"</label>
                         </Show>
                     </div>
+                    <Show when=move || kind.get() == "ledger">
+                        <label>"Which"
+                            <select on:change=move |e| ledger_view.set(event_target_value(&e))>
+                                <option value="">"Pick one"</option>
+                                {move || ledger_views().into_iter().map(|name| {
+                                    let selected = name == ledger_view.get_untracked();
+                                    let label = name.clone();
+                                    view! { <option value=name selected=selected>{label}</option> }
+                                }).collect_view()}
+                            </select>
+                        </label>
+                    </Show>
                     <Show when=move || kind.get() == "model">
                         <label>"What should it show?"
                             <textarea rows="4" placeholder="A monthly report of what each of us spent, by category, as a table and a bar chart."

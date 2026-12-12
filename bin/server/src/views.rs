@@ -98,7 +98,20 @@ async fn serve(
                 user.clone(),
                 base.clone(),
             );
-            wasm_view(state.clone(), view, hash, request).await
+            wasm_view(state.clone(), view, Module::Here(hash), request).await
+        }
+        ViewKind::Ledger(name) => {
+            let request = served::request(
+                &method,
+                &path,
+                &uri,
+                &headers,
+                body,
+                view.params.clone(),
+                user.clone(),
+                base.clone(),
+            );
+            wasm_view(state.clone(), view, Module::Ledgers(name), request).await
         }
     };
     if let Some(cookie) = cookie
@@ -172,10 +185,18 @@ fn signed_in(
         .into_response())
 }
 
+/// Where a view's module is.
+enum Module {
+    /// kept here, by its hash
+    Here(String),
+    /// named by its ledger's config, which this is the name of
+    Ledgers(String),
+}
+
 async fn wasm_view(
     state: Arc<AppState>,
     view: View,
-    hash: String,
+    module: Module,
     request: ViewRequest,
 ) -> Response {
     let run = tokio::task::spawn_blocking(move || {
@@ -183,7 +204,13 @@ async fn wasm_view(
             Some(id) => ledger_of(&state.peer.library, id).ok_or("its ledger isn't here")?,
             None => return Err("it isn't set up with a ledger".to_string()),
         };
-        state.views.run(&hash, ledger, &request).0
+        match module {
+            Module::Here(hash) => state.views.run(&hash, ledger, &request).0,
+            Module::Ledgers(name) => match state.views.run_ledger(ledger, &name, &request) {
+                Some((response, _)) => response,
+                None => Err(format!("its ledger has no view called {name} anymore")),
+            },
+        }
     })
     .await;
     served::response(run.unwrap_or_else(|err| Err(err.to_string())))
@@ -222,6 +249,6 @@ pub fn keep_used(state: &AppState) {
     let views = state.settings.get().views;
     state.views.keep(views.iter().filter_map(|v| match &v.kind {
         ViewKind::Wasm(hash) => Some(hash.as_str()),
-        ViewKind::Builtin(_) => None,
+        ViewKind::Builtin(_) | ViewKind::Ledger(_) => None,
     }));
 }

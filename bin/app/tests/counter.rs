@@ -78,7 +78,12 @@ fn snapshot(test: &mut TestingRunner, name: &str) {
 #[test]
 fn counts_through_rust() {
     let dir = tempfile::tempdir().unwrap();
-    testing::found(dir.path(), "Score", testing::example("counter"));
+    testing::found(
+        dir.path(),
+        "Score",
+        testing::example("counter"),
+        vec![("Counter", testing::example_ui("counter"))],
+    );
     let options = Options {
         data_dir: Some(dir.path().to_string_lossy().into_owned()),
         bluetooth: Some(false),

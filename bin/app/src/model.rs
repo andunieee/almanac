@@ -7,7 +7,7 @@ use futures_channel::mpsc;
 use futures_util::StreamExt;
 use rigatonn_app_core::{
     AppError, AppView, AssistantView, DictateMode, EntryView, LedgerView, PeersView, RigatonnApp,
-    VersionView,
+    Role, VersionView,
 };
 
 /// Entries the raw log shows, the newest ones.
@@ -133,6 +133,15 @@ impl Model {
     /// Fails if the new build rejects entries, saying how many.
     pub fn update_program(&self, id: &str, wasm: Vec<u8>) -> Option<String> {
         self.attempt(|a| rejected(a.update_program(id.into(), wasm)?, "Updated"))
+    }
+
+    pub fn select_ui(&self, ledger: &str, ui: &str) -> Option<String> {
+        self.attempt(|a| a.select_ui(ledger.into(), ui.into()))
+    }
+
+    /// Names `wasm` for `role`, or takes what's there out.
+    pub fn set_module(&self, id: &str, role: Role, wasm: Option<Vec<u8>>) -> Option<String> {
+        self.attempt(|a| a.set_module(id.into(), role, wasm))
     }
 
     /// Fails if entries aren't in effect under the new rule, saying how many.

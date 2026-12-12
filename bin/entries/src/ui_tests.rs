@@ -14,47 +14,69 @@ use crate::app::App;
 use crate::book::Book;
 use crate::node::Library;
 
-/// The shop example's WASM, built once.
+/// The shop example's program, built once.
 fn shop() -> &'static [u8] {
     static WASM: OnceLock<Vec<u8>> = OnceLock::new();
-    WASM.get_or_init(|| {
-        let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let target = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/examples");
-        let output = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
-            .args(["build", "--release", "-p", "example_shop"])
-            .args([
-                "--message-format=json",
-                "--target",
-                "wasm32-unknown-unknown",
-            ])
-            .arg("--target-dir")
-            .arg(&target)
-            .current_dir(&workspace)
-            .env_remove("CARGO_TARGET_DIR")
-            .env_remove("RUSTFLAGS")
-            .env_remove("CARGO_ENCODED_RUSTFLAGS")
-            .stderr(std::process::Stdio::inherit())
-            .output()
-            .expect("running cargo to build the shop example");
-        assert!(output.status.success(), "building the shop example failed");
-        // where cargo put it, which its config may decide
-        let wasm = String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-            .filter(|message| message["reason"] == "compiler-artifact")
-            .filter_map(|message| message["filenames"].as_array().cloned())
-            .flatten()
-            .filter_map(|file| file.as_str().map(PathBuf::from))
-            .find(|file| file.extension().is_some_and(|ext| ext == "wasm"))
-            .expect("cargo didn't say where the shop example's .wasm is");
-        std::fs::read(wasm).unwrap()
-    })
+    WASM.get_or_init(|| build("example_shop"))
+}
+
+/// The shop example's forms, built once.
+fn shop_forms() -> &'static [u8] {
+    static WASM: OnceLock<Vec<u8>> = OnceLock::new();
+    WASM.get_or_init(|| build("forms_shop"))
+}
+
+/// Founds a ledger, Shop, running the shop example with its forms, in `library`.
+fn found_shop(library: &Library, me: &str) -> std::sync::Arc<crate::book::Ledger> {
+    let ledger = library.found("Shop", me, shop().to_vec()).unwrap();
+    library
+        .set_module(
+            &ledger.id,
+            &rigatonn::Role::Forms,
+            Some(shop_forms().to_vec()),
+        )
+        .unwrap();
+    ledger
+}
+
+/// The WASM of a crate of the workspace's, built for its tests.
+fn build(package: &str) -> Vec<u8> {
+    let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let target = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/examples");
+    let output = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+        .args(["build", "--release", "-p", package])
+        .args([
+            "--message-format=json",
+            "--target",
+            "wasm32-unknown-unknown",
+        ])
+        .arg("--target-dir")
+        .arg(&target)
+        .current_dir(&workspace)
+        .env_remove("CARGO_TARGET_DIR")
+        .env_remove("RUSTFLAGS")
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        .stderr(std::process::Stdio::inherit())
+        .output()
+        .expect("running cargo to build an example");
+    assert!(output.status.success(), "building {package} failed");
+    // where cargo put it, which its config may decide
+    let wasm = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|message| message["reason"] == "compiler-artifact")
+        .filter_map(|message| message["filenames"].as_array().cloned())
+        .flatten()
+        .filter_map(|file| file.as_str().map(PathBuf::from))
+        .find(|file| file.extension().is_some_and(|ext| ext == "wasm"))
+        .unwrap_or_else(|| panic!("cargo didn't say where {package}'s .wasm is"));
+    std::fs::read(wasm).unwrap()
 }
 
 fn harness(dir: &std::path::Path) -> Harness<'static, App> {
     let author = rigatonn::Author::from_secret([7; 32]);
     let (library, _) = Library::open(dir, author).unwrap();
-    let ledger = library.found("Shop", "me", shop().to_vec()).unwrap();
+    let ledger = found_shop(&library, "me");
     let book = Book::open(ledger);
     Harness::builder()
         .with_size((1100.0, 420.0))
@@ -228,10 +250,7 @@ fn joins_a_ledger_and_syncs() {
     let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let leader = crate::node::Node::open(a.path(), "leader").unwrap();
     let member = crate::node::Node::open(b.path(), "member").unwrap();
-    let ledger = leader
-        .library
-        .found("Shop", "leader", shop().to_vec())
-        .unwrap();
+    let ledger = found_shop(&leader.library, "leader");
     let key = *member.id().as_bytes();
     let add = |c: &mut rigatonn::Config| {
         c.members.push(rigatonn::Member {

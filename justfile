@@ -26,12 +26,12 @@ test-ui:
   cargo test -p rigatonn -p rigatonn_common -p rigatonn_node
   cargo test -p rigatonn_app_core -p rigatonn_app
 
-# Build every example program, to found ledgers with or add to them
+# Build every example program, to found ledgers with, and their UIs and forms, to add to them
 examples:
-  cargo build --release --target {{wasm_target}} $(ls wasm/programs | sed 's/^/-p example_/')
-  @ls {{target_dir}}/{{wasm_target}}/{{wasm_profile}}/example_*.wasm
+  cargo build --release --target {{wasm_target}} $(ls wasm/programs | sed 's/^/-p example_/') $(ls wasm/uis | sed 's/^/-p ui_/') $(ls wasm/forms | sed 's/^/-p forms_/')
+  @cd {{target_dir}}/{{wasm_target}}/{{wasm_profile}} && ls example_*.wasm ui_*.wasm forms_*.wasm
 
-# Build every example view, to publish on a server from its dashboard
+# Build every example view, to add to ledgers or publish on a server from its dashboard
 views:
   cargo build --release --target {{wasm_target}} $(ls wasm/views | sed 's/^/-p view_/')
   @ls {{target_dir}}/{{wasm_target}}/{{wasm_profile}}/view_*.wasm
@@ -49,14 +49,20 @@ build-android:
   cd bin/app/android && ./gradlew assembleDebug -Pabis={{android_abis}}
   @echo "APK: {{apk}}"
 
-# Copy the example programs to every connected device's Download folder, to pick them in the app
+# Copy the example programs, UIs and forms to every connected device's Download folder, to
+# pick them in the app: `counter.wasm`, `counter-ui.wasm`, `shop-forms.wasm`…
 push-examples: examples
   #!/usr/bin/env bash
   set -euo pipefail
   for d in $(adb devices | awk 'NR > 1 && $2 == "device" {print $1}'); do
-    for wasm in {{target_dir}}/{{wasm_target}}/{{wasm_profile}}/example_*.wasm; do
+    for wasm in {{target_dir}}/{{wasm_target}}/{{wasm_profile}}/{example,ui,forms}_*.wasm; do
       name=$(basename "$wasm" .wasm)
-      adb -s "$d" push "$wasm" "/sdcard/Download/${name#example_}.wasm"
+      case "$name" in
+        example_*) name=${name#example_} ;;
+        ui_*) name=${name#ui_}-ui ;;
+        forms_*) name=${name#forms_}-forms ;;
+      esac
+      adb -s "$d" push "$wasm" "/sdcard/Download/$name.wasm"
     done
   done
 

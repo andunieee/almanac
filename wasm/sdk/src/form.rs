@@ -1,5 +1,7 @@
-//! The program's side of its entry forms (see [`rigatonn_common::form`] for the whole
-//! picture): it implements [`Form`] and exports it with [`form_app!`](crate::form_app):
+//! The forms' side (see [`rigatonn_common::form`] for the whole picture): a module a ledger's
+//! config names as its forms, which may be its program itself (a program that exports forms is
+//! its ledger's forms when it's founded or put in) or a module of its own, which exports `init`
+//! as programs do. It implements [`Form`] and exports it with [`form_app!`](crate::form_app):
 //!
 //! ```ignore
 //! struct ShopForm;
@@ -20,7 +22,7 @@
 pub use rigatonn_common::form::{FormSchema, KeyForm, KindForm, SuggestRequest, Suggestion};
 pub use serde_json::Value;
 
-/// What entries a program takes, for apps that make and edit them themselves.
+/// What entries a ledger's program takes, for apps that make and edit them themselves.
 pub trait Form {
     /// The kinds of entries it takes.
     fn schema() -> FormSchema;
@@ -38,8 +40,8 @@ pub fn reply(value: &impl serde::Serialize) {
     unsafe { crate::form_reply(json.as_ptr(), json.len()) }
 }
 
-/// Exports a [`Form`] as the program's entry forms. The host calls `form_schema()`, and
-/// `form_suggest(ptr, len)` with a [`SuggestRequest`] as JSON, allocated with the program's
+/// Exports a [`Form`] as the module's forms. The host calls `form_schema()`, and
+/// `form_suggest(ptr, len)` with a [`SuggestRequest`] as JSON, allocated with the module's
 /// `malloc` and freed here.
 #[macro_export]
 macro_rules! form_app {

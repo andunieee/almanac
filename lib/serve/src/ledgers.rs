@@ -55,6 +55,15 @@ pub struct LedgerOutput {
     pub version: u64,
     /// the hash of the module of the program it runs over its entries, which builds its state
     pub program: String,
+    /// the names of its UIs, which show its state and ask for entries
+    #[serde(default)]
+    pub uis: Vec<String>,
+    /// the names of its views, which answer HTTP requests with what it holds
+    #[serde(default)]
+    pub views: Vec<String>,
+    /// it has forms, which describe the entries its program takes
+    #[serde(default)]
+    pub forms: bool,
     /// the leader's key
     pub leader: String,
     /// whether the server leads it
@@ -80,6 +89,9 @@ pub fn ledger_output(ledger: &Ledger<MdbxStore>) -> LedgerOutput {
         name,
         version: config.version,
         program: config.program.to_hex(),
+        uis: config.uis.iter().map(|m| m.name.clone()).collect(),
+        views: config.views.iter().map(|m| m.name.clone()).collect(),
+        forms: config.forms.is_some(),
         leader: to_hex(&config.leader),
         leads: env.leads(),
         offered_to: config.offered_to.map(|k| to_hex(&k)),

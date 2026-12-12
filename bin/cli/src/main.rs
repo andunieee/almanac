@@ -2,13 +2,14 @@ use anyhow::anyhow;
 use clap::{Parser, Subcommand};
 use mimalloc::MiMalloc;
 use rigatonn::{
-    ApplyReport, Config, LedgerId, MdbxStore, Member, ModuleHash, Modules, Query, Rule,
+    ApplyReport, Config, LedgerId, MdbxStore, Member, ModuleHash, Modules, Query, Role, Rule,
 };
+use rigatonn_common::view::ViewRequest;
 use rigatonn_common::{
     entry::{EntryId, from_hex, to_hex, values_to_json},
     rmp_json,
 };
-use rigatonn_node::{Library, net};
+use rigatonn_node::{Library, net, views};
 use std::io::Write;
 
 mod editable_entry;
@@ -104,15 +105,31 @@ enum Commands {
     Revert { id: EntryId, key: String },
     /// apply entries that were stored but not applied yet
     CatchUp,
-    /// run the program's UI in the terminal: its elements are printed, and commands read from
-    /// stdin act on them
-    Ui,
+    /// run one of the ledger's UIs in the terminal (its first, if it's not named): its elements
+    /// are printed, and commands read from stdin act on them
+    Ui { name: Option<String> },
+    /// answer a request with one of the ledger's views, and print what it answers with
+    View {
+        name: String,
+        /// the path under the view's, like `/2026-12?format=csv`
+        #[arg(default_value = "/")]
+        path: String,
+    },
     /// rebuild the state from scratch by running every entry through the program again
     Replay,
     /// print the ledger's id, which its members sync it by, and this peer's
     Id,
-    /// print the ledger's config: its leader, members, rule and program
+    /// print the ledger's config: its leader, members, rule, program and other modules
     Config,
+    /// as the ledger's leader: make a module (.wasm) its UI called `name`, or take that UI out
+    /// if there's no file
+    SetUi { name: String, file: Option<String> },
+    /// as the ledger's leader: make a module (.wasm) its view called `name`, or take that view
+    /// out if there's no file
+    SetView { name: String, file: Option<String> },
+    /// as the ledger's leader: make a module (.wasm) its forms, or take them out if there's no
+    /// file
+    SetForms { file: Option<String> },
     /// as the ledger's leader: change the CEL expression that says who may write what
     Rule { rule: String },
     /// as the ledger's leader: make a peer (by its node id) a member, which syncs it
@@ -366,6 +383,42 @@ fn main() -> anyhow::Result<()> {
             library.reconfigure(&ledger.id, add, Modules::new())?;
             return Ok(());
         }
+        Commands::SetUi { name, file } => {
+            let wasm = file.map(std::fs::read).transpose()?;
+            library.set_module(&ledger.id, &Role::Ui(name), wasm)?;
+            return Ok(());
+        }
+        Commands::SetView { name, file } => {
+            let wasm = file.map(std::fs::read).transpose()?;
+            library.set_module(&ledger.id, &Role::View(name), wasm)?;
+            return Ok(());
+        }
+        Commands::SetForms { file } => {
+            let wasm = file.map(std::fs::read).transpose()?;
+            library.set_module(&ledger.id, &Role::Forms, wasm)?;
+            return Ok(());
+        }
+        Commands::View { name, path } => {
+            let (path, query) = path.split_once('?').unwrap_or((&path, ""));
+            let request = ViewRequest {
+                method: "GET".into(),
+                path: path.to_string(),
+                query: url::form_urlencoded::parse(query.as_bytes())
+                    .into_owned()
+                    .collect(),
+                base: format!("/{name}"),
+                ..ViewRequest::default()
+            };
+            let host = rigatonn::ViewHost::new()?;
+            let response = views::run(&host, ledger, &name, &request)
+                .ok_or_else(|| anyhow!("the ledger has no view called {name}"))??;
+            writeln!(std::io::stderr(), "{}", response.status)?;
+            for (header, value) in &response.headers {
+                writeln!(std::io::stderr(), "{header}: {value}")?;
+            }
+            std::io::stdout().write_all(&response.body)?;
+            return Ok(());
+        }
         _ => {}
     }
     let mut env = ledger.env();
@@ -384,12 +437,21 @@ fn main() -> anyhow::Result<()> {
             }
         }
         Commands::CatchUp => print_report(&env.catch_up()?)?,
-        Commands::Ui => ui::run(&mut env)?,
+        Commands::Ui { name } => {
+            let name = name
+                .or_else(|| env.uis().into_iter().next())
+                .ok_or_else(|| anyhow!("the ledger has no UI"))?;
+            ui::run(&mut env, &name)?
+        }
         Commands::Id
         | Commands::Sync { .. }
         | Commands::Join { .. }
         | Commands::Rule { .. }
-        | Commands::Member { .. } => unreachable!(),
+        | Commands::Member { .. }
+        | Commands::SetUi { .. }
+        | Commands::SetView { .. }
+        | Commands::SetForms { .. }
+        | Commands::View { .. } => unreachable!(),
         Commands::History { id } => {
             let versions: Vec<serde_json::Value> = env
                 .history(id)?
@@ -437,6 +499,15 @@ fn main() -> anyhow::Result<()> {
                 "name": config.name,
                 "leader": key(&config.leader),
                 "program": config.program.to_hex(),
+                "uis": config.uis.iter().map(|m| serde_json::json!({
+                    "name": m.name,
+                    "module": m.module.to_hex(),
+                })).collect::<Vec<_>>(),
+                "views": config.views.iter().map(|m| serde_json::json!({
+                    "name": m.name,
+                    "module": m.module.to_hex(),
+                })).collect::<Vec<_>>(),
+                "forms": config.forms.map(|m| m.to_hex()),
                 "members": config.members.iter().map(|m| serde_json::json!({
                     "key": key(&m.key),
                     "name": m.name,

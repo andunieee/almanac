@@ -4,6 +4,7 @@
 pub mod library;
 pub mod net;
 pub mod session;
+pub mod views;
 
 pub use library::{Ledger, Library};
 pub use session::{SharedEnv, SyncStats, sync_session};

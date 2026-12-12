@@ -135,22 +135,49 @@ async fn serve(
                 None,
                 base,
             );
-            wasm_view(state, view, hash, request).await
+            wasm_view(state, view, Module::Here(hash), request).await
+        }
+        ViewKind::Ledger(name) => {
+            let request = served::request(
+                &method,
+                &path,
+                &uri,
+                &headers,
+                body,
+                view.params.clone(),
+                None,
+                base,
+            );
+            wasm_view(state, view, Module::Ledgers(name), request).await
         }
     }
+}
+
+/// Where a view's module is.
+enum Module {
+    /// kept here, by its hash
+    Here(String),
+    /// named by its ledger's config, which this is the name of
+    Ledgers(String),
 }
 
 async fn wasm_view(
     state: Arc<AppState>,
     view: View,
-    hash: String,
+    module: Module,
     request: rigatonn_common::view::ViewRequest,
 ) -> Response {
     let run = tokio::task::spawn_blocking(move || {
         let Some(ledger) = ledger_of(&state.peer.library, &view.ledger) else {
             return Err("its ledger isn't here".to_string());
         };
-        let (answer, burned) = state.views.run(&hash, ledger, &request);
+        let (answer, burned) = match module {
+            Module::Here(hash) => state.views.run(&hash, ledger, &request),
+            Module::Ledgers(name) => state
+                .views
+                .run_ledger(ledger, &name, &request)
+                .unwrap_or_else(|| (Err(format!("its ledger has no view called {name}")), 0)),
+        };
         let _ = state
             .db
             .add_usage(view.user, &view.ledger, Metric::ViewFuel, burned as i64);

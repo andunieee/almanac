@@ -1,7 +1,8 @@
-//! The program's side of its UI (see the host's `ui` module for the whole picture).
+//! A UI's side (see the host's `ui` module for the whole picture): a module of its own, which a
+//! ledger's config names besides its program.
 //!
-//! A program describes its UI as a [hypereffect](https://andunieee.github.io/hypereffect/)
-//! server: it implements [`Ui`] and exports it with [`ui_app!`](crate::ui_app):
+//! A UI is a [hypereffect](https://andunieee.github.io/hypereffect/) server of the ledger's
+//! state: it implements [`Ui`] and exports it with [`ui_app!`](crate::ui_app):
 //!
 //! ```ignore
 //! #[derive(Default)]
@@ -27,7 +28,7 @@ pub use hypereffect::{
 };
 pub use rigatonn_common::ui::{EntryOutcome, EntryRequest, EntryResult, EntryValues};
 
-/// A program's UI, for one session with a renderer. A new one is made (with [`Default`]) for
+/// A UI, for one session with a renderer. A new one is made (with [`Default`]) for
 /// every hello.
 pub trait Ui: Default {
     /// The renderer connected: send the initial signals and elements.
@@ -82,21 +83,30 @@ pub unsafe fn take<T: serde::de::DeserializeOwned>(ptr: *mut u8, len: usize) -> 
     }
 }
 
-/// Exports a [`Ui`] as the program's UI. The host calls:
+/// Exports a [`Ui`] as the module's UI, with the `init` UIs export (which sets up the logger).
+/// The host calls:
 ///
 /// - `ui_hello(ptr, len)` with the hello's signals as JSON, which starts a new session;
 /// - `ui_action(ptr, len)` with an [`Action`] as JSON;
 /// - `ui_state_changed()`, batched;
 /// - `ui_entry(ptr, len)` with an [`EntryResult`] as JSON.
 ///
-/// The buffers are allocated with the program's `malloc` and freed here. Calls before the
-/// first hello are ignored.
+/// The buffers are allocated with the module's `malloc` and freed here. Calls before the first
+/// hello are ignored.
 #[macro_export]
 macro_rules! ui_app {
     ($ui:ty) => {
         mod __rigatonn_ui {
             use super::*;
             use $crate::ui::{Outbox, Ui, flush, take};
+
+            static LOGGER: $crate::logger::Logger = $crate::logger::Logger;
+
+            #[unsafe(no_mangle)]
+            pub extern "C" fn init() {
+                let _ = $crate::log::set_logger(&LOGGER);
+                $crate::log::set_max_level($crate::log::LevelFilter::Debug);
+            }
 
             thread_local! {
                 static UI: ::std::cell::RefCell<Option<$ui>> = const { ::std::cell::RefCell::new(None) };

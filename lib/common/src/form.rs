@@ -1,10 +1,11 @@
-//! Entry forms: what entries a program takes, for apps that make and edit entries themselves
-//! (as forms, or lines of text) rather than through the program's UI. A program describes them
-//! with two optional exports, besides `process`:
+//! Entry forms: what entries a ledger's program takes, for apps that make and edit entries
+//! themselves (as forms, or lines of text) rather than through one of its UIs. A ledger's config
+//! may name a module that describes them, its forms, which exports `memory`, `malloc`, `init`
+//! and:
 //!
 //! - `form_schema()`: answers with a [`FormSchema`] as JSON;
-//! - `form_suggest(ptr, len)`: called with a [`SuggestRequest`] as JSON, answers with a list of
-//!   [`Suggestion`]s as JSON, best first.
+//! - `form_suggest(ptr, len)` (optional): called with a [`SuggestRequest`] as JSON, answers with
+//!   a list of [`Suggestion`]s as JSON, best first.
 //!
 //! They answer by calling `form_reply(ptr, len)`. Like UI handlers, they can read the state but
 //! not change it, so suggestions can come from it (the names of the items sold so far, say).

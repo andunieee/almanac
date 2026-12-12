@@ -1,0 +1,12 @@
+[package]
+name = "ui_counter"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+rigatonn_common = { path = "../../../lib/common" }
+rigatonn_wasm_shared = { path = "../../sdk" }
+log = { workspace = true }

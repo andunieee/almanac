@@ -24,7 +24,9 @@ pub const DEFAULT_SNAPSHOT_INTERVAL: u64 = 1000;
 /// Snapshots kept; inserting an entry older than all of them replays the whole log.
 pub const DEFAULT_MAX_SNAPSHOTS: usize = 8;
 
-const REQUIRED_EXPORTS: &[&str] = &["memory", "malloc", "init", "process"];
+/// What a program exports; UIs and forms export their handlers instead of `process` (see
+/// [`crate::UiSession`]).
+const PROGRAM_EXPORTS: &[&str] = &["memory", "malloc", "init", "process"];
 const BATCH: usize = 1024;
 /// Entries applied per transaction while catching up, which bounds the memory pending writes use.
 const COMMIT_EVERY: usize = 4096;
@@ -52,8 +54,9 @@ const META_BUILT: &[u8] = b"built";
 /// The WASM of modules, by their hash.
 pub type Modules = BTreeMap<ModuleHash, Vec<u8>>;
 
-/// The ledger's program, compiled.
-pub(crate) struct Runner {
+/// One of the modules the ledger runs, compiled.
+#[derive(Clone)]
+pub(crate) struct Compiled {
     pub(crate) hash: ModuleHash,
     pub(crate) module: Module,
 }
@@ -72,7 +75,11 @@ fn order_key(id: EntryId) -> Vec<u8> {
 pub struct RunEnvironment<S: Store + 'static> {
     pub(crate) engine: Engine,
     /// the program of the config in effect
-    pub(crate) program: Runner,
+    pub(crate) program: Compiled,
+    /// its UIs, by name, in its order
+    pub(crate) uis: Vec<(String, Compiled)>,
+    /// what describes its entries
+    pub(crate) forms: Option<Compiled>,
     /// the ledger's configs, oldest first: the last one is in effect
     chain: Vec<SignedConfig>,
     /// its rule
@@ -496,39 +503,77 @@ fn build_linker<S: Store + 'static>(engine: &Engine) -> Result<Linker<WasmData<S
     Ok(linker)
 }
 
-fn compile(engine: &Engine, wasm_module: &[u8]) -> Result<Module, RunError> {
-    let module = Module::new(engine, wasm_module).map_err(RunError::Wasm)?;
-    let exports: BTreeSet<&str> = module.exports().map(|e| e.name()).collect();
-    for name in REQUIRED_EXPORTS {
-        if !exports.contains(name) {
-            return Err(RunError::BadWasm(format!("missing export '{name}'")));
-        }
-    }
-    Ok(module)
+/// The modules of a config the ledger runs, compiled: its program, UIs and forms.
+struct CompiledConfig {
+    program: Compiled,
+    uis: Vec<(String, Compiled)>,
+    forms: Option<Compiled>,
 }
 
-/// Compiles the program of `config`, unless it's the one `compiled` already.
-fn compile_program(
+/// Compiles the modules of `config` the ledger runs, reusing those `compiled` already.
+fn compile_config(
     engine: &Engine,
     config: &Config,
-    compiled: Option<&Runner>,
+    compiled: &[&Compiled],
     modules: &Modules,
-) -> Result<Runner, RunError> {
-    let hash = config.program;
-    if let Some(runner) = compiled.filter(|r| r.hash == hash) {
-        return Ok(Runner {
-            hash,
-            module: runner.module.clone(),
-        });
-    }
-    let module = match modules.get(&hash) {
-        None => Err(RunError::BadWasm("the program's module isn't here".into())),
-        Some(wasm) if ModuleHash::of(wasm) != hash => Err(RunError::BadWasm(
-            "it isn't the module the ledger's config names for its program".into(),
-        )),
-        Some(wasm) => compile(engine, wasm),
-    }?;
-    Ok(Runner { hash, module })
+) -> Result<CompiledConfig, RunError> {
+    let one = |hash: ModuleHash, what: &str, exports: &[&str]| -> Result<Compiled, RunError> {
+        let module = match compiled.iter().find(|c| c.hash == hash) {
+            Some(compiled) => compiled.module.clone(),
+            None => match modules.get(&hash) {
+                None => {
+                    return Err(RunError::BadWasm(format!(
+                        "the module of {what} isn't here"
+                    )));
+                }
+                Some(wasm) if ModuleHash::of(wasm) != hash => {
+                    return Err(RunError::BadWasm(format!(
+                        "it isn't the module the ledger's config names for {what}"
+                    )));
+                }
+                Some(wasm) => Module::new(engine, wasm).map_err(RunError::Wasm)?,
+            },
+        };
+        let has: BTreeSet<&str> = module.exports().map(|e| e.name()).collect();
+        if let Some(missing) = exports.iter().find(|name| !has.contains(*name)) {
+            return Err(RunError::BadWasm(format!(
+                "{what} doesn't export '{missing}'"
+            )));
+        }
+        Ok(Compiled { hash, module })
+    };
+    Ok(CompiledConfig {
+        program: one(config.program, "its program", PROGRAM_EXPORTS)?,
+        uis: config
+            .uis
+            .iter()
+            .map(|ui| {
+                let what = format!("the UI {}", ui.name);
+                Ok((
+                    ui.name.clone(),
+                    one(ui.module, &what, crate::ui::UI_EXPORTS)?,
+                ))
+            })
+            .collect::<Result<_, RunError>>()?,
+        forms: config
+            .forms
+            .map(|forms| one(forms, "its forms", crate::ui::FORMS_EXPORTS))
+            .transpose()?,
+    })
+}
+
+/// Whether `wasm` exports `name`, read without compiling it; false if it isn't a module.
+pub fn exports(wasm: &[u8], name: &str) -> bool {
+    wasmparser::Parser::new(0)
+        .parse_all(wasm)
+        .filter_map(Result::ok)
+        .any(|payload| match payload {
+            wasmparser::Payload::ExportSection(exports) => exports
+                .into_iter()
+                .filter_map(Result::ok)
+                .any(|export| export.name == name),
+            _ => false,
+        })
 }
 
 /// Fails unless an event that started at `id`'s time and happened by `until`, if that's given,
@@ -831,7 +876,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
         let mut wasm_config = wasmtime::Config::new();
         wasm_config.consume_fuel(true);
         let engine = Engine::new(&wasm_config).map_err(RunError::Wasm)?;
-        let program = compile_program(&engine, config, None, modules)?;
+        let compiled = compile_config(&engine, config, &[], modules)?;
         let linker = build_linker(&engine)?;
         let db = Arc::new(db);
 
@@ -844,7 +889,9 @@ impl<S: Store + 'static> RunEnvironment<S> {
 
         let mut env = RunEnvironment {
             engine,
-            program,
+            program: compiled.program,
+            uis: compiled.uis,
+            forms: compiled.forms,
             rule: Rule::compile(&config.rule),
             chain: Vec::new(),
             linker,
@@ -969,8 +1016,9 @@ impl<S: Store + 'static> RunEnvironment<S> {
     }
 
     /// Follows the ledger's newer configs, as a peer handed them: `chain` must go on from the
-    /// one here, and `modules` have the WASM of the program its last config names if it isn't
-    /// here yet. Rebuilds the state under it. Returns `None` if `chain` isn't newer.
+    /// one here, and `modules` have the WASM of the modules its last config names that aren't
+    /// compiled here yet. Rebuilds the state under it, unless it builds it as the one before
+    /// did (see [`Config::same_state`]). Returns `None` if `chain` isn't newer.
     pub fn follow(
         &mut self,
         chain: Vec<SignedConfig>,
@@ -980,20 +1028,45 @@ impl<S: Store + 'static> RunEnvironment<S> {
             return Ok(None);
         }
         let config = &chain.last().unwrap().config;
-        self.program = compile_program(&self.engine, config, Some(&self.program), modules)?;
+        let compiled: Vec<&Compiled> = std::iter::once(&self.program)
+            .chain(self.uis.iter().map(|(_, ui)| ui))
+            .chain(&self.forms)
+            .collect();
+        let compiled = compile_config(&self.engine, config, &compiled, modules)?;
+        let same_state = self.config().same_state(config);
+        (self.program, self.uis, self.forms) = (compiled.program, compiled.uis, compiled.forms);
         self.rule = Rule::compile(&config.rule);
         self.save_chain(&chain)?;
         self.chain = chain;
+        if same_state {
+            let txn = self.db.write()?;
+            txn.put(
+                Table::Meta,
+                META_BUILT,
+                &self.config().version.to_le_bytes(),
+            )?;
+            txn.commit()?;
+            return Ok(Some(ApplyReport::default()));
+        }
         Ok(Some(self.replay()?))
     }
 
-    /// The modules `config` names that aren't compiled here.
+    /// The modules `config` names that the ledger runs (its program, UIs and forms, but not
+    /// its views) and aren't compiled here.
     pub fn missing_modules(&self, config: &Config) -> Vec<ModuleHash> {
-        config
-            .modules()
-            .into_iter()
-            .filter(|m| *m != self.program.hash)
-            .collect()
+        let compiled: Vec<ModuleHash> = std::iter::once(&self.program)
+            .chain(self.uis.iter().map(|(_, ui)| ui))
+            .chain(&self.forms)
+            .map(|c| c.hash)
+            .collect();
+        let mut missing: Vec<ModuleHash> = std::iter::once(config.program)
+            .chain(config.uis.iter().map(|ui| ui.module))
+            .chain(config.forms)
+            .filter(|m| !compiled.contains(m))
+            .collect();
+        missing.sort();
+        missing.dedup();
+        missing
     }
 
     /// Makes the state be built again from the whole log, on the next catch-up.
@@ -2101,6 +2174,44 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn modules_say_what_they_export() {
+        let wasm = wat::parse_str(COUNTER_WAT).unwrap();
+        assert!(exports(&wasm, "process") && exports(&wasm, "malloc"));
+        assert!(!exports(&wasm, "form_schema"));
+        assert!(!exports(b"not wasm", "process"));
+    }
+
+    #[test]
+    fn modules_that_only_read_the_state_keep_it() {
+        let mut leader = env(1);
+        for kind in ["a", "b"] {
+            leader.add(kind.into(), vec![], None).unwrap();
+        }
+        // a view isn't run here, so its WASM isn't needed to name it
+        let view = crate::Module::new("totals", b"a view");
+        let report = leader
+            .reconfigure(|c| c.views.push(view.clone()), &Modules::new())
+            .unwrap();
+        assert_eq!(report.applied, 0);
+        assert_eq!(leader.config().views, vec![view.clone()]);
+        assert_eq!(leader.config().modules().len(), 2);
+        assert!(leader.missing_modules(leader.config()).is_empty());
+        assert_eq!(leader.state_json("c").unwrap(), 2);
+        // nor two of them called the same
+        assert!(
+            leader
+                .reconfigure(|c| c.views.push(view), &Modules::new())
+                .is_err()
+        );
+
+        // a new rule rebuilds it
+        let report = leader
+            .reconfigure(|c| c.rule = "true || false".into(), &Modules::new())
+            .unwrap();
+        assert_eq!(report.applied, 2);
     }
 
     #[test]

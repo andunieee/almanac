@@ -9,9 +9,10 @@
 use crate::net::LedgerInfo;
 use crate::session::SharedEnv;
 use rigatonn::{
-    ApplyReport, Author, Config, LedgerId, Member, ModuleHash, Modules, RunEnvironment,
+    ApplyReport, Author, Config, LedgerId, Member, ModuleHash, Modules, Role, RunEnvironment,
     SignedConfig, Store,
 };
+use rigatonn_common::form;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -130,15 +131,18 @@ impl<S: Store + Send + 'static> Library<S> {
     }
 
     /// Founds a new ledger, which this peer leads (as a member called `me`), running the
-    /// program `wasm`. Fails if it isn't a valid program.
+    /// program `wasm`, which is its forms too if it describes its entries (see
+    /// [`rigatonn_common::form`]). Fails if it isn't a valid program.
     pub fn found(&self, name: &str, me: &str, wasm: Vec<u8>) -> anyhow::Result<Arc<Ledger<S>>> {
         let founder = Member {
             key: self.author.public(),
             name: me.trim().to_string(),
         };
         let program = ModuleHash::of(&wasm);
+        let forms = rigatonn::exports(&wasm, form::SCHEMA_EXPORT).then_some(program);
         let modules = Modules::from([(program, wasm)]);
-        let first = Config::first(founder, name, program);
+        let mut first = Config::first(founder, name, program);
+        first.forms = forms;
         first.check().map_err(anyhow::Error::msg)?;
         self.join(vec![self.author.sign_config(first)], modules)
     }
@@ -211,16 +215,44 @@ impl<S: Store + Send + 'static> Library<S> {
     }
 
     /// Runs another build of a ledger's program, as its leader: its state is rebuilt with it.
+    /// Forms that were the program are the new build, if it describes its entries too, and
+    /// none otherwise; and a new build that describes its entries is the forms if there were
+    /// none.
     pub fn update_program(&self, id: &LedgerId, wasm: Vec<u8>) -> anyhow::Result<ApplyReport> {
         let module = ModuleHash::of(&wasm);
-        self.reconfigure(id, |c| c.program = module, Modules::from([(module, wasm)]))
+        let forms = rigatonn::exports(&wasm, form::SCHEMA_EXPORT);
+        let change = |c: &mut Config| {
+            if c.forms.is_none() || c.forms == Some(c.program) {
+                c.forms = forms.then_some(module);
+            }
+            c.program = module;
+        };
+        self.reconfigure(id, change, Modules::from([(module, wasm)]))
+    }
+
+    /// Names the module `wasm` for `role` in a ledger, as its leader, in place of what was there,
+    /// or takes what's there out. Every member runs it from then on (or keeps it, a view).
+    pub fn set_module(
+        &self,
+        id: &LedgerId,
+        role: &Role,
+        wasm: Option<Vec<u8>>,
+    ) -> anyhow::Result<ApplyReport> {
+        let module = wasm.as_deref().map(ModuleHash::of);
+        let modules = wasm.map_or_else(Modules::new, |wasm| {
+            Modules::from([(ModuleHash::of(&wasm), wasm)])
+        });
+        self.reconfigure(id, |c| c.set_module(role, module), modules)
     }
 
     /// The modules `config` names that `id` doesn't have.
     pub fn missing_modules(&self, id: &LedgerId, config: &Config) -> Vec<ModuleHash> {
-        self.get(id)
-            .map(|ledger| ledger.env().missing_modules(config))
-            .unwrap_or_else(|| config.modules())
+        let here = self.get(id).map(|ledger| ledger.modules());
+        config
+            .modules()
+            .into_iter()
+            .filter(|m| !here.as_ref().is_some_and(|here| here.contains_key(m)))
+            .collect()
     }
 
     /// Follows a ledger's newer configs from a peer, with the modules they name that aren't
@@ -355,6 +387,40 @@ mod tests {
         library.remove(&b_id).unwrap();
         assert!(!library.contains(&b_id));
         assert!(!dir.path().join(b_id.to_hex()).exists());
+    }
+
+    #[test]
+    fn programs_that_describe_their_entries_are_the_forms() {
+        let dir = tempfile::tempdir().unwrap();
+        let (library, _) = Library::<RedbStore>::open(dir.path(), author(1)).unwrap();
+        let counter = wat::parse_str(COUNTER_WAT).unwrap();
+        // the counter, which says it takes nothing
+        let described = COUNTER_WAT.replace(
+            r#"(func (export "init"))"#,
+            r#"(func (export "init")) (func (export "form_schema"))"#,
+        );
+        let described = wat::parse_str(&described).unwrap();
+
+        let ledger = library.found("Forms", "", described.clone()).unwrap();
+        assert_eq!(ledger.config().forms, Some(ModuleHash::of(&described)));
+        // the forms follow the program
+        library.update_program(&ledger.id, counter.clone()).unwrap();
+        assert_eq!(ledger.config().forms, None);
+        library
+            .update_program(&ledger.id, described.clone())
+            .unwrap();
+        assert_eq!(ledger.config().forms, Some(ModuleHash::of(&described)));
+        // unless they're a module of their own
+        library
+            .set_module(&ledger.id, &Role::Forms, Some(described.clone()))
+            .unwrap();
+        let other = library.found("Other", "", counter.clone()).unwrap();
+        assert_eq!(other.config().forms, None);
+        library
+            .set_module(&other.id, &Role::Forms, Some(described.clone()))
+            .unwrap();
+        library.update_program(&other.id, counter).unwrap();
+        assert_eq!(other.config().forms, Some(ModuleHash::of(&described)));
     }
 
     #[test]

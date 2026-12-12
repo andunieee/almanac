@@ -24,4 +24,5 @@ edit = "0.1"
 tempfile = "3.0"
 mimalloc = "0.1.47"
 rigatonn_node = { path = "../../lib/node" }
+url = "2"
 iroh = "1.3"

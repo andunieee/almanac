@@ -3003,6 +3003,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "forms_shop"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "rigatonn_common",
+ "rigatonn_wasm_shared",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "freya"
 version = "0.6.0-alpha.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7533,7 +7544,9 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "wasmparser 0.235.0",
  "wasmtime",
+ "wat",
 ]
 
 [[package]]
@@ -7604,6 +7617,7 @@ dependencies = [
  "serde_yaml",
  "tempfile",
  "toml 0.8.23",
+ "url",
 ]
 
 [[package]]
@@ -7671,6 +7685,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "wat",
 ]
 
 [[package]]
@@ -9402,6 +9417,48 @@ dependencies = [
  "memoffset",
  "tempfile",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "ui_counter"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "rigatonn_common",
+ "rigatonn_wasm_shared",
+]
+
+[[package]]
+name = "ui_expense_report"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "rigatonn_common",
+ "rigatonn_wasm_shared",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "ui_expense_stats"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "rigatonn_common",
+ "rigatonn_wasm_shared",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "ui_shop"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "rigatonn_common",
+ "rigatonn_wasm_shared",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

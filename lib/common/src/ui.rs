@@ -1,15 +1,15 @@
-//! What a program's UI and its host exchange besides
+//! What a ledger's UI and its host exchange besides
 //! [hypereffect](https://andunieee.github.io/hypereffect/) messages: entries the UI asks for,
 //! and what became of them.
 //!
 //! The renderer only speaks hypereffect, so it can't add entries itself: its actions go to the
-//! program, which asks the host for an entry with an [`EntryRequest`]. Like any other entry it
-//! goes through the program's `process`, and the program hears back with an [`EntryResult`].
+//! UI, which asks the host for an entry with an [`EntryRequest`]. Like any other entry it goes
+//! through the program's `process`, and the UI hears back with an [`EntryResult`].
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-/// An entry to add to the program's log.
+/// An entry to add to the ledger.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EntryRequest {
     pub kind: String,

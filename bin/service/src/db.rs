@@ -69,6 +69,8 @@ pub enum ViewKind {
     Query,
     /// a wasm module, by its hash
     Wasm(String),
+    /// one of the views its ledger's config names, by its name, which its leader keeps
+    Ledger(String),
 }
 
 /// Who may open a view.
@@ -521,7 +523,7 @@ impl Db {
             .filter_map(|j| serde_json::from_str::<View>(&j).ok())
             .filter_map(|v| match v.kind {
                 ViewKind::Wasm(hash) => Some(hash),
-                ViewKind::Query => None,
+                ViewKind::Query | ViewKind::Ledger(_) => None,
             })
             .collect();
         Ok(modules)

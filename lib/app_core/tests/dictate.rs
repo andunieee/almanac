@@ -2,15 +2,12 @@
 //! the model's calls work the program's UI as the user would, entries come of its presses, and
 //! the model reads the UI as it is afterwards.
 
-use rigatonn::{
-    Author, MemStore, RunEnvironment,
-    testing::{ledger, modules},
-};
+use rigatonn::{Author, MemStore, Module, ModuleHash, RunEnvironment, testing::ledger_where};
 use rigatonn_app_core::{
     DictateMode, Engine,
     dictate::dictate,
     llm::{Client, Provider, Wire},
-    testing::example,
+    testing::{example, example_ui},
 };
 use serde_json::{Value, json};
 use std::{
@@ -85,13 +82,18 @@ fn calls(calls: &[(&str, Value)]) -> Value {
 }
 
 fn counter() -> Arc<Engine<MemStore>> {
-    let wasm = example("counter");
+    let (wasm, ui) = (example("counter"), example_ui("counter"));
     let author = Author::from_secret([1; 32]);
-    let chain = ledger(&author, &wasm);
-    let env =
-        RunEnvironment::<MemStore>::join(std::path::Path::new(""), &modules(&wasm), author, chain)
-            .unwrap();
-    Engine::start(Arc::new(Mutex::new(env)), || {}, || {})
+    let chain = ledger_where(&author, &wasm, |c| c.uis.push(Module::new("Counter", &ui)));
+    let modules = [&wasm, &ui].map(|w| (ModuleHash::of(w), w.clone())).into();
+    let env = RunEnvironment::<MemStore>::join(std::path::Path::new(""), &modules, author, chain)
+        .unwrap();
+    Engine::start(
+        Arc::new(Mutex::new(env)),
+        Some("Counter".into()),
+        || {},
+        || {},
+    )
 }
 
 fn run(

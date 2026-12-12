@@ -3,9 +3,9 @@
 //! Each version of the config is signed by the leader of the one before it (the first, by the
 //! founder, whose key the ledger's id is made from), so a chain of them proves itself: anyone
 //! holding it can check that the config is the leader's, and follow it. The leader picks the
-//! program everybody runs (which builds the ledger's state from its entries), who the members
-//! are (only they sync the ledger) and what they're called, and the rule that says who may
-//! write what. Every peer enforces the rule on every version, so they all reach the
+//! program everybody runs (which builds the ledger's state from its entries) and the modules
+//! that show the state and ask for entries (UIs, views and forms), who the members are (only
+//! they sync the ledger) and what they're called, and the rule that says who may write what. Every peer enforces the rule on every version, so they all reach the
 //! same state from the same log.
 //!
 //! Nobody is made to lead: the leader offers it to a member ([`Config::offered_to`]), who leads
@@ -31,6 +31,32 @@ pub struct Member {
     pub name: String,
 }
 
+/// A module a ledger's config names besides its program, by a name of its own.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Module {
+    pub name: String,
+    /// its WASM is fetched from any member that has it
+    pub module: ModuleHash,
+}
+
+impl Module {
+    /// A module called `name`, of `wasm`.
+    pub fn new(name: &str, wasm: &[u8]) -> Module {
+        Module {
+            name: name.trim().to_string(),
+            module: ModuleHash::of(wasm),
+        }
+    }
+}
+
+/// Which of a config's modules besides its program: a UI or a view, by name, or its forms.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Role {
+    Ui(String),
+    View(String),
+    Forms,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Config {
     pub ledger: LedgerId,
@@ -46,6 +72,15 @@ pub struct Config {
     /// the build of the program everybody runs over the entries, which builds the ledger's
     /// state from them: its WASM is fetched from any member that has it
     pub program: ModuleHash,
+    /// [hypereffect](https://andunieee.github.io/hypereffect/) UIs of the state, which may ask
+    /// for entries (see [`crate::UiSession`])
+    pub uis: Vec<Module>,
+    /// read-only views of the state and the entries, which answer HTTP requests (see
+    /// [`crate::ViewHost`])
+    pub views: Vec<Module>,
+    /// what describes the entries the program takes and suggests values for them, for apps
+    /// that edit entries themselves (see [`rigatonn_common::form`])
+    pub forms: Option<ModuleHash>,
     /// who syncs the ledger, the leader among them, by the names the leader gave them
     pub members: Vec<Member>,
     /// a CEL expression: whether a version may be in effect (see [`Rule`])
@@ -76,6 +111,9 @@ impl Config {
             name: name.trim().to_string(),
             leader: founder.key,
             program,
+            uis: Vec::new(),
+            views: Vec::new(),
+            forms: None,
             members: vec![founder],
             rule: DEFAULT_RULE.into(),
             format: CONFIG_FORMAT,
@@ -95,11 +133,67 @@ impl Config {
 
     /// The modules it names, which its members need the WASM of.
     pub fn modules(&self) -> Vec<ModuleHash> {
-        vec![self.program]
+        let mut modules = vec![self.program];
+        modules.extend(self.uis.iter().chain(&self.views).map(|m| m.module));
+        modules.extend(self.forms);
+        modules.sort();
+        modules.dedup();
+        modules
+    }
+
+    /// Names `module` for `role`, in place of what was there, or takes what's there out.
+    pub fn set_module(&mut self, role: &Role, module: Option<ModuleHash>) {
+        let (modules, name) = match role {
+            Role::Forms => {
+                self.forms = module;
+                return;
+            }
+            Role::Ui(name) => (&mut self.uis, name),
+            Role::View(name) => (&mut self.views, name),
+        };
+        let name = name.trim();
+        match (modules.iter_mut().find(|m| m.name == name), module) {
+            (Some(found), Some(module)) => found.module = module,
+            (None, Some(module)) => modules.push(Module {
+                name: name.to_string(),
+                module,
+            }),
+            (_, None) => modules.retain(|m| m.name != name),
+        }
+    }
+
+    /// The UI called `name`.
+    pub fn ui(&self, name: &str) -> Option<&Module> {
+        self.uis.iter().find(|m| m.name == name)
+    }
+
+    /// The view called `name`.
+    pub fn view(&self, name: &str) -> Option<&Module> {
+        self.views.iter().find(|m| m.name == name)
+    }
+
+    /// Whether it builds the state as `other` does: the same program, over the entries the
+    /// same rule lets in, which may tell members and the leader apart. It may differ in
+    /// anything else, like the modules that only read the state.
+    pub fn same_state(&self, other: &Config) -> bool {
+        self.program == other.program
+            && self.rule == other.rule
+            && self.leader == other.leader
+            && self.members == other.members
     }
 
     /// Why the config can't be a ledger's next one, if it can't.
     pub fn check(&self) -> Result<(), String> {
+        for (what, modules) in [("UI", &self.uis), ("view", &self.views)] {
+            for (i, module) in modules.iter().enumerate() {
+                if module.name.trim().is_empty() {
+                    return Err(format!("a {what} has no name"));
+                }
+                if modules[..i].iter().any(|m| m.name == module.name) {
+                    return Err(format!("there are two {what}s called {}", module.name));
+                }
+            }
+        }
         if let Some(key) = self.offered_to
             && (key == self.leader || self.name_of(&key).is_none())
         {
