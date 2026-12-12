@@ -13,7 +13,7 @@ pub mod error;
 pub mod ledgers;
 pub mod views;
 
-pub use rigatonn_write::{agent, compile, forms, states, uis, views as writer};
+pub use rigatonn_write::{self as write, agent, compile, forms, states, uis, views as writer};
 
 pub use error::ApiError;
 pub use rigatonn_llm as llm;

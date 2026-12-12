@@ -24,6 +24,7 @@ use hypereffect::{
 use hyperserve::{Identity, PublicKey, Session};
 use rigatonn_common::entry::to_hex;
 use rigatonn_serve::agent;
+use rigatonn_serve::write::ledger::{self, Sources, What, Writing};
 use std::{
     collections::BTreeMap,
     path::Path,
@@ -217,9 +218,11 @@ struct Dashboard {
     loaded: Vec<String>,
     /// where work done away from the session reports
     done: tokio::sync::mpsc::UnboundedSender<Done>,
-    /// what a model writing a view went through, while it does and after; whether it's still at it
+    /// what a model writing a view or a ledger's module went through, while it does and after;
+    /// whether it's still at it, and whether it writes a ledger's module (or a view)
     writing: Vec<(bool, String)>,
     busy: bool,
+    modules: bool,
 }
 
 /// A signal as trimmed text.
@@ -282,6 +285,7 @@ impl Dashboard {
             done,
             writing: Vec::new(),
             busy: false,
+            modules: false,
             shared,
             key,
             files: Files::new(),
@@ -488,7 +492,168 @@ impl Dashboard {
                     ]),
             );
         }
+        nodes.push(self.modules_card());
         nodes
+    }
+
+    /// The log of the work of a model writing, if it's writing (or wrote last) what `modules`
+    /// says.
+    fn writing_log(&self, modules: bool, id: &str) -> Node {
+        let lines = self
+            .writing
+            .iter()
+            .filter(|_| self.modules == modules)
+            .enumerate()
+            .map(|(i, (step, line))| {
+                vtree::text(format!("{id}-{i}"))
+                    .variant(if *step { "caption" } else { "body" })
+                    .text(line.clone())
+            });
+        vtree::list(id).children(lines)
+    }
+
+    /// Has a model write a new ledger, or a module of one the server leads.
+    fn modules_card(&self) -> Node {
+        let settings = self.shared.state.settings.read();
+        let shared = self.shared.state.peer.shared_accounts();
+        let models: Map<String, Value> = [
+            ("ledger", Use::States),
+            ("state", Use::States),
+            ("ui", Use::Uis),
+            ("forms", Use::Uis),
+            ("view", Use::Views),
+        ]
+        .into_iter()
+        .map(|(what, uses)| {
+            let model = match settings.ai.provider(&shared, uses) {
+                Some(p) => format!("{} on {} writes it.", p.model, p.name()),
+                None => format!(
+                    "Pick a model for {} in the AI tab first.",
+                    uses.label().to_lowercase()
+                ),
+            };
+            (what.to_string(), Value::String(model))
+        })
+        .collect();
+        drop(settings);
+        let mut led = vec![json!({ "value": "", "label": "Pick a ledger the server leads" })];
+        for ledger in self.shared.state.peer.library.list() {
+            if ledger.env().leads() {
+                led.push(json!({ "value": ledger.id.to_hex(), "label": ledger.name() }));
+            }
+        }
+        let what = "(has(s.modules.what) ? s.modules.what : 'ledger')";
+        let is = |whats: &[&str]| {
+            let any: Vec<String> = whats.iter().map(|w| format!("{what} == '{w}'")).collect();
+            cel(any.join(" || "))
+        };
+        let sdk_missing = !self.shared.sdk.join("externs").exists();
+        vtree::card("modules")
+            .title("Have a model write a ledger's modules")
+            .children([
+                vtree::text("modules-model")
+                    .variant("caption")
+                    .text(if sdk_missing {
+                        Value::String(format!(
+                            "Modules can't be compiled here yet: build the wasm SDK with `just \
+                         wasm-sdk`, and give the server its path in RIGATONN_WASM_SDK (it looks \
+                         in {}).",
+                            self.shared.sdk.display()
+                        ))
+                    } else {
+                        cel(format!("{}[{what}]", Value::Object(models)))
+                    }),
+                vtree::select("modules-what")
+                    .label("What to write")
+                    .options(json!([
+                        { "value": "ledger", "label": "A new ledger: its state module" },
+                        { "value": "state", "label": "A change to a ledger's state module" },
+                        { "value": "ui", "label": "A UI of a ledger, or a change to one" },
+                        { "value": "forms", "label": "A ledger's forms" },
+                        { "value": "view", "label": "A view a ledger's config names" },
+                    ]))
+                    .bind("modules.what"),
+                vtree::select("modules-ledger")
+                    .label("The ledger")
+                    .options(Value::Array(led))
+                    .visible(cel(format!("{what} != 'ledger'")))
+                    .bind("modules.ledger"),
+                vtree::input("modules-name")
+                    .label(cel(format!(
+                        "{what} == 'ledger' ? 'Its name' : 'Its name (one it has, to change it)'"
+                    )))
+                    .visible(is(&["ledger", "ui", "view"]))
+                    .bind("modules.name"),
+                vtree::input("modules-ask")
+                    .label("What it's to do")
+                    .variant("multiline")
+                    .placeholder("Keep the expenses of a shared flat, by month and by who paid…")
+                    .bind("modules.ask"),
+                vtree::button("modules-go")
+                    .label("Write it")
+                    .variant("primary")
+                    .disabled(self.busy || sdk_missing)
+                    .on_press(Handler::action("write_module")),
+                vtree::progress("modules-busy")
+                    .variant("spinner")
+                    .label("Writing it")
+                    .visible(self.busy && self.modules),
+                self.writing_log(true, "modules-log"),
+                notice("modules-result", "modules.result"),
+            ])
+    }
+
+    fn write_module(&mut self, out: &mut Outbox, action: &Action) {
+        if self.busy {
+            return;
+        }
+        let name = text(action, "modules.name");
+        let what = match text(action, "modules.what").as_str() {
+            "" | "ledger" => What::Ledger(name),
+            "state" => What::State,
+            "ui" => What::Ui(name),
+            "forms" => What::Forms,
+            "view" => What::View(name),
+            _ => return,
+        };
+        let ledger = text(action, "modules.ledger").parse().ok();
+        let state = self.shared.state.clone();
+        let provider = state
+            .settings
+            .read()
+            .ai
+            .provider(&state.peer.shared_accounts(), what.uses());
+        let Some(provider) = provider else {
+            let err = format!(
+                "Pick a model for {} in the AI tab first.",
+                what.uses().label().to_lowercase()
+            );
+            return out.signal(json!({ "modules": { "result": feedback("failure", err) } }));
+        };
+        self.busy = true;
+        self.modules = true;
+        self.writing.clear();
+        out.signal(json!({ "modules": { "result": feedback("info", "") } }));
+        let writing = Writing {
+            library: state.peer.library.clone(),
+            me: state.peer.name.clone(),
+            sources: Sources(state.data_dir.join("sources")),
+            provider,
+            client: self.shared.llm.clone(),
+            sdk: self.shared.sdk.clone(),
+        };
+        let (peer, done) = (state.peer.clone(), self.done.clone());
+        tokio::spawn(ledger::write(
+            writing,
+            ledger,
+            what,
+            text(action, "modules.ask"),
+            move |_| peer.changed(),
+            move |event| {
+                let _ = done.send(Done::Writer(event));
+            },
+        ));
+        self.draw(out);
     }
 
     /// Every view of every ledger, as options of a select: `<ledger id>/<the view's name>`.
@@ -1428,6 +1593,7 @@ impl App for Dashboard {
             "pick_model" => self.pick_model(out, action),
             "share_account" => self.share_account(out, action),
             "write_view" => self.write_view(out, action),
+            "write_module" => self.write_module(out, action),
             "remove_admin" => {
                 if let Some(key) = action.payload.as_ref().and_then(Value::as_str) {
                     let me = self.key.to_string();
@@ -2082,11 +2248,6 @@ impl Dashboard {
         }
         let ledgers = self.ledger_options("Pick its ledger");
         let new = cel("!has(s.writer.target) || s.writer.target == ''");
-        let log = self.writing.iter().enumerate().map(|(i, (step, line))| {
-            vtree::text(format!("writer-log-{i}"))
-                .variant(if *step { "caption" } else { "body" })
-                .text(line.clone())
-        });
         vtree::card("writer")
             .title("Have a model write a view")
             .children([
@@ -2118,8 +2279,8 @@ impl Dashboard {
                 vtree::progress("writer-busy")
                     .variant("spinner")
                     .label("Writing it")
-                    .visible(self.busy),
-                vtree::list("writer-log").children(log),
+                    .visible(self.busy && !self.modules),
+                self.writing_log(false, "writer-log"),
                 notice("writer-result", "writer.result"),
             ])
     }
@@ -2201,6 +2362,7 @@ impl Dashboard {
             }
         };
         self.busy = true;
+        self.modules = false;
         self.writing.clear();
         out.signal(json!({ "writer": { "result": feedback("info", "") } }));
         let (llm, done, sdk) = (
@@ -2243,6 +2405,14 @@ impl Dashboard {
             }
             Done::Writer(agent::Event::Step(text)) => {
                 self.writing.push((true, text));
+                self.draw(out);
+            }
+            Done::Writer(agent::Event::Done(result)) if self.modules => {
+                self.busy = false;
+                out.signal(match result {
+                    Ok(made) => json!({ "modules": { "ask": "", "result": feedback("success", format!("Saved {made}.")) } }),
+                    Err(err) => json!({ "modules": { "result": feedback("failure", err) } }),
+                });
                 self.draw(out);
             }
             Done::Writer(agent::Event::Done(result)) => {
