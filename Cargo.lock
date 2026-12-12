@@ -2779,21 +2779,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "example_expense_report"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "log",
- "rigatonn_common",
- "rigatonn_wasm_shared",
- "rmp-serde",
- "rmpv",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "example_expense_stats"
+name = "example_expenses"
 version = "0.1.0"
 dependencies = [
  "anyhow",

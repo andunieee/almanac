@@ -10,8 +10,8 @@
 //! rigatonn_wasm_shared::view_app!(report);
 //! ```
 //!
-//! It reads the state of the program it's set up with through [`state_get`](crate::state_get),
-//! as programs do, and entries through [`entries`].
+//! It reads the ledger's state through [`state_get`](crate::state_get), as programs do, and
+//! entries through [`entries`].
 
 pub use rigatonn_common::view::{EntriesQuery, ViewRequest, ViewResponse};
 use rigatonn_common::{ROW_COUNT_BYTES, entry::Entry};

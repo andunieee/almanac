@@ -276,8 +276,8 @@ impl Component for LedgerPicker {
     }
 }
 
-/// The UI of the selected ledger's program, which can be switched to its other programs, what
-/// went wrong with it lately, and dictation into it.
+/// The UI of the selected ledger's program, what went wrong with it lately, and dictation into
+/// it.
 #[derive(PartialEq)]
 struct ProgramScreen;
 
@@ -304,24 +304,9 @@ impl Component for ProgramScreen {
                         .child(Btn::new("Manage ledgers").on_press(move |()| nav.open_settings())),
                 );
         }
-        let switch = (view.programs.len() > 1).then(|| {
-            button_row().children(view.programs.iter().map(|program| {
-                let selected = view.program_id.as_ref() == Some(&program.id);
-                let (model, ledger, id) = (
-                    model.clone(),
-                    view.ledger_id.clone().unwrap_or_default(),
-                    program.id.clone(),
-                );
-                let button = Btn::new(program.name.clone()).on_press(move |()| {
-                    model.select_program(&ledger, &id);
-                });
-                if selected { button } else { button.outline() }.into_element()
-            }))
-        });
         rect()
             .width(Size::fill())
             .spacing(16.)
-            .maybe_child(switch)
             .map(view.halted.clone(), |el, halted| {
                 el.child(tinted_card(p.error, p.on_error).child(text(halted)))
             })

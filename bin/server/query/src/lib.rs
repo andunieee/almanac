@@ -1,4 +1,4 @@
-//! The server's built-in query view: pick a ledger, then read a program's state at a path, or
+//! The server's built-in query view: pick a ledger, then read its state at a path, or
 //! the entries, filtered by kind and time. It reads the JSON the server serves under the view's
 //! own address (`<view>/api/…`), and shows it as a tree to unfold.
 
@@ -29,13 +29,6 @@ struct Catalog {
 pub(crate) struct LedgerInfo {
     pub(crate) id: String,
     pub(crate) name: String,
-    programs: Vec<ProgramInfo>,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-struct ProgramInfo {
-    id: String,
-    name: String,
 }
 
 /// Where the view is served, `/v/<id>`, which its API is under.
@@ -70,7 +63,6 @@ fn App() -> impl IntoView {
         get_json::<Catalog>(&format!("{}/api/ledgers", base())).await
     });
     let ledger = RwSignal::new(String::new());
-    let program = RwSignal::new(String::new());
     let tab = RwSignal::new("state");
 
     // the first ledger, once they're known
@@ -87,13 +79,6 @@ fn App() -> impl IntoView {
             .get()
             .and_then(Result::ok)
             .map(|c| c.ledgers)
-            .unwrap_or_default()
-    };
-    let programs = move || {
-        ledgers()
-            .into_iter()
-            .find(|l| l.id == ledger.get())
-            .map(|l| l.programs)
             .unwrap_or_default()
     };
     let title = move || {
@@ -133,22 +118,10 @@ fn App() -> impl IntoView {
                     <div class="pickers">
                         <label>
                             "Ledger"
-                            <select on:change=move |e| {
-                                ledger.set(event_target_value(&e));
-                                program.set(String::new());
-                            }>
+                            <select on:change=move |e| ledger.set(event_target_value(&e))>
                                 {move || ledgers().into_iter().map(|l| {
                                     let selected = l.id == ledger.get();
                                     view! { <option value=l.id.clone() selected=selected>{l.name}</option> }
-                                }).collect_view()}
-                            </select>
-                        </label>
-                        <label>
-                            "Program"
-                            <select on:change=move |e| program.set(event_target_value(&e))>
-                                {move || programs().into_iter().map(|p| {
-                                    let selected = p.id == program.get();
-                                    view! { <option value=p.id.clone() selected=selected>{p.name}</option> }
                                 }).collect_view()}
                             </select>
                         </label>
@@ -158,7 +131,7 @@ fn App() -> impl IntoView {
                         <button class:on=move || tab.get() == "entries" on:click=move |_| tab.set("entries")>"Entries"</button>
                     </nav>
                     <Show when=move || tab.get() == "state" fallback=move || view! { <Entries ledger=ledger/> }>
-                        <State ledger=ledger program=program/>
+                        <State ledger=ledger/>
                     </Show>
                 }.into_any(),
             }}
@@ -166,22 +139,19 @@ fn App() -> impl IntoView {
     }
 }
 
-/// A program's state at a dotted path.
+/// The ledger's state at a dotted path.
 #[component]
-fn State(ledger: RwSignal<String>, program: RwSignal<String>) -> impl IntoView {
+fn State(ledger: RwSignal<String>) -> impl IntoView {
     let path = RwSignal::new(String::new());
     let asked = RwSignal::new(0u32);
     let result = LocalResource::new(move || {
         asked.track();
-        let (ledger, program, path) = (ledger.get(), program.get(), path.get_untracked());
+        let (ledger, path) = (ledger.get(), path.get_untracked());
         async move {
             if ledger.is_empty() {
                 return Ok(Value::Null);
             }
-            let mut url = format!("{}/api/{ledger}/state?path={}", base(), encode(&path));
-            if !program.is_empty() {
-                url.push_str(&format!("&program={program}"));
-            }
+            let url = format!("{}/api/{ledger}/state?path={}", base(), encode(&path));
             get_json::<Value>(&url).await
         }
     });

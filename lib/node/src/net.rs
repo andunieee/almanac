@@ -2,11 +2,11 @@
 //!
 //! One endpoint serves any number of ledgers, each known by its [`LedgerId`], and only to their
 //! members. A peer opens a bidirectional stream for each thing it wants (a [`Request`]): the
-//! ledgers this node offers it, a ledger's configs, the WASM of one of its programs' modules, or a
-//! sync session of a ledger's entries. When two peers connect, each asks for the other's catalog
-//! and syncs the ledgers they both have, following first the newer config of either, with the
-//! modules of its programs that aren't here (by their hash); ledgers one
-//! of them lacks can be joined ([`Cmd::Fetch`]). Ledgers are synced again when they change
+//! ledgers this node offers it, a ledger's configs, the WASM of one of the modules they name, or
+//! a sync session of a ledger's entries. When two peers connect, each asks for the other's
+//! catalog and syncs the ledgers they both have, following first the newer config of either,
+//! with the modules it names that aren't here (by their hash); ledgers one of them lacks can be
+//! joined ([`Cmd::Fetch`]). Ledgers are synced again when they change
 //! locally ([`Cmd::Sync`]) and every minute. Peers this node was asked to keep
 //! ([`Cmd::Connect`]), and the other members of the ledgers it holds, are redialed whenever
 //! they're gone. Each node goes by a name it picks ([`Options::name`], [`Cmd::Rename`]), which
@@ -65,9 +65,7 @@ pub struct LedgerInfo {
     pub name: String,
     /// the version of its config the node has
     pub version: u64,
-    /// the names of the programs that config names
-    pub programs: Vec<String>,
-    /// bytes of WASM of their modules
+    /// bytes of WASM of the modules that config names
     pub size: u64,
 }
 
@@ -107,7 +105,7 @@ pub enum Request {
     Catalog,
     /// a ledger's configs; answered with a `Result<Vec<SignedConfig>, String>`
     Config { ledger: LedgerId },
-    /// the WASM of a module one of a ledger's programs runs; answered with a
+    /// the WASM of a module a ledger's config names; answered with a
     /// `Result<serde_bytes::ByteBuf, String>`
     Module {
         ledger: LedgerId,
@@ -515,8 +513,8 @@ impl<H: Host> Node<H> {
             .ok_or_else(|| anyhow::anyhow!("peer closed the stream"))
     }
 
-    /// Gets a ledger's configs from a peer, and the modules of the programs the last one names
-    /// that aren't here.
+    /// Gets a ledger's configs from a peer, and the modules the last one names that aren't
+    /// here.
     async fn ask_ledger(
         &self,
         conn: &Connection,
@@ -1431,8 +1429,8 @@ mod tests {
             .unwrap();
     }
 
-    fn counter() -> Vec<(String, Vec<u8>)> {
-        vec![("Counter".into(), COUNTER_WAT.as_bytes().to_vec())]
+    fn counter() -> Vec<u8> {
+        COUNTER_WAT.as_bytes().to_vec()
     }
 
     async fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
@@ -1486,12 +1484,9 @@ mod tests {
             .library()
             .found("Counter", "", counter())
             .unwrap();
-        let (id, program) = (ledger.id, ledger.config().programs[0].id);
+        let id = ledger.id;
         for i in 0..30 {
-            ledger
-                .env()
-                .add(&program, "k".into(), vec![], Some(100 + i))
-                .unwrap();
+            ledger.env().add("k".into(), vec![], Some(100 + i)).unwrap();
         }
 
         // the ledger isn't offered to whom isn't a member
@@ -1529,18 +1524,15 @@ mod tests {
         );
 
         // what it adds reaches the leader, which remembers who handed it over
-        let added = joined
-            .env()
-            .add(&program, "k".into(), vec![], Some(1))
-            .unwrap();
+        let added = joined.env().add("k".into(), vec![], Some(1)).unwrap();
         member.sync(Some(id)).await;
         wait_for("the leader to get the entry", || count(&leader, &id) == 31).await;
         let history = ledger.env().history(added.id).unwrap();
         assert_eq!(history[0].from, prefix_of(&member.endpoint.id()));
 
-        // the leader's new program and rule reach the member, which runs and enforces them
+        // the leader's new build and rule reach the member, which runs and enforces them
         let strict = COUNTER_WAT.replace("(i32.const 100)", "(i32.const 1)");
-        let second = rigatonn::Program::new("Strict", strict.as_bytes());
+        let module = rigatonn::ModuleHash::of(strict.as_bytes());
         leader
             .host
             .library()
@@ -1548,7 +1540,7 @@ mod tests {
                 &id,
                 |c| {
                     c.rule = "author.leader".into();
-                    c.programs.push(second);
+                    c.program = module;
                 },
                 rigatonn::testing::modules(strict.as_bytes()),
             )
@@ -1559,17 +1551,12 @@ mod tests {
             _ => None,
         })
         .await;
-        // the strict program rejects the leader's 30, and the rule denies the member's
+        // the strict build rejects the leader's 30, and the rule denies the member's
         assert_eq!(report.failed.len(), 31);
         assert_eq!(joined.modules(), ledger.modules());
-        assert_eq!(joined.modules().len(), 2);
+        assert_eq!(joined.modules().len(), 1);
         assert_eq!(joined.config(), ledger.config());
-        assert!(
-            joined
-                .env()
-                .add(&program, "k".into(), vec![], None)
-                .is_err()
-        );
+        assert!(joined.env().add("k".into(), vec![], None).is_err());
 
         // whom isn't a member gets nothing, even asking for it
         tokio::spawn(outsider.clone().connect(ticket(&leader)));

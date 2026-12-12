@@ -8,8 +8,7 @@ use crate::{
     writer::{compile_source, first_error},
 };
 use rigatonn::{
-    Author, Config, MdbxStore, MemStore, Member, ModuleHash, Modules, Program, Query,
-    RunEnvironment,
+    Author, Config, MdbxStore, MemStore, Member, ModuleHash, Modules, Query, RunEnvironment,
 };
 use rigatonn_common::{
     entry::{Entry, EntryId, PeerPrefix},
@@ -71,7 +70,7 @@ pub fn try_entries(wasm: &[u8], entries: &[TryEntry]) -> Result<Tried, String> {
             name: String::new(),
         },
         "Try",
-        vec![Program::new("Try", wasm)],
+        ModuleHash::of(wasm),
     );
     let chain = vec![author.sign_config(first)];
     let ledger = chain[0].config.ledger;
@@ -79,7 +78,6 @@ pub fn try_entries(wasm: &[u8], entries: &[TryEntry]) -> Result<Tried, String> {
     let mut env =
         RunEnvironment::<MemStore>::join(std::path::Path::new(""), &modules, author.clone(), chain)
             .map_err(|e| e.to_string())?;
-    let program = env.config().programs[0].id;
     let meter = env.fuel_meter();
 
     // signed as if they came from a peer, and applied all at once: that reports both the
@@ -120,12 +118,9 @@ pub fn try_entries(wasm: &[u8], entries: &[TryEntry]) -> Result<Tried, String> {
         .collect();
     skipped.sort();
     Ok(Tried {
-        state: env.state_json(&program, "").map_err(|e| e.to_string())?,
+        state: env.state_json("").map_err(|e| e.to_string())?,
         skipped,
-        halted: report
-            .halted
-            .first()
-            .map(|(_, id, why)| (at(id), why.clone())),
+        halted: report.halted.map(|(id, why)| (at(&id), why)),
         fuel: meter.load(Ordering::Relaxed),
     })
 }
@@ -164,7 +159,6 @@ pub struct Job {
 
 /// A program the model saved.
 pub struct Saved {
-    pub name: String,
     pub source: String,
     pub wasm: Vec<u8>,
 }
@@ -274,13 +268,7 @@ fn tools() -> Vec<Tool> {
         Tool {
             name: "save",
             description: "Saves the program compiled last, once it works, which ends your work.",
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "name": { "type": "string", "description": "a short name for it, like `expenses`" },
-                },
-                "required": ["name"],
-            }),
+            parameters: json!({ "type": "object", "properties": {} }),
         },
     ]
 }
@@ -349,13 +337,7 @@ impl<F: Fn(Saved) -> Result<String, String> + Send> agent::Tools for Writer<'_, 
                     .wasm
                     .clone()
                     .ok_or("Nothing compiled yet: compile it first.")?;
-                let name = args["name"]
-                    .as_str()
-                    .unwrap_or("program")
-                    .trim()
-                    .to_string();
                 let made = (self.save)(Saved {
-                    name,
                     source: self.draft.source.clone(),
                     wasm,
                 })?;

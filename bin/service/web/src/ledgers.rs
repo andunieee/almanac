@@ -31,11 +31,10 @@ pub fn Ledgers() -> impl IntoView {
                 Some(Ok(ledgers)) => view! {
                     <div class="cards">
                         {ledgers.into_iter().map(|l| {
-                            let programs = l.programs.iter().map(|p| p.name.clone()).collect::<Vec<_>>().join(", ");
                             view! {
                                 <a class="card link" href=format!("/app/ledgers/{}", l.id)>
                                     <h3>{l.name}</h3>
-                                    <p class="muted">{programs}</p>
+                                    <p class="mono small muted">"program "{short(&l.program)}</p>
                                     <p class="mono small muted">{short(&l.id)}" · v"{l.version}" · "{l.members.len()}" members"</p>
                                 </a>
                             }

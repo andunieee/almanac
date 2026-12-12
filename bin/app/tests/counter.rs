@@ -78,7 +78,7 @@ fn snapshot(test: &mut TestingRunner, name: &str) {
 #[test]
 fn counts_through_rust() {
     let dir = tempfile::tempdir().unwrap();
-    testing::found(dir.path(), "Score", "Counter", testing::example("counter"));
+    testing::found(dir.path(), "Score", testing::example("counter"));
     let options = Options {
         data_dir: Some(dir.path().to_string_lossy().into_owned()),
         bluetooth: Some(false),
@@ -153,7 +153,7 @@ fn counts_through_rust() {
     click(&mut test, "Settings");
     wait_for(&mut test, "Score (open)", false);
     snapshot(&mut test, "ledgers");
-    assert!(shows(&test, "Add a program…"));
+    assert!(shows(&test, "Update program…"));
     assert!(shows(&test, "This device (Big desk) leads it."));
     assert!(shows(&test, "No other members."));
     // the leader edits the rule

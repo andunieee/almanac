@@ -53,15 +53,14 @@ pub(crate) async fn index(
                 ul {
                     li { code { "GET /api/node" } ": its id and ticket" }
                     li { code { "GET /api/ledgers" } }
-                    li { code { "POST /api/ledgers?name=<name>&program=<name>" } ", with a program's WASM: founds a ledger this server leads, running it" }
+                    li { code { "POST /api/ledgers?name=<name>" } ", with a program's WASM: founds a ledger this server leads, running it" }
                     li { code { "POST /api/peers" } ", with " code { "{\"peer\": <ticket or node id>}" } }
                     li { code { "POST /api/<ledger>/join" } ", with " code { "{\"peer\": <node id of a member>}" } }
                     li { code { "PUT /api/<ledger>/config" } ", with any of " code { "name" } ", " code { "rule" } ", " code { "members" } ", " code { "leader" } " (offered to lead; it leads once it takes over), " code { "take_over" } }
-                    li { code { "POST /api/<ledger>/programs?name=<name>" } ", with a program's WASM: adds it, building its own state from the entries" }
-                    li { code { "PUT /api/<ledger>/programs/<program>" } ", with another build of it; " code { "DELETE" } " takes it out (by id or name)" }
-                    li { code { "GET /api/<ledger>/state?program=<program>&path=<path>" } " (its first program by default)" }
+                    li { code { "PUT /api/<ledger>/program" } ", with another build of its program, which rebuilds its state" }
+                    li { code { "GET /api/<ledger>/state?path=<path>" } }
                     li { code { "GET /api/<ledger>/entries" } }
-                    li { code { "POST /api/<ledger>/entry?program=<program>" } ": added through it, which must accept it" }
+                    li { code { "POST /api/<ledger>/entry" } ": added if its program accepts it" }
                 }
             }
         }

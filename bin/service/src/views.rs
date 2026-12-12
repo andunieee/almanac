@@ -16,7 +16,7 @@ use axum::{
     http::{HeaderMap, Method, StatusCode, Uri},
     response::{IntoResponse, Response},
 };
-use rigatonn_serve::views::{self as served, ledger_of, program_of};
+use rigatonn_serve::views::{self as served, ledger_of};
 use std::sync::Arc;
 
 /// Whether `id` can be a view's address: lowercase letters, digits and dashes, 2 to 40 of them,
@@ -150,8 +150,7 @@ async fn wasm_view(
         let Some(ledger) = ledger_of(&state.peer.library, &view.ledger) else {
             return Err("its ledger isn't here".to_string());
         };
-        let program = program_of(&ledger, view.program.as_deref());
-        let (answer, burned) = state.views.run(&hash, ledger, program, &request);
+        let (answer, burned) = state.views.run(&hash, ledger, &request);
         let _ = state
             .db
             .add_usage(view.user, &view.ledger, Metric::ViewFuel, burned as i64);

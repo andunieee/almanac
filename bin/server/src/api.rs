@@ -82,8 +82,6 @@ pub(crate) async fn ledgers(
 #[derive(Deserialize)]
 pub struct FoundQuery {
     name: Option<String>,
-    /// what its program is called; the ledger's name if it's not given
-    program: Option<String>,
 }
 
 /// Founds a ledger the server leads, running the program in the body.
@@ -95,9 +93,7 @@ pub(crate) async fn found(
 ) -> Result<Json<LedgerOutput>, ApiError> {
     authorize(&headers, &state, None, true)?;
     let name = query.name.unwrap_or_default();
-    Ok(Json(
-        state.peer.found(name, query.program, wasm.to_vec()).await?,
-    ))
+    Ok(Json(state.peer.found(name, wasm.to_vec()).await?))
 }
 
 #[derive(Deserialize)]
@@ -153,86 +149,34 @@ pub(crate) async fn configure(
     Ok(Json(state.peer.configure(&ledger, request).await?))
 }
 
-#[derive(Deserialize)]
-pub struct AddProgramQuery {
-    name: String,
-}
-
-/// Adds the program in the body to a ledger the server leads: every member runs it from then
-/// on, and it builds its own state from the entries.
-pub(crate) async fn add_program(
+/// Runs another build of the ledger's program (the body), which only works if the server leads
+/// it: every member runs it from then on, and its state is rebuilt with it.
+pub(crate) async fn update_program(
     AxumState(state): AxumState<Arc<AppState>>,
     Path(ledger): Path<String>,
     headers: HeaderMap,
-    Query(query): Query<AddProgramQuery>,
     wasm: Bytes,
 ) -> Result<Json<ProgramResponse>, ApiError> {
     authorize(&headers, &state, Some(&ledger), true)?;
     Ok(Json(
-        state
-            .peer
-            .add_program(&ledger, query.name, wasm.to_vec())
-            .await?,
+        state.peer.update_program(&ledger, wasm.to_vec()).await?,
     ))
 }
 
-/// Runs another build of one of the ledger's programs (the body), which only works if the
-/// server leads it: every member runs it from then on.
-pub(crate) async fn update_program(
-    AxumState(state): AxumState<Arc<AppState>>,
-    Path((ledger, program)): Path<(String, String)>,
-    headers: HeaderMap,
-    wasm: Bytes,
-) -> Result<Json<ProgramResponse>, ApiError> {
-    authorize(&headers, &state, Some(&ledger), true)?;
-    Ok(Json(
-        state
-            .peer
-            .update_program(&ledger, &program, wasm.to_vec())
-            .await?,
-    ))
-}
-
-/// Takes one of the ledger's programs out, with its state, which only works if the server
-/// leads it.
-pub(crate) async fn remove_program(
-    AxumState(state): AxumState<Arc<AppState>>,
-    Path((ledger, program)): Path<(String, String)>,
-    headers: HeaderMap,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    authorize(&headers, &state, Some(&ledger), true)?;
-    let version = state.peer.remove_program(&ledger, &program).await?;
-    Ok(Json(serde_json::json!({ "version": version })))
-}
-
-#[derive(Deserialize)]
-pub struct ProgramQuery {
-    /// one of the ledger's programs, by id or name; its first one if it's not given
-    program: Option<String>,
-}
-
-/// Adds an entry through one of the ledger's programs, which must accept it.
+/// Adds an entry, which the ledger's program must accept.
 pub(crate) async fn entry(
     AxumState(state): AxumState<Arc<AppState>>,
     Path(ledger): Path<String>,
     headers: HeaderMap,
-    Query(query): Query<ProgramQuery>,
     Json(payload): Json<EntryRequest>,
 ) -> Result<Json<EntryResponse>, ApiError> {
     authorize(&headers, &state, Some(&ledger), true)?;
-    Ok(Json(
-        state
-            .peer
-            .add_entry(&ledger, query.program.as_deref(), payload)
-            .await?,
-    ))
+    Ok(Json(state.peer.add_entry(&ledger, payload).await?))
 }
 
 #[derive(Deserialize)]
 pub struct StateQuery {
     path: Option<String>,
-    /// one of the ledger's programs, by id or name; its first one if it's not given
-    program: Option<String>,
 }
 
 pub(crate) async fn state(
@@ -243,12 +187,7 @@ pub(crate) async fn state(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     authorize(&headers, &state, Some(&ledger), false)?;
     let path = query.path.unwrap_or_default();
-    Ok(Json(
-        state
-            .peer
-            .state(&ledger, query.program.as_deref(), path)
-            .await?,
-    ))
+    Ok(Json(state.peer.state(&ledger, path).await?))
 }
 
 pub(crate) async fn entries(

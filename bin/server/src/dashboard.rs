@@ -458,13 +458,12 @@ impl Dashboard {
             let config = ledger.config();
             let id = ledger.id.to_hex();
             let leads = config.leader == *state.peer.node.node_id.as_bytes();
-            let programs: Vec<&str> = config.programs.iter().map(|p| p.name.as_str()).collect();
             nodes.push(
                 vtree::card(format!("ledger-{id}"))
                     .title(config.name.clone())
                     .children([
-                        vtree::text(format!("ledger-{id}-programs"))
-                            .text(format!("Runs {}", programs.join(", "))),
+                        vtree::text(format!("ledger-{id}-program"))
+                            .text(format!("Runs the program {}", config.program.short())),
                         vtree::text(format!("ledger-{id}-members"))
                             .variant("caption")
                             .text(format!(
@@ -484,21 +483,14 @@ impl Dashboard {
         nodes
     }
 
-    /// Every ledger, then each of their programs, as options of the selects of a view.
-    fn ledger_options(&self, any: &str) -> (Value, Value) {
+    /// Every ledger, as options of the selects of a view.
+    fn ledger_options(&self, any: &str) -> Value {
         let mut ledgers = vec![json!({ "value": "", "label": any })];
-        let mut programs = vec![json!({ "value": "", "label": "Its first program" })];
         for ledger in self.shared.state.peer.library.list() {
             let config = ledger.config();
             ledgers.push(json!({ "value": ledger.id.to_hex(), "label": config.name }));
-            for program in &config.programs {
-                programs.push(json!({
-                    "value": program.id.to_hex(),
-                    "label": format!("{} › {}", config.name, program.name),
-                }));
-            }
         }
-        (Value::Array(ledgers), Value::Array(programs))
+        Value::Array(ledgers)
     }
 
     fn views_tab(&self, settings: &settings::Settings) -> Vec<Node> {
@@ -559,7 +551,7 @@ impl Dashboard {
                 true,
             ),
         };
-        let (ledgers, programs) = self.ledger_options(if deletable {
+        let ledgers = self.ledger_options(if deletable {
             "Pick its ledger"
         } else {
             "Every ledger"
@@ -589,12 +581,6 @@ impl Dashboard {
                 .bind(format!("{at}.ledger")),
         ];
         if deletable {
-            children.push(
-                vtree::select(el("program"))
-                    .label("The program whose state it reads")
-                    .options(programs)
-                    .bind(format!("{at}.program")),
-            );
             children.push(
                 vtree::input(el("params"))
                     .label("Its settings, a name = value a line")
@@ -760,7 +746,6 @@ impl Dashboard {
                     enabled: false,
                     title,
                     ledger: None,
-                    program: None,
                     params: BTreeMap::new(),
                     users: Some(Vec::new()),
                     link: None,
@@ -838,7 +823,6 @@ impl Dashboard {
             view.title = field("title");
             view.ledger = optional("ledger");
             if view.builtin().is_none() {
-                view.program = optional("program");
                 view.params = field("params")
                     .lines()
                     .filter_map(|line| line.split_once('='))
@@ -1136,7 +1120,7 @@ impl Dashboard {
                 ]),
             );
         }
-        let (ledgers, _) = self.ledger_options("Every ledger");
+        let ledgers = self.ledger_options("Every ledger");
         nodes.push(
             vtree::card("key-new").title("New API key").children([
                 vtree::input("key-new-name")
@@ -1334,7 +1318,6 @@ fn view_fields(view: &View, users: &[User]) -> Value {
         "enabled": view.enabled,
         "title": view.title,
         "ledger": view.ledger.clone().unwrap_or_default(),
-        "program": view.program.clone().unwrap_or_default(),
         "params": view.params.iter().map(|(k, v)| format!("{k} = {v}")).collect::<Vec<_>>().join("\n"),
         "access": match (&view.link, &view.users) {
             (Some(_), _) => "link",
@@ -1748,7 +1731,7 @@ impl Dashboard {
                 );
             }
         }
-        let (ledgers, programs) = self.ledger_options("Pick its ledger");
+        let ledgers = self.ledger_options("Pick its ledger");
         let new = cel("!has(s.writer.target) || s.writer.target == ''");
         let log = self.writing.iter().enumerate().map(|(i, (step, line))| {
             vtree::text(format!("writer-log-{i}"))
@@ -1773,11 +1756,6 @@ impl Dashboard {
                     .options(ledgers)
                     .visible(new.clone())
                     .bind("writer.ledger"),
-                vtree::select("writer-program")
-                    .label("The program whose state it reads")
-                    .options(programs)
-                    .visible(new)
-                    .bind("writer.program"),
                 vtree::input("writer-ask")
                     .label("What it shows")
                     .variant("multiline")
@@ -1828,7 +1806,7 @@ impl Dashboard {
                 return Err("Say what it shows.".to_string());
             }
             let target = text(action, "writer.target");
-            let (id, ledger, program, revise) = if target.is_empty() {
+            let (id, ledger, revise) = if target.is_empty() {
                 let id = text(action, "writer.id");
                 if !settings::valid_view_id(&id) {
                     return Err("Its address needs lowercase letters, digits and dashes.".into());
@@ -1836,8 +1814,7 @@ impl Dashboard {
                 if settings.views.iter().any(|v| v.id == id) {
                     return Err(format!("There's a view at /v/{id} already."));
                 }
-                let program = Some(text(action, "writer.program")).filter(|p| !p.is_empty());
-                (id, text(action, "writer.ledger"), program, None)
+                (id, text(action, "writer.ledger"), None)
             } else {
                 let view = settings
                     .views
@@ -1855,22 +1832,15 @@ impl Dashboard {
                     .ledger
                     .clone()
                     .ok_or("Pick that view's ledger first.")?;
-                (
-                    view.id.clone(),
-                    ledger,
-                    view.program.clone(),
-                    Some((view.id.clone(), source)),
-                )
+                (view.id.clone(), ledger, Some((view.id.clone(), source)))
             };
             let ledger =
                 views::ledger_of(&state.peer.library, &ledger).ok_or("Pick its ledger.")?;
-            let program = views::program_of(&ledger, program.as_deref());
             Ok((
                 provider,
                 writer::Job {
                     ask,
                     ledger,
-                    program,
                     revise,
                     id,
                 },
@@ -1965,7 +1935,6 @@ fn save_written(state: &AppState, saved: writer::Saved) -> Result<(), String> {
                 enabled: false,
                 title: saved.title.clone(),
                 ledger: Some(saved.ledger.clone()),
-                program: saved.program.clone(),
                 params: saved.params.clone(),
                 users: Some(Vec::new()),
                 link: None,

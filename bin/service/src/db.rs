@@ -50,8 +50,6 @@ pub struct View {
     pub id: String,
     pub user: UserId,
     pub ledger: String,
-    /// the program whose state it reads, by id; the ledger's first one when missing
-    pub program: Option<String>,
     pub kind: ViewKind,
     pub title: String,
     /// its own settings, which it reads
@@ -638,7 +636,6 @@ mod tests {
             id: "ana-sales".into(),
             user: ana.id,
             ledger: "l1".into(),
-            program: None,
             kind: ViewKind::Query,
             title: String::new(),
             params: BTreeMap::new(),

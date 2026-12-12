@@ -15,10 +15,10 @@ mod store_redb;
 
 pub use author::{Author, InvalidVersion, verify};
 pub use ledger::{
-    CONFIG_FORMAT, Config, DEFAULT_RULE, InvalidConfig, Member, Program, Rule, SignedConfig,
-    extends, take_over, verify_chain,
+    CONFIG_FORMAT, Config, DEFAULT_RULE, InvalidConfig, Member, Rule, SignedConfig, extends,
+    take_over, verify_chain,
 };
-pub use program::{LedgerId, ModuleHash, ParseHexError, ProgramId};
+pub use program::{LedgerId, ModuleHash, ParseHexError};
 pub use run::{
     ApplyReport, DEFAULT_FUEL_PER_ENTRY, DEFAULT_MAX_MEMORY, DEFAULT_MAX_SNAPSHOTS,
     DEFAULT_SNAPSHOT_INTERVAL, Impact, Modules, Query, RawEntry, RunEnvironment, RunError,
@@ -36,18 +36,15 @@ pub use store_redb::RedbStore;
 
 #[doc(hidden)]
 pub mod testing {
-    use crate::{Author, Config, LedgerId, Member, ModuleHash, Program, ProgramId, SignedConfig};
-
-    /// The program of [`ledger`].
-    pub const PROGRAM: ProgramId = ProgramId([1; 16]);
+    use crate::{Author, Config, LedgerId, Member, ModuleHash, SignedConfig};
 
     /// The modules of `wasm`.
     pub fn modules(wasm: &[u8]) -> crate::Modules {
         crate::Modules::from([(ModuleHash::of(wasm), wasm.to_vec())])
     }
 
-    /// The first config of a ledger `founder` leads, running `wasm` as [`PROGRAM`]: the same
-    /// one every time, so tests can put several stores in it.
+    /// The first config of a ledger `founder` leads, running `wasm`: the same one every time,
+    /// so tests can put several stores in it.
     pub fn ledger(founder: &Author, wasm: &[u8]) -> Vec<SignedConfig> {
         let seed = [0; 16];
         let config = Config {
@@ -59,11 +56,7 @@ pub mod testing {
                     name: String::new(),
                 },
                 "Test",
-                vec![Program {
-                    id: PROGRAM,
-                    name: "Test".into(),
-                    module: ModuleHash::of(wasm),
-                }],
+                ModuleHash::of(wasm),
             )
         };
         vec![founder.sign_config(config)]

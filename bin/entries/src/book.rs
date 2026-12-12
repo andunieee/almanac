@@ -1,9 +1,9 @@
 //! A ledger as this app sees it: its live entries, without versions or deletions, and the
-//! changes made to them, which go through one of its programs.
+//! changes made to them, which its program checks.
 
 use std::sync::Arc;
 
-use rigatonn::{Impact, ProgramId, Query, RedbStore, RunError, UiSession};
+use rigatonn::{Impact, Query, RedbStore, RunError, UiSession};
 use rigatonn_common::entry::EntryId;
 use rigatonn_common::form::{FormSchema, SuggestRequest, Suggestion};
 
@@ -19,8 +19,8 @@ pub struct Row {
     pub when: u64,
     pub until: Option<u64>,
     pub entry: Entry,
-    /// why the program changes are made through rejected it, which happens to entries from
-    /// other peers, or to those a change before them broke
+    /// why the program rejected it, which happens to entries from other peers, or to those a
+    /// change before them broke
     pub failure: Option<String>,
 }
 
@@ -35,9 +35,6 @@ pub enum Change {
 
 pub struct Book {
     pub ledger: Arc<Ledger>,
-    /// the program changes are made through: the first that describes its entries, or else
-    /// the first
-    through: ProgramId,
     form: Option<UiSession<RedbStore>>,
     pub schema: FormSchema,
     /// the version of the config the above are for
@@ -55,7 +52,6 @@ impl Book {
     pub fn open(ledger: Arc<Ledger>) -> Book {
         let mut book = Book {
             ledger,
-            through: ProgramId([0; 16]),
             form: None,
             schema: FormSchema::default(),
             version: 0,
@@ -77,28 +73,16 @@ impl Book {
         self.version = config.version;
         self.form = None;
         self.schema = FormSchema::default();
-        self.through = config.programs.first().map_or(ProgramId([0; 16]), |p| p.id);
-        for program in &config.programs {
-            if let Ok(Some(mut form)) = env.form_session(&program.id)
-                && let Ok(schema) = form.form_schema()
-            {
-                self.through = program.id;
-                self.form = Some(form);
-                self.schema = schema;
-                break;
-            }
+        if let Ok(Some(mut form)) = env.form_session()
+            && let Ok(schema) = form.form_schema()
+        {
+            self.form = Some(form);
+            self.schema = schema;
         }
     }
 
     pub fn name(&self) -> String {
         self.ledger.name()
-    }
-
-    pub fn program_name(&self, id: &ProgramId) -> String {
-        self.ledger
-            .config()
-            .program(id)
-            .map_or_else(|| id.to_hex(), |p| p.name.clone())
     }
 
     /// The live entries, in the order they happened.
@@ -114,11 +98,7 @@ impl Book {
                     when: e.when(),
                     until: e.until,
                     entry: Entry::from_values(&e.kind, &e.values),
-                    failure: raw
-                        .failures
-                        .into_iter()
-                        .find(|(p, _)| *p == self.through)
-                        .map(|(_, why)| why),
+                    failure: raw.failure,
                 }
             })
             .collect())
@@ -129,10 +109,10 @@ impl Book {
     pub fn check(&self, change: &Change) -> Result<Impact, String> {
         let mut env = self.ledger.env();
         match change {
-            Change::Add(e) => env.check_add(&self.through, e.kind.clone(), e.values(), None, None),
+            Change::Add(e) => env.check_add(e.kind.clone(), e.values(), None, None),
             Change::Edit(id, e) => {
                 let until = env.get_entry(*id).map_err(why)?.and_then(|e| e.until);
-                env.check_edit(&self.through, *id, until, e.kind.clone(), e.values())
+                env.check_edit(*id, until, e.kind.clone(), e.values())
             }
             Change::Delete(id) => env.check_delete(*id),
         }
@@ -143,12 +123,10 @@ impl Book {
     pub fn apply(&self, change: &Change) -> Result<EntryId, String> {
         let mut env = self.ledger.env();
         match change {
-            Change::Add(e) => env
-                .add(&self.through, e.kind.clone(), e.values(), None)
-                .map(|e| e.id),
+            Change::Add(e) => env.add(e.kind.clone(), e.values(), None).map(|e| e.id),
             Change::Edit(id, e) => {
                 let until = env.get_entry(*id).map_err(why)?.and_then(|e| e.until);
-                env.edit(&self.through, *id, until, e.kind.clone(), e.values())
+                env.edit(*id, until, e.kind.clone(), e.values())
                     .map(|(e, _)| e.id)
             }
             Change::Delete(id) => env.delete(*id).map(|_| *id),

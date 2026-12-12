@@ -204,14 +204,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/{ledger}/join", post(api::join))
         .route("/api/{ledger}/config", put(api::configure))
         .route(
-            "/api/{ledger}/programs",
-            post(api::add_program).layer(DefaultBodyLimit::max(MAX_WASM_SIZE)),
-        )
-        .route(
-            "/api/{ledger}/programs/{program}",
-            put(api::update_program)
-                .delete(api::remove_program)
-                .layer(DefaultBodyLimit::max(MAX_WASM_SIZE)),
+            "/api/{ledger}/program",
+            put(api::update_program).layer(DefaultBodyLimit::max(MAX_WASM_SIZE)),
         )
         .route("/api/{ledger}/entry", post(api::entry))
         .route("/api/{ledger}/state", get(api::state))

@@ -4,7 +4,7 @@
 use crate::view::{Input, Renderer, UiView};
 use hypereffect::client::{PickedFile, ResolvedTree};
 use hypereffect::{Action, Log, Map, ServerMessage, Value};
-use rigatonn::{ProgramId, RunEnvironment, Store, UiError, UiOutput, UiSession};
+use rigatonn::{RunEnvironment, Store, UiError, UiOutput, UiSession};
 use rigatonn_node::SharedEnv;
 use std::{
     sync::{
@@ -28,8 +28,6 @@ type Callback = Box<dyn Fn() + Send + Sync>;
 
 pub struct Engine<S: Store + 'static> {
     env: SharedEnv<S>,
-    /// the ledger's program whose UI it is
-    program: ProgramId,
     inner: Mutex<Inner<S>>,
     /// wakes the thread that redraws for state changes
     refresh: mpsc::Sender<()>,
@@ -50,18 +48,16 @@ struct Inner<S: Store + 'static> {
 }
 
 impl<S: Store + Send + Sync + 'static> Engine<S> {
-    /// Starts the UI of one of the ledger's programs. The callbacks are called without any lock
-    /// held, from whatever thread is around.
+    /// Starts the UI of the ledger's program. The callbacks are called without any lock held,
+    /// from whatever thread is around.
     pub fn start(
         env: SharedEnv<S>,
-        program: ProgramId,
         on_local_change: impl Fn() + Send + Sync + 'static,
         on_redraw: impl Fn() + Send + Sync + 'static,
     ) -> Arc<Self> {
         let (refresh, requests) = mpsc::channel();
         let engine = Arc::new(Engine {
             env,
-            program,
             inner: Mutex::new(Inner {
                 session: None,
                 renderer: Renderer::new(),
@@ -195,7 +191,7 @@ impl<S: Store + Send + Sync + 'static> Guard<'_, S> {
             .env
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .ui_session(&engine.program);
+            .ui_session();
         match session {
             Ok(Some(session)) => {
                 self.inner.session = Some(session);

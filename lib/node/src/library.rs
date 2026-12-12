@@ -3,14 +3,14 @@
 //! is founded here (this peer leads it) or joined from a member that has it, and its config is
 //! changed by its leader, here, or followed from peers that have a newer one.
 //!
-//! On disk, `<dir>/<id>/` holds the store (`store/`) and the modules of the programs the config
-//! names (`<module hash>.wasm`).
+//! On disk, `<dir>/<id>/` holds the store (`store/`) and the modules the config names
+//! (`<module hash>.wasm`).
 
 use crate::net::LedgerInfo;
 use crate::session::SharedEnv;
 use rigatonn::{
-    ApplyReport, Author, Config, LedgerId, Member, ModuleHash, Modules, Program, ProgramId,
-    RunEnvironment, SignedConfig, Store,
+    ApplyReport, Author, Config, LedgerId, Member, ModuleHash, Modules, RunEnvironment,
+    SignedConfig, Store,
 };
 use std::{
     collections::BTreeMap,
@@ -20,7 +20,7 @@ use std::{
 
 pub struct Ledger<S: Store + 'static> {
     pub id: LedgerId,
-    /// the WASM of the programs it runs, which members get from each other
+    /// the WASM of the modules its config names, which members get from each other
     modules: Mutex<Arc<Modules>>,
     pub env: SharedEnv<S>,
 }
@@ -47,7 +47,7 @@ impl<S: Store + 'static> Ledger<S> {
         }
     }
 
-    /// The WASM of the modules its programs run.
+    /// The WASM of the modules its config names.
     pub fn modules(&self) -> Arc<Modules> {
         lock(&self.modules).clone()
     }
@@ -58,7 +58,6 @@ impl<S: Store + 'static> Ledger<S> {
             id: self.id,
             name: self.name(),
             version: config.version,
-            programs: config.programs.iter().map(|p| p.name.clone()).collect(),
             size: self.modules().values().map(|w| w.len() as u64).sum(),
         }
     }
@@ -115,9 +114,8 @@ impl<S: Store + Send + 'static> Library<S> {
         let config = RunEnvironment::<S>::config_in(&store)?
             .ok_or_else(|| anyhow::anyhow!("there's no ledger in it"))?;
         let mut modules = Modules::new();
-        for program in &config.programs {
-            let wasm = std::fs::read(wasm_path(dir, &program.module))?;
-            modules.insert(program.module, wasm);
+        for module in config.modules() {
+            modules.insert(module, std::fs::read(wasm_path(dir, &module))?);
         }
         let env = RunEnvironment::open(&store, &modules, self.author.clone())?;
         Ok(Ledger {
@@ -131,31 +129,21 @@ impl<S: Store + Send + 'static> Library<S> {
         self.dir.join(id.to_hex())
     }
 
-    /// Founds a new ledger, which this peer leads (as a member called `me`), running
-    /// `programs` (their names and WASM). Fails if one isn't a valid program.
-    pub fn found(
-        &self,
-        name: &str,
-        me: &str,
-        programs: Vec<(String, Vec<u8>)>,
-    ) -> anyhow::Result<Arc<Ledger<S>>> {
+    /// Founds a new ledger, which this peer leads (as a member called `me`), running the
+    /// program `wasm`. Fails if it isn't a valid program.
+    pub fn found(&self, name: &str, me: &str, wasm: Vec<u8>) -> anyhow::Result<Arc<Ledger<S>>> {
         let founder = Member {
             key: self.author.public(),
             name: me.trim().to_string(),
         };
-        let mut config_programs = Vec::new();
-        let mut modules = Modules::new();
-        for (program, wasm) in programs {
-            config_programs.push(Program::new(&program, &wasm));
-            modules.insert(ModuleHash::of(&wasm), wasm);
-        }
-        let first = Config::first(founder, name, config_programs);
+        let program = ModuleHash::of(&wasm);
+        let modules = Modules::from([(program, wasm)]);
+        let first = Config::first(founder, name, program);
         first.check().map_err(anyhow::Error::msg)?;
         self.join(vec![self.author.sign_config(first)], modules)
     }
 
-    /// Adds a ledger from a member that has it: its configs, and the modules of the programs
-    /// they name.
+    /// Adds a ledger from a member that has it: its configs, and the modules they name.
     pub fn join(
         &self,
         chain: Vec<SignedConfig>,
@@ -197,9 +185,8 @@ impl<S: Store + Send + 'static> Library<S> {
             .ok_or_else(|| anyhow::anyhow!("no such ledger"))
     }
 
-    /// Changes a ledger's config, as its leader; `modules` has the WASM of the programs it
-    /// names that aren't here yet. Rebuilds its states, reporting the entries rejected under
-    /// it.
+    /// Changes a ledger's config, as its leader; `modules` has the WASM of the modules it names
+    /// that aren't here yet. Rebuilds its state, reporting the entries rejected under it.
     pub fn reconfigure(
         &self,
         id: &LedgerId,
@@ -223,65 +210,21 @@ impl<S: Store + Send + 'static> Library<S> {
         Ok(self.ledger(id)?.env().take_over()?)
     }
 
-    /// Adds a program to a ledger, as its leader, which builds its state from the entries.
-    pub fn add_program(
-        &self,
-        id: &LedgerId,
-        name: &str,
-        wasm: Vec<u8>,
-    ) -> anyhow::Result<(ProgramId, ApplyReport)> {
-        let program = Program::new(name, &wasm);
-        let added = program.id;
-        let modules = Modules::from([(program.module, wasm)]);
-        let report = self.reconfigure(id, |c| c.programs.push(program), modules)?;
-        Ok((added, report))
-    }
-
     /// Runs another build of a ledger's program, as its leader: its state is rebuilt with it.
-    pub fn update_program(
-        &self,
-        id: &LedgerId,
-        program: &ProgramId,
-        wasm: Vec<u8>,
-    ) -> anyhow::Result<ApplyReport> {
+    pub fn update_program(&self, id: &LedgerId, wasm: Vec<u8>) -> anyhow::Result<ApplyReport> {
         let module = ModuleHash::of(&wasm);
-        anyhow::ensure!(
-            self.ledger(id)?.config().program(program).is_some(),
-            "the ledger has no such program"
-        );
-        let change = |c: &mut Config| {
-            if let Some(p) = c.programs.iter_mut().find(|p| p.id == *program) {
-                p.module = module;
-            }
-        };
-        self.reconfigure(id, change, Modules::from([(module, wasm)]))
+        self.reconfigure(id, |c| c.program = module, Modules::from([(module, wasm)]))
     }
 
-    /// Takes a program out of a ledger, as its leader, with its state.
-    pub fn remove_program(&self, id: &LedgerId, program: &ProgramId) -> anyhow::Result<()> {
-        let config = self.ledger(id)?.config();
-        anyhow::ensure!(
-            config.program(program).is_some(),
-            "the ledger has no such program"
-        );
-        anyhow::ensure!(
-            config.programs.len() > 1,
-            "a ledger runs at least one program"
-        );
-        let change = |c: &mut Config| c.programs.retain(|p| p.id != *program);
-        self.reconfigure(id, change, Modules::new())?;
-        Ok(())
-    }
-
-    /// The modules the programs of `config` run that `id` doesn't have.
+    /// The modules `config` names that `id` doesn't have.
     pub fn missing_modules(&self, id: &LedgerId, config: &Config) -> Vec<ModuleHash> {
         self.get(id)
             .map(|ledger| ledger.env().missing_modules(config))
-            .unwrap_or_else(|| config.programs.iter().map(|p| p.module).collect())
+            .unwrap_or_else(|| config.modules())
     }
 
-    /// Follows a ledger's newer configs from a peer, with the modules of their programs that
-    /// aren't here yet. Returns `None` if they aren't newer.
+    /// Follows a ledger's newer configs from a peer, with the modules they name that aren't
+    /// here yet. Returns `None` if they aren't newer.
     pub fn follow(
         &self,
         id: &LedgerId,
@@ -300,8 +243,8 @@ impl<S: Store + Send + 'static> Library<S> {
         Ok(report?)
     }
 
-    /// Keeps the modules the programs of `config` run, `new` ones among them, and drops the
-    /// others, files included.
+    /// Keeps the modules `config` names, `new` ones among them, and drops the others, files
+    /// included.
     fn keep_modules(&self, ledger: &Ledger<S>, new: Modules, config: &Config) {
         let mut modules = (*ledger.modules()).clone();
         modules.extend(new);
@@ -345,9 +288,10 @@ impl<S: Store + Send + 'static> Library<S> {
     }
 }
 
-/// The modules of `modules` the programs of `config` run.
+/// The modules of `modules` that `config` names.
 fn keep_named(mut modules: Modules, config: &Config) -> Modules {
-    modules.retain(|m, _| config.programs.iter().any(|p| p.module == *m));
+    let named = config.modules();
+    modules.retain(|m, _| named.contains(m));
     modules
 }
 
@@ -372,8 +316,8 @@ mod tests {
         Author::from_secret([n; 32])
     }
 
-    fn counter() -> Vec<(String, Vec<u8>)> {
-        vec![("Counter".into(), COUNTER_WAT.as_bytes().to_vec())]
+    fn counter() -> Vec<u8> {
+        COUNTER_WAT.as_bytes().to_vec()
     }
 
     #[test]
@@ -387,21 +331,11 @@ mod tests {
         let b = library.found("", "", counter()).unwrap();
         assert_ne!(a.id, b.id);
         assert_eq!(b.name(), b.id.short());
-        assert!(
-            library
-                .found("x", "", vec![("x".into(), b"not wasm".to_vec())])
-                .is_err()
-        );
-        assert!(library.found("x", "", vec![]).is_err());
+        assert!(library.found("x", "", b"not wasm".to_vec()).is_err());
 
-        let program = a.config().programs[0].id;
-        a.env().add(&program, "k".into(), vec![], None).unwrap();
-        assert_eq!(a.env().state_json(&program, "c").unwrap(), 1);
-        let b_program = b.config().programs[0].id;
-        assert_eq!(
-            b.env().state_json(&b_program, "c").unwrap(),
-            serde_json::Value::Null
-        );
+        a.env().add("k".into(), vec![], None).unwrap();
+        assert_eq!(a.env().state_json("c").unwrap(), 1);
+        assert_eq!(b.env().state_json("c").unwrap(), serde_json::Value::Null);
 
         library
             .reconfigure(&b.id, |c| c.name = "Beta".into(), Modules::new())
@@ -415,7 +349,7 @@ mod tests {
         let names: Vec<String> = library.list().iter().map(|l| l.name()).collect();
         assert_eq!(names, vec!["Alpha", "Beta"]);
         let a = library.get(&a_id).unwrap();
-        assert_eq!(a.env().state_json(&program, "c").unwrap(), 1);
+        assert_eq!(a.env().state_json("c").unwrap(), 1);
         assert_eq!(a.env().ledger_id(), a_id);
 
         library.remove(&b_id).unwrap();
@@ -424,17 +358,14 @@ mod tests {
     }
 
     #[test]
-    fn members_follow_the_leaders_programs() {
+    fn members_follow_the_leaders_program() {
         let dirs = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let (leader, _) = Library::<RedbStore>::open(dirs.0.path(), author(1)).unwrap();
         let (member, _) = Library::<RedbStore>::open(dirs.1.path(), author(2)).unwrap();
         let ledger = leader.found("Counter", "", counter()).unwrap();
-        let (id, counter) = (ledger.id, ledger.config().programs[0].id);
+        let id = ledger.id;
         for _ in 0..3 {
-            ledger
-                .env()
-                .add(&counter, "k".into(), vec![], None)
-                .unwrap();
+            ledger.env().add("k".into(), vec![], None).unwrap();
         }
         assert!(member.join(ledger.chain(), Modules::new()).is_err());
         let joined = member
@@ -448,44 +379,31 @@ mod tests {
         // only the leader changes it
         assert!(member.reconfigure(&id, |_| {}, Modules::new()).is_err());
 
-        // a second program, which rejects every entry
+        // another build, which rejects every entry: only its module is left, and its file
         let strict = COUNTER_WAT.replace("(i32.const 100)", "(i32.const 1)");
-        let (second, report) = leader
-            .add_program(&id, "Strict", strict.clone().into_bytes())
+        let report = leader
+            .update_program(&id, strict.clone().into_bytes())
             .unwrap();
         assert_eq!(report.failed.len(), 3);
-        assert_eq!(ledger.modules().len(), 2);
-
-        // the member needs its module to follow
-        assert_eq!(
-            member.missing_modules(&id, &ledger.config()),
-            vec![ModuleHash::of(strict.as_bytes())]
-        );
-        assert!(member.follow(&id, ledger.chain(), Modules::new()).is_err());
-        assert!(joined.config().programs.len() == 1);
-        let module = ModuleHash::of(strict.as_bytes());
-        let new = Modules::from([(module, ledger.modules()[&module].clone())]);
-        assert!(member.follow(&id, ledger.chain(), new).unwrap().is_some());
-        assert_eq!(joined.info(), ledger.info());
-
-        // the counter runs the strict module too: one module is left, and its file
-        leader
-            .update_program(&id, &counter, strict.clone().into_bytes())
-            .unwrap();
         assert_eq!(ledger.modules().len(), 1);
         let files = std::fs::read_dir(dirs.0.path().join(id.to_hex())).unwrap();
         assert_eq!(files.count(), 2);
-        assert!(leader.remove_program(&id, &second).is_ok());
-        assert!(leader.remove_program(&id, &counter).is_err());
+
+        // the member needs its module to follow
+        let module = ModuleHash::of(strict.as_bytes());
+        assert_eq!(member.missing_modules(&id, &ledger.config()), vec![module]);
+        assert!(member.follow(&id, ledger.chain(), Modules::new()).is_err());
+        let new = Modules::from([(module, ledger.modules()[&module].clone())]);
+        assert!(member.follow(&id, ledger.chain(), new).unwrap().is_some());
         assert!(member.missing_modules(&id, &ledger.config()).is_empty());
-        member.follow(&id, ledger.chain(), Modules::new()).unwrap();
+        assert_eq!(joined.info(), ledger.info());
         drop((joined, member));
 
         // and keeps it
         let (member, problems) = Library::<RedbStore>::open(dirs.1.path(), author(2)).unwrap();
         assert!(problems.is_empty(), "{problems:?}");
         let joined = member.get(&id).unwrap();
-        assert_eq!(joined.config().programs.len(), 1);
+        assert_eq!(joined.config().program, module);
         assert_eq!(joined.modules().len(), 1);
     }
 }

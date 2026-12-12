@@ -9,9 +9,7 @@ use crate::{
     programs::{self, From},
     state::AppState,
 };
-use rigatonn_serve::{
-    ApiError, agent::Event, ledgers::LedgerOutput, programs as written, views, writer,
-};
+use rigatonn_serve::{ApiError, agent::Event, ledgers::LedgerOutput, programs as written, writer};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -64,10 +62,8 @@ pub enum Outcome {
 pub enum Target {
     /// a new ledger, called this
     NewLedger(String),
-    /// another build of one of a ledger's programs
-    Program { ledger: String, program: String },
-    /// a new program of a ledger
-    AddProgram(String),
+    /// another build of a ledger's program
+    Program(String),
 }
 
 impl Jobs {
@@ -165,7 +161,7 @@ pub fn start_program(
     let provider = provider(state)?;
     let ledger = match &target {
         Target::NewLedger(_) => None,
-        Target::Program { ledger, .. } | Target::AddProgram(ledger) => {
+        Target::Program(ledger) => {
             caller.reaches(state, ledger, true)?;
             Some(state.peer.ledger(ledger)?)
         }
@@ -221,21 +217,11 @@ async fn save_program(
         .map_err(ApiError::internal_anyhow)?;
     match target {
         Target::NewLedger(name) => {
-            let ledger = found(state, caller, name, Some(saved.name), saved.wasm).await?;
+            let ledger = found(state, caller, name, saved.wasm).await?;
             Ok(ledger.id)
         }
-        Target::Program { ledger, program } => {
-            state
-                .peer
-                .update_program(&ledger, &program, saved.wasm)
-                .await?;
-            Ok(ledger)
-        }
-        Target::AddProgram(ledger) => {
-            state
-                .peer
-                .add_program(&ledger, saved.name, saved.wasm)
-                .await?;
+        Target::Program(ledger) => {
+            state.peer.update_program(&ledger, saved.wasm).await?;
             Ok(ledger)
         }
     }
@@ -246,12 +232,11 @@ pub async fn found(
     state: &AppState,
     caller: &Caller,
     name: String,
-    program: Option<String>,
     wasm: Vec<u8>,
 ) -> Result<LedgerOutput, ApiError> {
     caller.may_add()?;
     caller.may_spend(state)?;
-    let ledger = state.peer.found(name, program, wasm).await?;
+    let ledger = state.peer.found(name, wasm).await?;
     claim(state, caller.user.id, &ledger.id)?;
     Ok(ledger)
 }
@@ -275,7 +260,6 @@ pub fn start_view(
     caller: &Caller,
     ask: String,
     ledger: String,
-    program: Option<String>,
     id: String,
 ) -> Result<String, ApiError> {
     caller.signed_in()?;
@@ -301,7 +285,6 @@ pub fn start_view(
         ));
     }
     let found = state.peer.ledger(&ledger)?;
-    let program_id = views::program_of(&found, program.as_deref());
     let job = state.jobs.start(caller.user.id, "view", &ask)?;
     let job_id = job.lock().unwrap().id.clone();
     let events = follow(state.clone(), job, ledger.clone());
@@ -314,7 +297,6 @@ pub fn start_view(
     let task = writer::Job {
         ask,
         ledger: found,
-        program: program_id,
         revise,
         id,
     };
@@ -347,7 +329,6 @@ fn save_view(state: &AppState, user: UserId, saved: writer::Saved) -> anyhow::Re
             id: saved.id,
             user,
             ledger: saved.ledger,
-            program: saved.program,
             kind: ViewKind::Wasm(saved.hash),
             title: saved.title,
             params: saved.params.into_iter().collect::<BTreeMap<_, _>>(),

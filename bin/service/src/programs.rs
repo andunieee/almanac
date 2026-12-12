@@ -1,5 +1,5 @@
-//! Where the programs of new ledgers (and new builds of programs) come from: a template, one of
-//! the user's ledgers' programs, or source they wrote, compiled here (see
+//! Where the programs of new ledgers (and new builds of programs) come from: a template, the
+//! program of one of the user's ledgers, or source they wrote, compiled here (see
 //! `rigatonn_serve::compile`). Compiled modules are kept by the hash of their source, so a
 //! source is only ever compiled once; the sources are kept by module, for their user to change
 //! them later.
@@ -80,11 +80,8 @@ fn description(source: &str) -> String {
 #[serde(rename_all = "snake_case")]
 pub enum From {
     Template(String),
-    /// one of the user's ledgers' programs, by id or name
-    Program {
-        ledger: String,
-        program: String,
-    },
+    /// the program of one of the user's ledgers, by its id
+    Ledger(String),
     Source(String),
 }
 
@@ -93,8 +90,6 @@ pub struct Made {
     pub wasm: Vec<u8>,
     /// its source, if it's known
     pub source: Option<String>,
-    /// a name for it, if where it came from has one
-    pub name: Option<String>,
 }
 
 /// The program `from` says, compiled if it must be.
@@ -105,37 +100,26 @@ pub async fn make(state: &AppState, caller: &Caller, from: From) -> Result<Made,
             Ok(Made {
                 wasm: compiled(state, caller, template.source).await?,
                 source: Some(template.source.to_string()),
-                name: Some(template.id.to_string()),
             })
         }
-        From::Program { ledger, program } => {
+        From::Ledger(ledger) => {
             caller.reaches(state, &ledger, false)?;
             let found = state.peer.ledger(&ledger)?;
-            let config = found.config();
-            let program = config
-                .programs
-                .iter()
-                .find(|p| p.id.to_hex() == program || p.name == program)
-                .ok_or_else(|| ApiError::not_found("the ledger has no such program"))?;
+            let module = found.config().program;
             let wasm = found
                 .modules()
-                .get(&program.module)
+                .get(&module)
                 .cloned()
                 .ok_or_else(|| ApiError::internal("the program's module is missing"))?;
             let source = state
                 .db
-                .source(caller.user.id, &program.module.to_hex())
+                .source(caller.user.id, &module.to_hex())
                 .map_err(ApiError::internal_anyhow)?;
-            Ok(Made {
-                wasm,
-                source,
-                name: Some(program.name.clone()),
-            })
+            Ok(Made { wasm, source })
         }
         From::Source(source) => Ok(Made {
             wasm: compiled(state, caller, &source).await?,
             source: Some(source),
-            name: None,
         }),
     }
 }
@@ -146,15 +130,9 @@ pub fn source_of(state: &AppState, caller: &Caller, from: &From) -> Result<Strin
         From::Template(id) => template(id)
             .map(|t| t.source.to_string())
             .ok_or_else(|| ApiError::not_found("no such template")),
-        From::Program { ledger, program } => {
+        From::Ledger(ledger) => {
             caller.reaches(state, ledger, false)?;
-            let config = state.peer.ledger(ledger)?.config();
-            let module = config
-                .programs
-                .iter()
-                .find(|p| p.id.to_hex() == *program || p.name == *program)
-                .ok_or_else(|| ApiError::not_found("the ledger has no such program"))?
-                .module;
+            let module = state.peer.ledger(ledger)?.config().program;
             state
                 .db
                 .source(caller.user.id, &module.to_hex())

@@ -122,18 +122,12 @@ pub struct Ledger {
     pub id: String,
     pub name: String,
     pub version: u64,
-    pub programs: Vec<Program>,
+    /// the hash of its program's module
+    pub program: String,
     pub leader: String,
     pub leads: bool,
     pub members: Vec<Member>,
     pub rule: String,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct Program {
-    pub id: String,
-    pub name: String,
-    pub module: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -146,16 +140,12 @@ pub struct Member {
 pub struct LedgerDetail {
     #[serde(flatten)]
     pub ledger: Ledger,
-    pub programs_detail: Vec<ProgramDetail>,
+    /// whether its program's source is known, to change it
+    pub source: bool,
+    /// the entry its program halted at, and why
+    pub halted: Option<(String, String)>,
     pub usage: BTreeMap<String, i64>,
     pub api: String,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct ProgramDetail {
-    pub id: String,
-    pub source: bool,
-    pub halted: Option<(String, String)>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -219,7 +209,6 @@ pub enum Outcome {
 pub struct View {
     pub id: String,
     pub ledger: String,
-    pub program: Option<String>,
     pub kind: ViewKind,
     pub title: String,
     pub access: String,

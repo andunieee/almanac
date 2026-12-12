@@ -18,8 +18,8 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use rigatonn_common::view::ViewRequest;
+pub use rigatonn_serve::views::ledger_of;
 use rigatonn_serve::views::{self as served, basic_auth, cookie_user, sign_cookie};
-pub use rigatonn_serve::views::{ledger_of, program_of};
 use std::sync::Arc;
 
 pub use rigatonn_serve::views::{MAX_BODY, entries};
@@ -183,8 +183,7 @@ async fn wasm_view(
             Some(id) => ledger_of(&state.peer.library, id).ok_or("its ledger isn't here")?,
             None => return Err("it isn't set up with a ledger".to_string()),
         };
-        let program = program_of(&ledger, view.program.as_deref());
-        state.views.run(&hash, ledger, program, &request).0
+        state.views.run(&hash, ledger, &request).0
     })
     .await;
     served::response(run.unwrap_or_else(|err| Err(err.to_string())))

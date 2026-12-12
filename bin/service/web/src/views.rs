@@ -72,7 +72,6 @@ pub fn Views() -> impl IntoView {
             let body = json!({
                 "id": view.id,
                 "ledger": view.ledger,
-                "program": view.program,
                 "title": view.title,
                 "access": access.unwrap_or(view.access),
                 "enabled": enabled.unwrap_or(view.enabled),

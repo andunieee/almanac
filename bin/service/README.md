@@ -2,9 +2,9 @@
 
 A hosted [Rigatonn](../../README.md) peer: it holds ledgers for many users and syncs them with their
 members over iroh, like any peer. Users sign up in a web dashboard, make ledgers (from a
-template, a copy of one of their programs, Rust they write, or a model writing one from a
-description), add entries, read states, publish views, and reach their ledgers with the Rigatonn
-server's HTTP API using API keys they scope. They pay for what they use, by the month.
+template, a copy of another of their ledgers' program, Rust they write, or a model writing one
+from a description), add entries, read states, publish views, and reach their ledgers with the
+Rigatonn server's HTTP API using API keys they scope. They pay for what they use, by the month.
 
 | path          | what it is                                                                     |
 | ---           | ---                                                                            |

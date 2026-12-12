@@ -1,6 +1,6 @@
 //! Views: wasm modules that answer HTTP requests from what a ledger holds (see
 //! [`rigatonn_common::view`] for what they export and exchange with the host). They read, and
-//! never change: the state of the program they're set up with, and entries.
+//! never change: the ledger's state, and entries.
 //!
 //! A [`ViewHost`] compiles views and runs them; what they read comes from a [`ViewSource`],
 //! asked for each read, so nothing is held between them (a ledger's lock, say) while the view
@@ -19,8 +19,8 @@ pub const VIEW_EXPORT: &str = "view";
 
 /// Where a view reads from.
 pub trait ViewSource: Send + 'static {
-    /// The rows of the program's state under the encoded key `prefix`, with keys relative to
-    /// it; none when the view isn't set up with a program.
+    /// The rows of the ledger's state under the encoded key `prefix`, with keys relative to
+    /// it.
     fn state(&self, prefix: &[u8]) -> anyhow::Result<Vec<Row>>;
 
     /// The live entries `query` matches.

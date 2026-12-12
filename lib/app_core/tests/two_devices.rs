@@ -1,6 +1,6 @@
 //! Two apps on this machine, through the interface the UI uses: one adds the other by its
 //! ticket, the leader of a ledger makes the other a member, which joins it, entries and their
-//! versions sync both ways, and the member follows the leader's programs and rule; the members
+//! versions sync both ways, and the member follows the leader's program and rule; the members
 //! a leader adds, by the names it gives them, reach every member; and they find each other on
 //! the local network (`just test-ui`).
 
@@ -24,7 +24,7 @@ fn open(dir: &std::path::Path, name: &str) -> Arc<RigatonnApp> {
 /// Founds a ledger, Score, running the counter example, which `app` leads.
 fn found_counter(app: &RigatonnApp) -> LedgerView {
     let id = app
-        .found_ledger("Score".into(), "Counter".into(), example("counter"))
+        .found_ledger("Score".into(), example("counter"))
         .unwrap();
     ledger(app, &id).unwrap()
 }
@@ -77,20 +77,14 @@ fn two_devices_sync() {
     );
     // there's nothing to run until a ledger is founded, or joined
     assert!(a.ledgers().is_empty() && a.view().ledger.is_none());
-    assert!(
-        a.found_ledger("Bad".into(), "Bad".into(), b"not wasm".to_vec())
-            .is_err()
-    );
+    assert!(a.found_ledger("Bad".into(), b"not wasm".to_vec()).is_err());
     // each founds a ledger of its own, as its only member, and its UI runs
     let counter = found_counter(&a);
-    assert!(counter.leads && counter.name == "Score" && counter.selected);
-    assert_eq!(counter.programs.len(), 1);
-    assert_eq!(counter.programs[0].name, "Counter");
-    assert!(counter.programs[0].has_ui && counter.programs[0].selected);
+    assert!(counter.leads && counter.name == "Score" && counter.selected && counter.has_ui);
     assert_eq!(counter.leader, "Al's laptop");
     assert_eq!(counter.members.len(), 1);
     assert_ne!(counter.id, found_counter(&b).id);
-    assert_eq!(a.view().program.as_deref(), Some("Counter"));
+    assert_eq!(a.view().ledger.as_deref(), Some("Score"));
 
     press(&a, "+ 1");
     wait_for("the entry", || a.entries(10).unwrap().len() == 1);
@@ -130,7 +124,7 @@ fn two_devices_sync() {
     b.select_ledger(counter.id.clone()).unwrap();
     wait_for("b to get a's entry", || b.entries(10).unwrap().len() == 1);
     let joined = ledger(&b, &counter.id).unwrap();
-    assert_eq!(joined.programs, counter.programs);
+    assert_eq!(joined.module, counter.module);
     assert!(!joined.leads);
     assert_eq!(joined.members[1].name, "Bea's phone");
     assert!(joined.members[1].is_me && joined.members[0].leader);
@@ -185,53 +179,27 @@ fn two_devices_sync() {
     });
     assert_eq!(b.entries(10).unwrap()[0].values, original.values);
 
-    // a adds a second program, which rejects every entry: b gets it, and sees what it rejects
+    // a runs another build, which rejects every entry: b follows, keeping the entry, and sees
+    // it rejected
     let strict = rigatonn::testing::COUNTER_WAT.replace("(i32.const 100)", "(i32.const 1)");
-    let added = a
-        .add_program(counter.id.clone(), "Strict".into(), strict.into_bytes())
-        .unwrap();
-    assert_eq!(added, 1);
-    wait_for("b to get it", || {
-        ledger(&b, &counter.id).unwrap().programs.len() == 2
-    });
-    wait_for("b to see what it rejects", || {
-        b.entries(10).unwrap()[0].rejected_by == ["Strict"]
-    });
-    let strict = ledger(&b, &counter.id).unwrap().programs[1].clone();
-    assert!(!strict.has_ui);
-    b.select_program(counter.id.clone(), strict.id.clone())
-        .unwrap();
-    let view = b.view();
-    assert_eq!(view.program.as_deref(), Some("Strict"));
-    assert_eq!(view.programs.len(), 2);
-    assert!(b.entries(10).unwrap()[0].failure.is_some());
-    b.select_ledger(counter.id.clone()).unwrap();
-
-    // a runs another build of the first one: b follows, keeping the entries
-    let program = counter.programs[0].id.clone();
-    let newer = format!("{};; newer", rigatonn::testing::COUNTER_WAT).into_bytes();
-    assert_eq!(
-        a.update_program(counter.id.clone(), program.clone(), newer)
-            .unwrap(),
-        0
-    );
-    let updated = ledger(&a, &counter.id).unwrap().programs[0].clone();
-    assert_ne!(updated.module, counter.programs[0].module);
-    wait_for("b to follow", || {
-        ledger(&b, &counter.id).unwrap().programs[0].module == updated.module
-    });
-    assert_eq!(b.entries(10).unwrap().len(), 1);
-    // and a takes the strict one out, which b follows too
     assert!(
-        b.remove_program(counter.id.clone(), strict.id.clone())
+        b.update_program(counter.id.clone(), strict.clone().into_bytes())
             .is_err()
     );
-    a.remove_program(counter.id.clone(), strict.id.clone())
-        .unwrap();
-    assert!(a.remove_program(counter.id.clone(), program).is_err());
-    wait_for("b to drop it", || {
-        ledger(&b, &counter.id).unwrap().programs.len() == 1
+    assert_eq!(
+        a.update_program(counter.id.clone(), strict.into_bytes())
+            .unwrap(),
+        1
+    );
+    let updated = ledger(&a, &counter.id).unwrap();
+    assert!(updated.module != counter.module && !updated.has_ui);
+    wait_for("b to follow", || {
+        ledger(&b, &counter.id).unwrap().module == updated.module
     });
+    wait_for("b to see it rejected", || {
+        b.entries(10).unwrap()[0].failure.is_some()
+    });
+    assert_eq!(b.entries(10).unwrap().len(), 1);
 
     // and its rule: only the leader writes now
     a.set_rule(counter.id.clone(), "author.leader".into())

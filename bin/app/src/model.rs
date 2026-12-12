@@ -125,36 +125,14 @@ impl Model {
         self.attempt(|a| a.select_ledger(id.into()))
     }
 
-    pub fn select_program(&self, ledger: &str, program: &str) -> Option<String> {
-        self.attempt(|a| a.select_program(ledger.into(), program.into()))
-    }
-
-    /// Founds a ledger, `name`, running a program called `program`, and opens it.
-    pub fn found_ledger(&self, name: String, program: String, wasm: Vec<u8>) -> Option<String> {
-        self.attempt(|a| a.found_ledger(name, program, wasm).map(|_| ()))
-    }
-
-    /// Fails if the program rejects entries, saying how many.
-    pub fn add_program(&self, id: &str, name: String, wasm: Vec<u8>) -> Option<String> {
-        self.attempt(|a| rejected(a.add_program(id.into(), name, wasm)?, "Added"))
+    /// Founds a ledger, `name`, running the program `wasm`, and opens it.
+    pub fn found_ledger(&self, name: String, wasm: Vec<u8>) -> Option<String> {
+        self.attempt(|a| a.found_ledger(name, wasm).map(|_| ()))
     }
 
     /// Fails if the new build rejects entries, saying how many.
-    pub fn update_program(&self, id: &str, program: &str, wasm: Vec<u8>) -> Option<String> {
-        self.attempt(|a| {
-            rejected(
-                a.update_program(id.into(), program.into(), wasm)?,
-                "Updated",
-            )
-        })
-    }
-
-    pub fn rename_program(&self, id: &str, program: &str, name: &str) -> Option<String> {
-        self.attempt(|a| a.rename_program(id.into(), program.into(), name.into()))
-    }
-
-    pub fn remove_program(&self, id: &str, program: &str) -> Option<String> {
-        self.attempt(|a| a.remove_program(id.into(), program.into()))
+    pub fn update_program(&self, id: &str, wasm: Vec<u8>) -> Option<String> {
+        self.attempt(|a| rejected(a.update_program(id.into(), wasm)?, "Updated"))
     }
 
     /// Fails if entries aren't in effect under the new rule, saying how many.

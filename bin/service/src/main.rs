@@ -125,12 +125,9 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/api/{ledger}", axum::routing::delete(api::remove_ledger))
         .route("/api/{ledger}/join", post(api::join))
         .route("/api/{ledger}/config", put(api::configure))
-        .route("/api/{ledger}/programs", post(api::add_program).layer(wasm))
         .route(
-            "/api/{ledger}/programs/{program}",
-            put(api::update_program)
-                .delete(api::remove_program)
-                .layer(wasm),
+            "/api/{ledger}/program",
+            put(api::update_program).layer(wasm),
         )
         .route("/api/{ledger}/entry", post(api::entry))
         .route("/api/{ledger}/state", get(api::state))
@@ -149,13 +146,12 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/app/api/templates/{id}", get(api::template_source))
         .route("/app/api/ledgers", post(api::new_ledger))
         .route("/app/api/ledgers/{ledger}", get(api::ledger_detail))
-        .route("/app/api/ledgers/{ledger}/programs", post(api::new_program))
         .route(
-            "/app/api/ledgers/{ledger}/programs/{program}",
+            "/app/api/ledgers/{ledger}/program",
             put(api::change_program),
         )
         .route(
-            "/app/api/ledgers/{ledger}/programs/{program}/source",
+            "/app/api/ledgers/{ledger}/program/source",
             get(api::program_source),
         )
         .route("/app/api/compile", post(api::compile))

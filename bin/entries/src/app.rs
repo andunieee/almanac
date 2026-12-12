@@ -437,12 +437,12 @@ impl App {
             return;
         };
         d.errors = match book.check(&Change::Add(d.entry.clone())) {
-            Ok(impact) => describe(&self.rows, book, &impact),
+            Ok(impact) => describe(&self.rows, &impact),
             Err(why) => vec![why],
         };
     }
 
-    // ---- changes, all checked by the ledger's programs ----
+    // ---- changes, all checked by the ledger's program ----
 
     /// Makes a change if it breaks nothing, or asks first if it does. Returns whether it was
     /// made or is waiting for the user.
@@ -458,7 +458,7 @@ impl App {
                 true
             }
             Ok(impact) => {
-                let consequences = describe(&self.rows, book, &impact);
+                let consequences = describe(&self.rows, &impact);
                 self.confirm = Some(Confirm {
                     change,
                     consequences,
@@ -807,7 +807,7 @@ impl App {
         };
         let book = self.book.as_ref().unwrap();
         let (errors, warnings) = match book.check(&change) {
-            Ok(impact) => (Vec::new(), describe(&self.rows, book, &impact)),
+            Ok(impact) => (Vec::new(), describe(&self.rows, &impact)),
             Err(why) => (vec![why], Vec::new()),
         };
         let edit = self.edit.as_mut().unwrap();
@@ -1809,8 +1809,7 @@ impl App {
 }
 
 /// Says what a change would break, by the entries' lines.
-fn describe(rows: &[Row], book: &Book, impact: &Impact) -> Vec<String> {
-    let named = book.ledger.config().programs.len() > 1;
+fn describe(rows: &[Row], impact: &Impact) -> Vec<String> {
     let line = |id: EntryId| {
         rows.iter().find(|r| r.id == id).map_or_else(
             || "this entry".to_string(),
@@ -1823,22 +1822,17 @@ fn describe(rows: &[Row], book: &Book, impact: &Impact) -> Vec<String> {
             },
         )
     };
-    let by = |program| match named {
-        true => format!(" ({})", book.program_name(program)),
-        false => String::new(),
-    };
     let mut out: Vec<String> = impact
         .rejected
         .iter()
-        .map(|(program, id, why)| format!("{}: {why}{}", line(*id), by(program)))
+        .map(|(id, why)| format!("{}: {why}", line(*id)))
         .collect();
-    out.extend(impact.halted.iter().map(|(program, id, why)| {
-        format!(
-            "{}: {why}; it'd stop the program{} there",
-            line(*id),
-            by(program)
-        )
-    }));
+    out.extend(
+        impact
+            .halted
+            .iter()
+            .map(|(id, why)| format!("{}: {why}; it'd stop the program there", line(*id))),
+    );
     out
 }
 

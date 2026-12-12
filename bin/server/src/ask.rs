@@ -24,7 +24,7 @@ use axum::{
     },
 };
 use hypereffect::{RendererMessage, client::Client as Canvas};
-use rigatonn::{MdbxStore, ProgramId};
+use rigatonn::MdbxStore;
 use rigatonn_common::view::EntriesQuery;
 use rigatonn_node::Ledger;
 use serde_json::{Value, json};
@@ -161,18 +161,10 @@ pub async fn serve(
             asks.forget_idle();
             let id = crate::settings::random_hex(16);
             let config = ledger.config();
-            let programs: Vec<String> = config
-                .programs
-                .iter()
-                .map(|p| format!("\"{}\"", p.name))
-                .collect();
-            let system = PROMPT
-                .replace("{{LEDGER}}", &config.name)
-                .replace("{{PROGRAMS}}", &programs.join(", "))
-                .replace(
-                    "{{ABOUT}}",
-                    view.params.get("about").map_or("", |a| a.as_str()),
-                );
+            let system = PROMPT.replace("{{LEDGER}}", &config.name).replace(
+                "{{ABOUT}}",
+                view.params.get("about").map_or("", |a| a.as_str()),
+            );
             let (events, _) = broadcast::channel(1024);
             let conversation = Conversation {
                 view: view.id.clone(),
@@ -392,12 +384,11 @@ impl Conversation {
         match call.name.as_str() {
             "read_state" => {
                 let ledger = self.ledger.clone();
-                let program = self.program(args["program"].as_str())?;
                 let path = args["path"].as_str().unwrap_or_default().to_string();
                 blocking(move || {
                     ledger
                         .env()
-                        .state_json(&program, &path)
+                        .state_json(&path)
                         .map(|v| serde_json::to_string_pretty(&v).unwrap_or_default())
                         .map_err(|e| e.to_string())
                 })
@@ -432,21 +423,6 @@ impl Conversation {
             )),
             other => Err(format!("There's no tool called {other}.")),
         }
-    }
-
-    /// The program called `name` (or with that id), the first one without a name.
-    fn program(&self, name: Option<&str>) -> Result<ProgramId, String> {
-        let config = self.ledger.config();
-        let found = match name.filter(|n| !n.is_empty()) {
-            None => config.programs.first(),
-            Some(name) => config
-                .programs
-                .iter()
-                .find(|p| p.name == name || p.id.to_hex() == name),
-        };
-        found
-            .map(|p| p.id)
-            .ok_or_else(|| format!("The ledger has no program called {}.", name.unwrap_or("")))
     }
 
     /// Draws the model's lines on the canvas: each is checked against the server's copy of it
@@ -531,13 +507,12 @@ fn tools() -> Vec<Tool> {
     vec![
         Tool {
             name: "read_state",
-            description: "Reads the state a program of the ledger made of its entries, at a \
+            description: "Reads the state the ledger's program made of its entries, at a \
                 dotted path (like `months.2026-12` or `items.3`), as JSON; the whole state with \
                 an empty path. Long answers are cut.",
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "program": { "type": "string", "description": "the program's name; the ledger's first one if left out" },
                     "path": { "type": "string" },
                 },
                 "required": ["path"],

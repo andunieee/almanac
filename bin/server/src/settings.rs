@@ -109,9 +109,6 @@ pub struct View {
     /// the ledger it reads, by id; built-in views may read every one
     #[serde(default)]
     pub ledger: Option<String>,
-    /// the program whose state it reads, by id; the ledger's first one when missing
-    #[serde(default)]
-    pub program: Option<String>,
     /// its own settings, which it reads
     #[serde(default)]
     pub params: BTreeMap<String, String>,
@@ -218,7 +215,6 @@ impl Store {
                         enabled: false,
                         title: String::new(),
                         ledger: None,
-                        program: None,
                         params: BTreeMap::new(),
                         // asking spends on a model: nobody may until the admin says who
                         users: (*id == "ask").then(Vec::new),

@@ -1,16 +1,16 @@
 # rigatonn
 
-Ledgers of signed entries, shared among their members' devices. Each ledger runs one or more
-**programs**: WebAssembly modules that read every entry, in the order the events happened, and
-build a **state** from them. Every peer runs the same programs over the same entries, so they all
+Ledgers of signed entries, shared among their members' devices. Each ledger runs a **program**:
+a WebAssembly module that reads every entry, in the order the events happened, and builds the
+ledger's **state** from them. Every peer runs the same program over the same entries, so they all
 reach the same state. A program can also have a UI that asks for new entries.
 
 - **entry**: something that happened: a kind (`"expense"`), values (`amount=1200`) and when.
   Editing or deleting one adds a new signed *version* of it.
-- **program**: a `.wasm` module that exports `process(entry)` and changes its state through
+- **program**: a `.wasm` module that exports `process(entry)` and changes the state through
   host calls (`state_set`, `state_incr`, `state_push`…). It may also export a UI.
-- **ledger**: a log of entries plus a **config**: its leader, members, programs and a rule
-  saying who may write what.
+- **ledger**: a log of entries plus a **config**: its leader, members, program and a rule saying
+  who may write what.
 
 | path               | crate                  | what it is                                                                              |
 | ---                | ---                    | ---                                                                                     |
@@ -26,7 +26,7 @@ reach the same state. A program can also have a UI that asks for new entries.
 | `bin/service`      | `rigatonn_service`     | a hosted peer for many users, who pay for what they use (see its README)                |
 | `bin/entries`      | `rigatonn_entries`     | a desktop app to look at, add and edit a ledger's entries                               |
 | `wasm/sdk`         | `rigatonn_wasm_shared` | the program side: host calls, the `Ui` trait and `ui_app!`                              |
-| `wasm/programs`    | `example_*`            | example programs: `counter`, `shop`, `expense_report`, `expense_stats`                  |
+| `wasm/programs`    | `example_*`            | example programs: `counter`, `shop`, `expenses`                                         |
 | `wasm/views`       | `view_*`               | example views                                                                           |
 
 ## A new ledger with a new program, from scratch
@@ -141,10 +141,7 @@ ledger: 026678ea01304b42…
 version: 1
 name: tally
 leader: 3f26a1d2fc501f39…
-programs:
-- id: 9221a2a3b8a1ca6e…
-  name: tally
-  module: 5d9d8d9751ba1ea7…
+program: 5d9d8d9751ba1ea7…
 members:
 - key: 3f26a1d2fc501f39…
   name: <your host name>
@@ -157,14 +154,14 @@ rule: 'true'
    everything with.
 2. The module is checked: it compiles and has the exports it needs.
 3. The first config is written and signed by the founder, who leads the ledger and is its only
-   member. The program is named after the file, without `example_`. The rule `true` lets
-   members write anything.
+   member. The ledger is named after the file, without `example_`. The rule `true` lets members
+   write anything.
 4. The ledger's id is derived from the founder's key, so anyone holding the chain of configs can
    check each one is the leader's.
 5. `tmp/tally/ledgers/<ledger id>/` holds the module, as `<its hash>.wasm`, and `store/`, an
    MDBX database of entries, states, snapshots and bookkeeping.
 
-With one ledger and one program, later commands need neither `--ledger` nor `--program`.
+With one ledger, later commands don't need `--ledger`.
 
 ### 4. Add entries and read the state
 
@@ -186,10 +183,9 @@ target/debug/cli --dir tmp/tally history <entry id>        # every version of an
 1. The id packs when the event happened (33 bits of unix seconds), a counter and random bits,
    so ids sort by time and peers never make the same one.
 2. The version is signed for this ledger and checked against the rule, a CEL expression.
-3. The program it's made through runs it first. If it skips or halts at it, the entry is
-   refused and not stored. Then any other programs run it, each into its own state.
+3. The program runs it. If it skips or halts at it, the entry is refused and not stored.
 4. The entry and the state changes are committed together. Every 1000 entries, a snapshot of
-   each state is kept.
+   the state is kept.
 
 The state is stored as rows keyed by path, so a program touches only what it reads and writes.
 `state` reassembles the rows under a path as JSON.
@@ -306,15 +302,12 @@ applied 4 entries
 and signs config version 2 naming it. The program's state is thrown away and rebuilt from the
 whole log. Members pick up the new config and module when they next sync, and rebuild too.
 
-`--program <name>` with a new name adds a second program instead, which runs every entry so far
-into a state of its own. `remove-program` takes one out.
-
 **Halting:** if the program calls `rigatonn_wasm_shared::return_err` while processing an entry,
 or crashes (a panic, running out of fuel), it halts right before that entry:
 
 ```
 applied 3 entries
-  program 9221a2a3b8a1ca6e halted right before entry 358df00c80002f4f: plums are out of season
+  the program halted right before entry 358df00c80002f4f: plums are out of season
 ```
 
 ```sh
@@ -322,9 +315,8 @@ target/debug/cli --dir tmp/tally entry -k count -d 'item="kiwis"'
 # Error: the program is halted at entry 358df00c80002f4f, before it: plums are out of season
 ```
 
-**Inside:** the program's state stays as it was before the entry, and no entries can be made
-through it. Other programs go on, and entries keep syncing. Every catch-up retries the entry, so
-the program resumes once the entry is edited or deleted, or a fixed build is given. Skipping is
+**Inside:** the state stays as it was before the entry, and no entries can be made after it.
+Entries keep syncing. Every catch-up retries the entry, so the program resumes once the entry is edited or deleted, or a fixed build is given. Skipping is
 for entries that are wrong; halting is for programs that are.
 
 ### 8. Try it in the app
@@ -357,9 +349,9 @@ target/debug/cli --dir tmp/tally2 join --peer <the leader's node id>
 2. The two logs are compared by fingerprints of key ranges, narrowing down to the versions each
    side lacks, and only those are sent.
 3. The joining peer checks each entry's signature and the rule, then runs the entries through
-   the programs itself. It reaches the same state without being sent one.
+   the program itself. It reaches the same state without being sent one.
 
-`replay` rebuilds every state from the log, and `catch-up` applies entries stored but not yet
+`replay` rebuilds the state from the log, and `catch-up` applies entries stored but not yet
 applied.
 
 ## Testing

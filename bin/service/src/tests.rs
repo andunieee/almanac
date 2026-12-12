@@ -170,7 +170,7 @@ async fn users_make_ledgers_reach_them_and_pay_for_them() {
         .await;
     assert_eq!(status, StatusCode::OK, "{ledger}");
     let id = ledger["id"].as_str().unwrap().to_string();
-    assert_eq!(ledger["programs"][0]["name"], "expenses");
+    assert_eq!(ledger["program"].as_str().map(str::len), Some(64));
 
     // entries, through the program, which skips what's wrong
     let (status, _) = service
@@ -200,7 +200,7 @@ async fn users_make_ledgers_reach_them_and_pay_for_them() {
         .call(
             &ana,
             "GET",
-            &format!("/app/api/ledgers/{id}/programs/expenses/source"),
+            &format!("/app/api/ledgers/{id}/program/source"),
             None,
         )
         .await;
@@ -211,16 +211,11 @@ async fn users_make_ledgers_reach_them_and_pay_for_them() {
             &ana,
             "POST",
             "/app/api/ledgers",
-            Some(
-                json!({"name": "Copy", "from": {"program": {"ledger": id, "program": "expenses"}}}),
-            ),
+            Some(json!({"name": "Copy", "from": {"ledger": id}})),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{copy}");
-    assert_eq!(
-        copy["programs"][0]["module"],
-        ledger["programs"][0]["module"]
-    );
+    assert_eq!(copy["program"], ledger["program"]);
 
     // another user reaches none of it
     let (status, _) = service
@@ -234,9 +229,7 @@ async fn users_make_ledgers_reach_them_and_pay_for_them() {
             &bo,
             "POST",
             "/app/api/ledgers",
-            Some(
-                json!({"name": "Mine", "from": {"program": {"ledger": id, "program": "expenses"}}}),
-            ),
+            Some(json!({"name": "Mine", "from": {"ledger": id}})),
         )
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND);

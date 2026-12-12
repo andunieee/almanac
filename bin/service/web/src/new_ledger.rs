@@ -1,5 +1,5 @@
-//! A new ledger, and the program it runs: a template, a copy of one of the user's programs,
-//! Rust they write, or what a model writes from what they describe.
+//! A new ledger, and the program it runs: a template, a copy of the program of one of the
+//! user's ledgers, Rust they write, or what a model writes from what they describe.
 
 use crate::{Problem, api, job::JobProgress, shell::Shell};
 use leptos::{prelude::*, task::spawn_local};
@@ -21,7 +21,7 @@ pub fn NewLedger() -> impl IntoView {
     let name = RwSignal::new(String::new());
     let from = RwSignal::new(From::Template);
     let template = RwSignal::new("counter".to_string());
-    // a program to copy, or to start from: `<ledger>/<program id>`
+    // the ledger whose program to copy, or to start from
     let program = RwSignal::new(String::new());
     let source = RwSignal::new(String::new());
     let ask = RwSignal::new(String::new());
@@ -45,20 +45,12 @@ pub fn NewLedger() -> impl IntoView {
             .and_then(Result::ok)
             .unwrap_or_default()
             .into_iter()
-            .flat_map(|l| {
-                l.programs.into_iter().map(move |p| {
-                    (
-                        format!("{}/{}", l.id, p.id),
-                        format!("{} · {}", l.name, p.name),
-                    )
-                })
-            })
+            .map(|l| (l.id, l.name))
             .collect::<Vec<_>>()
     };
     let picked_program = move || {
         let picked = program.get();
-        let (ledger, program) = picked.split_once('/')?;
-        Some(json!({ "program": { "ledger": ledger, "program": program } }))
+        (!picked.is_empty()).then(|| json!({ "ledger": picked }))
     };
 
     // the source box starts from the template picked
@@ -172,7 +164,7 @@ pub fn NewLedger() -> impl IntoView {
                     <legend>"The program it runs"</legend>
                     <nav class="tabs">
                         {tab(From::Template, "A template")}
-                        {tab(From::Copy, "Copy one of mine")}
+                        {tab(From::Copy, "Copy one of my ledgers'")}
                         {tab(From::Source, "Write Rust")}
                         {tab(From::Prompt, "Describe it")}
                     </nav>
@@ -245,7 +237,7 @@ pub fn NewLedger() -> impl IntoView {
     }
 }
 
-/// One of the user's ledgers' programs, as `<ledger>/<program id>`.
+/// One of the user's ledgers, whose program to copy, by its id.
 #[component]
 pub fn ProgramPicker(
     programs: Signal<Vec<(String, String)>>,
@@ -253,7 +245,7 @@ pub fn ProgramPicker(
 ) -> impl IntoView {
     view! {
         <select on:change=move |e| picked.set(event_target_value(&e))>
-            <option value="">"Pick a program"</option>
+            <option value="">"Pick a ledger"</option>
             {move || programs.get().into_iter().map(|(value, label)| {
                 let selected = value == picked.get_untracked();
                 view! { <option value=value selected=selected>{label}</option> }

@@ -5,8 +5,8 @@
 
 use crate::ApiError;
 use rigatonn::{
-    ApplyReport, Config, LedgerId, MdbxStore, Member, Modules, ProgramId, Query as EntriesQuery,
-    Rule, RunEnvironment, RunError,
+    ApplyReport, LedgerId, MdbxStore, Member, Modules, Query as EntriesQuery, Rule, RunEnvironment,
+    RunError,
 };
 use rigatonn_common::{
     entry::{EntryId, EntryOutput, entry_to_json, from_hex, to_hex},
@@ -53,8 +53,8 @@ pub struct LedgerOutput {
     pub id: String,
     pub name: String,
     pub version: u64,
-    /// what it runs over its entries, each building its own state
-    pub programs: Vec<ProgramOutput>,
+    /// the hash of the module of the program it runs over its entries, which builds its state
+    pub program: String,
     /// the leader's key
     pub leader: String,
     /// whether the server leads it
@@ -63,14 +63,6 @@ pub struct LedgerOutput {
     pub offered_to: Option<String>,
     pub members: Vec<MemberOutput>,
     pub rule: String,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug)]
-pub struct ProgramOutput {
-    pub id: String,
-    pub name: String,
-    /// the hash of the module it runs
-    pub module: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -87,15 +79,7 @@ pub fn ledger_output(ledger: &Ledger<MdbxStore>) -> LedgerOutput {
         id: ledger.id.to_hex(),
         name,
         version: config.version,
-        programs: config
-            .programs
-            .iter()
-            .map(|p| ProgramOutput {
-                id: p.id.to_hex(),
-                name: p.name.clone(),
-                module: p.module.to_hex(),
-            })
-            .collect(),
+        program: config.program.to_hex(),
         leader: to_hex(&config.leader),
         leads: env.leads(),
         offered_to: config.offered_to.map(|k| to_hex(&k)),
@@ -109,20 +93,6 @@ pub fn ledger_output(ledger: &Ledger<MdbxStore>) -> LedgerOutput {
             .collect(),
         rule: config.rule.clone(),
     }
-}
-
-/// One of a ledger's programs, by its id or its name; its first one if none is given.
-pub fn program_of(config: &Config, program: Option<&str>) -> Result<ProgramId, ApiError> {
-    let found = match program {
-        None => config.programs.first(),
-        Some(program) => config
-            .programs
-            .iter()
-            .find(|p| p.id.to_hex() == program || p.name == program),
-    };
-    found
-        .map(|p| p.id)
-        .ok_or_else(|| ApiError::not_found("the ledger has no such program"))
 }
 
 /// Changes to a ledger's config; what's left out stays as it is.
@@ -148,8 +118,6 @@ pub struct ConfigResponse {
 
 #[derive(Serialize)]
 pub struct ProgramResponse {
-    /// the program's id
-    pub id: String,
     /// the version of the config that runs it
     pub version: u64,
     /// entries it rejects
@@ -189,13 +157,11 @@ pub struct EntriesParams {
     pub last: Option<usize>,
 }
 
-/// The entries `program` rejects, of those in `report`.
-fn rejected_by(report: ApplyReport, program: &ProgramId) -> Vec<RejectedEntry> {
+/// The entries the program rejects, of those in `report`.
+fn rejected_by(report: ApplyReport) -> Vec<RejectedEntry> {
     let mut rejected = Vec::new();
-    for (by, id) in &report.rejected {
-        if by == program
-            && let Some((_, error)) = report.failed.iter().find(|(failed, _)| failed == id)
-        {
+    for id in &report.rejected {
+        if let Some((_, error)) = report.failed.iter().find(|(failed, _)| failed == id) {
             rejected.push(RejectedEntry {
                 id: id.to_string(),
                 error: error.clone(),
@@ -271,28 +237,11 @@ impl Peer {
         })
     }
 
-    /// Founds a ledger the server leads, called `name`, running `wasm` as `program` (named
-    /// after the ledger if it's not given).
-    pub async fn found(
-        &self,
-        name: String,
-        program: Option<String>,
-        wasm: Vec<u8>,
-    ) -> Result<LedgerOutput, ApiError> {
-        let program =
-            program
-                .filter(|p| !p.trim().is_empty())
-                .unwrap_or_else(|| match name.trim() {
-                    "" => "Program".into(),
-                    name => name.into(),
-                });
+    /// Founds a ledger the server leads, called `name`, running the program `wasm`.
+    pub async fn found(&self, name: String, wasm: Vec<u8>) -> Result<LedgerOutput, ApiError> {
         let (library, me) = (self.library.clone(), self.name.clone());
-        let ledger = blocking(move || {
-            library
-                .found(&name, &me, vec![(program, wasm)])
-                .map_err(library_error)
-        })
-        .await?;
+        let ledger =
+            blocking(move || library.found(&name, &me, wasm).map_err(library_error)).await?;
         self.changed();
         Ok(ledger_output(&ledger))
     }
@@ -396,72 +345,31 @@ impl Peer {
         })
     }
 
-    /// Adds `wasm`, a program called `name`, to a ledger the server leads: every member runs
-    /// it from then on, and it builds its own state from the entries.
-    pub async fn add_program(
+    /// Runs `wasm`, another build of the ledger's program, which only works if the server
+    /// leads it: every member runs it from then on, and its state is rebuilt with it.
+    pub async fn update_program(
         &self,
         ledger: &str,
-        name: String,
         wasm: Vec<u8>,
     ) -> Result<ProgramResponse, ApiError> {
         let found = self.ledger(ledger)?;
         let (id, library) = (found.id, self.library.clone());
-        let (program, report) =
-            blocking(move || library.add_program(&id, &name, wasm).map_err(library_error)).await?;
+        let report =
+            blocking(move || library.update_program(&id, wasm).map_err(library_error)).await?;
         self.changed();
         Ok(ProgramResponse {
-            id: program.to_hex(),
             version: found.env().config().version,
-            rejected: rejected_by(report, &program),
+            rejected: rejected_by(report),
         })
     }
 
-    /// Runs `wasm`, another build of one of the ledger's programs, which only works if the
-    /// server leads it: every member runs it from then on.
-    pub async fn update_program(
-        &self,
-        ledger: &str,
-        program: &str,
-        wasm: Vec<u8>,
-    ) -> Result<ProgramResponse, ApiError> {
-        let found = self.ledger(ledger)?;
-        let (id, program) = (found.id, program_of(&found.config(), Some(program))?);
-        let library = self.library.clone();
-        let report = blocking(move || {
-            library
-                .update_program(&id, &program, wasm)
-                .map_err(library_error)
-        })
-        .await?;
-        self.changed();
-        Ok(ProgramResponse {
-            id: program.to_hex(),
-            version: found.env().config().version,
-            rejected: rejected_by(report, &program),
-        })
-    }
-
-    /// Takes one of the ledger's programs out, with its state, which only works if the server
-    /// leads it. Returns the version of the config without it.
-    pub async fn remove_program(&self, ledger: &str, program: &str) -> Result<u64, ApiError> {
-        let found = self.ledger(ledger)?;
-        let (id, program) = (found.id, program_of(&found.config(), Some(program))?);
-        let library = self.library.clone();
-        blocking(move || library.remove_program(&id, &program).map_err(library_error)).await?;
-        self.changed();
-        let version = found.env().config().version;
-        Ok(version)
-    }
-
-    /// Adds an entry through one of the ledger's programs, which must accept it.
+    /// Adds an entry, which the ledger's program must accept.
     pub async fn add_entry(
         &self,
         ledger: &str,
-        program: Option<&str>,
         request: EntryRequest,
     ) -> Result<EntryResponse, ApiError> {
-        let found = self.ledger(ledger)?;
-        let (id, program) = (found.id, program_of(&found.config(), program)?);
+        let id = self.ledger(ledger)?.id;
         let values = request
             .data
             .into_iter()
@@ -469,7 +377,7 @@ impl Peer {
             .collect();
         let (entry, report) = self
             .with_env(ledger, move |env| {
-                env.add_with_report(&program, request.kind, values, request.when, request.until)
+                env.add_with_report(request.kind, values, request.when, request.until)
                     .map_err(run_error)
             })
             .await?;
@@ -480,17 +388,10 @@ impl Peer {
         })
     }
 
-    /// A program's state (the ledger's first one's if it's not given) at a dotted path.
-    pub async fn state(
-        &self,
-        ledger: &str,
-        program: Option<&str>,
-        path: String,
-    ) -> Result<serde_json::Value, ApiError> {
-        let program = program_of(&self.ledger(ledger)?.config(), program)?;
+    /// The ledger's state at a dotted path.
+    pub async fn state(&self, ledger: &str, path: String) -> Result<serde_json::Value, ApiError> {
         self.with_env(ledger, move |env| {
-            env.state_json(&program, &path)
-                .map_err(ApiError::internal_anyhow)
+            env.state_json(&path).map_err(ApiError::internal_anyhow)
         })
         .await
     }

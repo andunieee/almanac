@@ -4,7 +4,7 @@
 
 use rigatonn::{
     Author, MemStore, RunEnvironment,
-    testing::{PROGRAM, ledger, modules},
+    testing::{ledger, modules},
 };
 use rigatonn_app_core::{Engine, Input, Widget, testing::example};
 use std::{
@@ -75,7 +75,6 @@ fn counter_round_trip() {
     let (counted, redrawn) = (local_changes.clone(), redraws.clone());
     let engine = Engine::start(
         env.clone(),
-        PROGRAM,
         move || {
             counted.fetch_add(1, Ordering::SeqCst);
         },
@@ -126,6 +125,6 @@ fn counter_round_trip() {
         Widget::Button { enabled: false, .. }
     ));
 
-    let state = env.lock().unwrap().state_json(&PROGRAM, "").unwrap();
+    let state = env.lock().unwrap().state_json("").unwrap();
     assert_eq!(state, serde_json::json!({ "counter": 6 }));
 }

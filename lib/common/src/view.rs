@@ -1,8 +1,8 @@
 //! What a view and its host exchange. A view is a wasm module a server runs to answer HTTP
 //! requests from what a ledger holds: it gets a [`ViewRequest`] and answers with a
-//! [`ViewResponse`] of any kind (an HTML page, a CSV, a PDF…). It reads the state of the
-//! program it's set up with, the way programs do, and asks for entries with an
-//! [`EntriesQuery`]; it can't change anything.
+//! [`ViewResponse`] of any kind (an HTML page, a CSV, a PDF…). It reads the ledger's state,
+//! the way its program does, and asks for entries with an [`EntriesQuery`]; it can't change
+//! anything.
 //!
 //! A view exports `memory`, `malloc`, `init()` and `view(ptr, len)`, which gets the request,
 //! encoded with MessagePack, in a buffer the host allocated with its `malloc` (the view owns

@@ -6,9 +6,7 @@
 
 use base64::Engine as _;
 use hmac::{Hmac, Mac};
-use rigatonn::{
-    LedgerId, MdbxStore, ProgramId, Query as EntriesQuery, Row, ViewHost, ViewModule, ViewSource,
-};
+use rigatonn::{LedgerId, MdbxStore, Query as EntriesQuery, Row, ViewHost, ViewModule, ViewSource};
 use rigatonn_common::{
     entry::{Entry, entry_to_json},
     view::{EntriesQuery as ViewEntries, ViewRequest, ViewResponse},
@@ -72,12 +70,11 @@ impl Views {
         &self,
         wasm: &[u8],
         ledger: Arc<Ledger<MdbxStore>>,
-        program: Option<ProgramId>,
         request: &ViewRequest,
     ) -> Result<ViewResponse, String> {
         let module = self.host.compile(wasm).map_err(|e| e.to_string())?;
         self.host
-            .run(&module, LedgerSource { ledger, program }, request)
+            .run(&module, LedgerSource { ledger }, request)
             .map_err(|e| e.to_string())
     }
 
@@ -87,16 +84,15 @@ impl Views {
         &self,
         hash: &str,
         ledger: Arc<Ledger<MdbxStore>>,
-        program: Option<ProgramId>,
         request: &ViewRequest,
     ) -> (Result<ViewResponse, String>, u64) {
         let module = match self.module(hash) {
             Ok(module) => module,
             Err(err) => return (Err(err), 0),
         };
-        let (response, spent) =
-            self.host
-                .run_metered(&module, LedgerSource { ledger, program }, request);
+        let (response, spent) = self
+            .host
+            .run_metered(&module, LedgerSource { ledger }, request);
         (response.map_err(|e| e.to_string()), spent)
     }
 
@@ -141,18 +137,14 @@ impl Views {
     }
 }
 
-/// What a view reads: a ledger, and the state of one of its programs.
+/// What a view reads: a ledger.
 struct LedgerSource {
     ledger: Arc<Ledger<MdbxStore>>,
-    program: Option<ProgramId>,
 }
 
 impl ViewSource for LedgerSource {
     fn state(&self, prefix: &[u8]) -> anyhow::Result<Vec<Row>> {
-        match &self.program {
-            Some(program) => self.ledger.env().state_rows(program, prefix),
-            None => Ok(Vec::new()),
-        }
+        self.ledger.env().state_rows(prefix)
     }
 
     fn entries(&self, query: &ViewEntries) -> anyhow::Result<Vec<Entry>> {
@@ -188,16 +180,6 @@ pub fn entries(ledger: &Ledger<MdbxStore>, query: &ViewEntries) -> anyhow::Resul
 
 pub fn ledger_of(library: &Library<MdbxStore>, id: &str) -> Option<Arc<Ledger<MdbxStore>>> {
     library.get(&id.parse::<LedgerId>().ok()?)
-}
-
-/// The program a view reads: its own if it names one the ledger has (by id), the ledger's
-/// first otherwise.
-pub fn program_of(ledger: &Ledger<MdbxStore>, program: Option<&str>) -> Option<ProgramId> {
-    let config = ledger.config();
-    program
-        .and_then(|p| config.programs.iter().find(|c| c.id.to_hex() == p))
-        .or(config.programs.first())
-        .map(|p| p.id)
 }
 
 /// The request a view at `base` gets, `path` under it: what was asked, without the
@@ -388,7 +370,7 @@ pub fn url_decode_pairs(query: &str) -> Vec<(String, String)> {
 }
 
 /// The JSON the built-in query view's page reads, under its address: `api/ledgers` (those
-/// `allowed`), `api/<ledger>/state?program=&path=` and `api/<ledger>/entries?since=&until=&
+/// `allowed`), `api/<ledger>/state?path=` and `api/<ledger>/entries?since=&until=&
 /// limit=&kind=`. `parts` is the path after the view's address, split at its slashes.
 pub async fn query_api(
     library: &Library<MdbxStore>,
@@ -414,10 +396,6 @@ pub async fn query_api(
                     serde_json::json!({
                         "id": l.id.to_hex(),
                         "name": config.name,
-                        "programs": config.programs.iter().map(|p| serde_json::json!({
-                            "id": p.id.to_hex(),
-                            "name": p.name,
-                        })).collect::<Vec<_>>(),
                     })
                 })
                 .collect();
@@ -436,12 +414,9 @@ pub async fn query_api(
             let result =
                 tokio::task::spawn_blocking(move || -> Result<serde_json::Value, String> {
                     if what == "state" {
-                        let program =
-                            program_of(&ledger, params.get("program").map(String::as_str))
-                                .ok_or("the ledger has no programs")?;
                         ledger
                             .env()
-                            .state_json(&program, params.get("path").map_or("", |p| p.as_str()))
+                            .state_json(params.get("path").map_or("", |p| p.as_str()))
                             .map_err(|e| e.to_string())
                     } else {
                         let number = |name: &str| params.get(name).and_then(|v| v.parse().ok());

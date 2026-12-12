@@ -54,9 +54,7 @@ fn shop() -> &'static [u8] {
 fn harness(dir: &std::path::Path) -> Harness<'static, App> {
     let author = rigatonn::Author::from_secret([7; 32]);
     let (library, _) = Library::open(dir, author).unwrap();
-    let ledger = library
-        .found("Shop", "me", vec![("shop".into(), shop().to_vec())])
-        .unwrap();
+    let ledger = library.found("Shop", "me", shop().to_vec()).unwrap();
     let book = Book::open(ledger);
     Harness::builder()
         .with_size((1100.0, 420.0))
@@ -232,7 +230,7 @@ fn joins_a_ledger_and_syncs() {
     let member = crate::node::Node::open(b.path(), "member").unwrap();
     let ledger = leader
         .library
-        .found("Shop", "leader", vec![("shop".into(), shop().to_vec())])
+        .found("Shop", "leader", shop().to_vec())
         .unwrap();
     let key = *member.id().as_bytes();
     let add = |c: &mut rigatonn::Config| {

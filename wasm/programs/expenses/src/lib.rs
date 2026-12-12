@@ -1,7 +1,6 @@
-//! Shared expenses, as a report for each month: every expense in order, with what was spent on
-//! each category and what each person paid. It runs on the same entries as the `expense_stats`
-//! example, which reduces them to numbers instead: both read every `expense` entry the same way,
-//! and each makes its own state of them. Put both on a ledger to see the same entries two ways.
+//! Shared expenses: every `expense` entry, kept two ways. Each month's expenses in order, for a
+//! report of what was spent on each category and what each person paid; and totals, overall, by
+//! category and by who paid, for numbers that don't need going through them.
 
 use std::collections::BTreeMap;
 
@@ -12,7 +11,7 @@ use rmpv::Value;
 use rigatonn_wasm_shared::{
     StateError,
     logger::Logger,
-    return_err, return_skip, state_get, state_incr, state_push,
+    return_err, return_skip, state_get, state_incr, state_push, state_set,
     ui::{
         Action, EntryOutcome, EntryRequest, EntryResult, EntryValues, Handler, Map, Outbox, Ui,
         add_entry, button, card, cel, column, input, json, list, notice, row, select, text,
@@ -48,7 +47,7 @@ pub unsafe extern "C" fn process(entry_ptr: *const u8, entry_len: usize) {
     }
 }
 
-// The entries, as both expense examples read them
+// The entries
 
 /// The longest a category or a name may be, in bytes.
 const MAX_NAME: usize = 40;
@@ -97,7 +96,8 @@ fn expense(entry: &Entry) -> anyhow::Result<Option<Expense>> {
     }))
 }
 
-// The state: each month's expenses, in the order they happened, and its total
+// The state: each month's expenses, in the order they happened, and its total; and the totals
+// of every expense, by category and by who paid, and the largest one
 
 /// How much, in how many expenses.
 #[derive(Debug, Clone, Copy, Default, serde::Deserialize, serde::Serialize)]
@@ -123,14 +123,19 @@ fn update(entry: &Entry) -> anyhow::Result<()> {
     };
     let when = entry.when();
     let month = month_key(when);
+    let one = Tally {
+        total: expense.amount,
+        count: 1,
+    };
     // incrementing a struct increments each of its fields
-    state_incr(
-        key_path!("months", month.as_str()),
-        Tally {
-            total: expense.amount,
-            count: 1,
-        },
-    )?;
+    state_incr(key_path!("months", month.as_str()), one)?;
+    state_incr(key_path!("all"), one)?;
+    state_incr(key_path!("categories", expense.category.as_str()), one)?;
+    state_incr(key_path!("people", expense.paid_by.as_str()), one)?;
+    let largest: i64 = get_or_default(key_path!("largest"))?;
+    if expense.amount > largest {
+        state_set(key_path!("largest"), expense.amount)?;
+    }
     state_push(
         key_path!("lines", month.as_str()),
         Line {
@@ -423,7 +428,7 @@ fn subtotals(
     groups.len()
 }
 
-// The form for a new expense, the same in both expense examples
+// The form for a new expense
 
 fn expense_form(out: &mut Outbox) {
     let amount_ok = "has(s.new.amount) && s.new.amount > 0";

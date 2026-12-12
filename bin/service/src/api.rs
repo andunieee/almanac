@@ -25,7 +25,7 @@ use rigatonn_serve::{
     ApiError,
     ledgers::{
         ConfigRequest, ConfigResponse, EntriesParams, EntryRequest, EntryResponse, LedgerOutput,
-        ProgramResponse, ledger_output, program_of,
+        ProgramResponse, ledger_output,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -68,8 +68,6 @@ pub async fn ledgers(
 #[derive(Deserialize)]
 pub struct FoundQuery {
     name: Option<String>,
-    /// what its program is called; the ledger's name if it's not given
-    program: Option<String>,
 }
 
 /// Founds a ledger running the program in the body.
@@ -83,7 +81,7 @@ pub async fn found(
     let caller = caller(&state, &method, &headers)?;
     let name = query.name.unwrap_or_default();
     Ok(Json(
-        jobs::found(&state, &caller, name, query.program, wasm.to_vec()).await?,
+        jobs::found(&state, &caller, name, wasm.to_vec()).await?,
     ))
 }
 
@@ -151,64 +149,20 @@ pub async fn configure(
     Ok(Json(state.peer.configure(&ledger, request).await?))
 }
 
-#[derive(Deserialize)]
-pub struct AddProgramQuery {
-    name: String,
-}
-
-pub async fn add_program(
+/// Runs another build of the ledger's program, the body.
+pub async fn update_program(
     State(state): S,
     Path(ledger): Path<String>,
     method: Method,
     headers: HeaderMap,
-    Query(query): Query<AddProgramQuery>,
     wasm: Bytes,
 ) -> Result<Json<ProgramResponse>, ApiError> {
     let caller = caller(&state, &method, &headers)?;
     caller.reaches(&state, &ledger, true)?;
     caller.may_spend(&state)?;
     Ok(Json(
-        state
-            .peer
-            .add_program(&ledger, query.name, wasm.to_vec())
-            .await?,
+        state.peer.update_program(&ledger, wasm.to_vec()).await?,
     ))
-}
-
-pub async fn update_program(
-    State(state): S,
-    Path((ledger, program)): Path<(String, String)>,
-    method: Method,
-    headers: HeaderMap,
-    wasm: Bytes,
-) -> Result<Json<ProgramResponse>, ApiError> {
-    let caller = caller(&state, &method, &headers)?;
-    caller.reaches(&state, &ledger, true)?;
-    caller.may_spend(&state)?;
-    Ok(Json(
-        state
-            .peer
-            .update_program(&ledger, &program, wasm.to_vec())
-            .await?,
-    ))
-}
-
-pub async fn remove_program(
-    State(state): S,
-    Path((ledger, program)): Path<(String, String)>,
-    method: Method,
-    headers: HeaderMap,
-) -> Result<Json<Value>, ApiError> {
-    let caller = caller(&state, &method, &headers)?;
-    caller.reaches(&state, &ledger, true)?;
-    let version = state.peer.remove_program(&ledger, &program).await?;
-    Ok(Json(json!({ "version": version })))
-}
-
-#[derive(Deserialize)]
-pub struct ProgramQuery {
-    /// one of the ledger's programs, by id or name; its first one if it's not given
-    program: Option<String>,
 }
 
 pub async fn entry(
@@ -216,24 +170,17 @@ pub async fn entry(
     Path(ledger): Path<String>,
     method: Method,
     headers: HeaderMap,
-    Query(query): Query<ProgramQuery>,
     Json(request): Json<EntryRequest>,
 ) -> Result<Json<EntryResponse>, ApiError> {
     let caller = caller(&state, &method, &headers)?;
     caller.reaches(&state, &ledger, true)?;
     caller.may_spend(&state)?;
-    Ok(Json(
-        state
-            .peer
-            .add_entry(&ledger, query.program.as_deref(), request)
-            .await?,
-    ))
+    Ok(Json(state.peer.add_entry(&ledger, request).await?))
 }
 
 #[derive(Deserialize)]
 pub struct StateQuery {
     path: Option<String>,
-    program: Option<String>,
 }
 
 pub async fn state(
@@ -245,12 +192,7 @@ pub async fn state(
 ) -> Result<Json<Value>, ApiError> {
     caller(&state, &method, &headers)?.reaches(&state, &ledger, false)?;
     let path = query.path.unwrap_or_default();
-    Ok(Json(
-        state
-            .peer
-            .state(&ledger, query.program.as_deref(), path)
-            .await?,
-    ))
+    Ok(Json(state.peer.state(&ledger, path).await?))
 }
 
 pub async fn entries(
@@ -264,24 +206,19 @@ pub async fn entries(
     Ok(Json(state.peer.entries(&ledger, query).await?))
 }
 
-/// What entries a program takes, if it says.
+/// What entries the ledger's program takes, if it says.
 pub async fn form(
     State(state): S,
     Path(ledger): Path<String>,
     method: Method,
     headers: HeaderMap,
-    Query(query): Query<ProgramQuery>,
 ) -> Result<Json<Option<FormSchema>>, ApiError> {
     caller(&state, &method, &headers)?.reaches(&state, &ledger, false)?;
-    let program = program_of(
-        &state.peer.ledger(&ledger)?.config(),
-        query.program.as_deref(),
-    )?;
     let schema = state
         .peer
         .with_env(&ledger, move |env| {
             let Some(mut session) = env
-                .form_session(&program)
+                .form_session()
                 .map_err(rigatonn_serve::ledgers::run_error)?
             else {
                 return Ok(None);
@@ -347,12 +284,10 @@ pub async fn template_source(Path(id): Path<String>) -> Result<String, ApiError>
 pub struct NewLedger {
     name: String,
     from: From,
-    /// what its program is called; where it came from says, if it's not given
-    #[serde(default)]
-    program: Option<String>,
 }
 
-/// Founds a ledger running a template, a copy of one of the user's programs, or source.
+/// Founds a ledger running a template, a copy of the program of one of the user's ledgers,
+/// or source.
 pub async fn new_ledger(
     State(state): S,
     method: Method,
@@ -362,11 +297,7 @@ pub async fn new_ledger(
     let caller = dashboard(&state, &method, &headers)?;
     caller.may_spend(&state)?;
     let made = programs::make(&state, &caller, request.from).await?;
-    let program = request
-        .program
-        .filter(|p| !p.trim().is_empty())
-        .or(made.name);
-    let ledger = jobs::found(&state, &caller, request.name, program, made.wasm.clone()).await?;
+    let ledger = jobs::found(&state, &caller, request.name, made.wasm.clone()).await?;
     if let Some(source) = &made.source {
         programs::keep_source(&state, &caller, &made.wasm, source)?;
     }
@@ -377,20 +308,14 @@ pub async fn new_ledger(
 pub struct LedgerDetail {
     #[serde(flatten)]
     ledger: LedgerOutput,
-    programs_detail: Vec<ProgramDetail>,
+    /// whether its program's source is known, to change it
+    source: bool,
+    /// the entry its program halted at, and why
+    halted: Option<(String, String)>,
     /// this month, by metric
     usage: BTreeMap<String, i64>,
     /// how to reach it from outside
     api: String,
-}
-
-#[derive(Serialize)]
-pub struct ProgramDetail {
-    id: String,
-    /// whether its source is known, to change it
-    source: bool,
-    /// the entry it halted at, and why
-    halted: Option<(String, String)>,
 }
 
 pub async fn ledger_detail(
@@ -403,25 +328,17 @@ pub async fn ledger_detail(
     caller.reaches(&state, &ledger, false)?;
     let found = state.peer.ledger(&ledger)?;
     let output = ledger_output(&found);
-    let config = found.config();
-    let mut programs_detail = Vec::new();
-    for program in &config.programs {
-        let halted = found
-            .env()
-            .halted(&program.id)
-            .ok()
-            .flatten()
-            .map(|(entry, why)| (entry.to_string(), why));
-        programs_detail.push(ProgramDetail {
-            id: program.id.to_hex(),
-            source: state
-                .db
-                .source(caller.user.id, &program.module.to_hex())
-                .map_err(internal)?
-                .is_some(),
-            halted,
-        });
-    }
+    let halted = found
+        .env()
+        .halted()
+        .ok()
+        .flatten()
+        .map(|(entry, why)| (entry.to_string(), why));
+    let source = state
+        .db
+        .source(caller.user.id, &found.config().program.to_hex())
+        .map_err(internal)?
+        .is_some();
     let month = month_of(rigatonn::now_secs());
     let usage = state
         .db
@@ -434,7 +351,8 @@ pub async fn ledger_detail(
         .collect();
     Ok(Json(LedgerDetail {
         ledger: output,
-        programs_detail,
+        source,
+        halted,
         usage,
         api: format!("{}/api/{ledger}", state.config.public_url()),
     }))
@@ -442,45 +360,22 @@ pub async fn ledger_detail(
 
 pub async fn program_source(
     State(state): S,
-    Path((ledger, program)): Path<(String, String)>,
+    Path(ledger): Path<String>,
     method: Method,
     headers: HeaderMap,
 ) -> Result<String, ApiError> {
     let caller = dashboard(&state, &method, &headers)?;
-    programs::source_of(&state, &caller, &From::Program { ledger, program })
+    programs::source_of(&state, &caller, &From::Ledger(ledger))
 }
 
 #[derive(Deserialize)]
 pub struct ProgramChange {
     from: From,
-    /// for a new program: what it's called
-    #[serde(default)]
-    name: Option<String>,
 }
 
-/// Runs another build of one of a ledger's programs, from a template, another program or
+/// Runs another build of a ledger's program, from a template, another ledger's program or
 /// source.
 pub async fn change_program(
-    State(state): S,
-    Path((ledger, program)): Path<(String, String)>,
-    method: Method,
-    headers: HeaderMap,
-    Json(request): Json<ProgramChange>,
-) -> Result<Json<ProgramResponse>, ApiError> {
-    let caller = dashboard(&state, &method, &headers)?;
-    caller.reaches(&state, &ledger, true)?;
-    caller.may_spend(&state)?;
-    let made = programs::make(&state, &caller, request.from).await?;
-    Ok(Json(
-        state
-            .peer
-            .update_program(&ledger, &program, made.wasm)
-            .await?,
-    ))
-}
-
-/// Adds a program to a ledger, from a template, another program or source.
-pub async fn new_program(
     State(state): S,
     Path(ledger): Path<String>,
     method: Method,
@@ -491,14 +386,7 @@ pub async fn new_program(
     caller.reaches(&state, &ledger, true)?;
     caller.may_spend(&state)?;
     let made = programs::make(&state, &caller, request.from).await?;
-    let name = request
-        .name
-        .filter(|n| !n.trim().is_empty())
-        .or(made.name)
-        .unwrap_or_else(|| "program".into());
-    Ok(Json(
-        state.peer.add_program(&ledger, name, made.wasm).await?,
-    ))
+    Ok(Json(state.peer.update_program(&ledger, made.wasm).await?))
 }
 
 #[derive(Deserialize)]
@@ -535,8 +423,6 @@ pub enum JobRequest {
     View {
         ask: String,
         ledger: String,
-        #[serde(default)]
-        program: Option<String>,
         view: String,
     },
 }
@@ -552,12 +438,9 @@ pub async fn start_job(
         JobRequest::Program { ask, from, target } => {
             jobs::start_program(&state, &caller, ask, from, target)?
         }
-        JobRequest::View {
-            ask,
-            ledger,
-            program,
-            view,
-        } => jobs::start_view(&state, &caller, ask, ledger, program, view)?,
+        JobRequest::View { ask, ledger, view } => {
+            jobs::start_view(&state, &caller, ask, ledger, view)?
+        }
     };
     Ok(Json(json!({ "id": id })))
 }
@@ -592,8 +475,6 @@ pub struct ViewRequest {
     id: String,
     ledger: String,
     #[serde(default)]
-    program: Option<String>,
-    #[serde(default)]
     title: String,
     #[serde(default)]
     params: Option<BTreeMap<String, String>>,
@@ -624,7 +505,6 @@ pub async fn put_view(
             id: request.id.clone(),
             user: caller.user.id,
             ledger: request.ledger.clone(),
-            program: None,
             kind: ViewKind::Query,
             title: String::new(),
             params: BTreeMap::new(),
@@ -640,7 +520,6 @@ pub async fn put_view(
         }
     };
     view.ledger = request.ledger;
-    view.program = request.program.filter(|p| !p.is_empty());
     view.title = request.title;
     if let Some(params) = request.params {
         view.params = params;

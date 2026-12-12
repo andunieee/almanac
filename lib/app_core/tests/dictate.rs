@@ -4,7 +4,7 @@
 
 use rigatonn::{
     Author, MemStore, RunEnvironment,
-    testing::{PROGRAM, ledger, modules},
+    testing::{ledger, modules},
 };
 use rigatonn_app_core::{
     DictateMode, Engine,
@@ -91,7 +91,7 @@ fn counter() -> Arc<Engine<MemStore>> {
     let env =
         RunEnvironment::<MemStore>::join(std::path::Path::new(""), &modules(&wasm), author, chain)
             .unwrap();
-    Engine::start(Arc::new(Mutex::new(env)), PROGRAM, || {}, || {})
+    Engine::start(Arc::new(Mutex::new(env)), || {}, || {})
 }
 
 fn run(

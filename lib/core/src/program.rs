@@ -1,7 +1,7 @@
 use rigatonn_common::entry::{from_hex, to_hex};
 use serde::{Deserialize, Serialize};
 
-/// Identifies a ledger: a program's log, which its members share, and the config its leader
+/// Identifies a ledger: a log of entries, which its members share, and the config its leader
 /// sets (see [`crate::Config`]). It's made from its founder's key and a random seed, so only the
 /// founder can have signed its first config.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -23,19 +23,6 @@ pub struct ModuleHash(pub [u8; 32]);
 impl ModuleHash {
     pub fn of(wasm: &[u8]) -> ModuleHash {
         ModuleHash(*blake3::hash(wasm).as_bytes())
-    }
-}
-
-/// Identifies one of a ledger's programs: its state is kept by it, so it stays the same
-/// program (with its state rebuilt) when the leader runs another build of it.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct ProgramId(pub [u8; 16]);
-
-impl ProgramId {
-    pub fn random() -> ProgramId {
-        let mut id = [0; 16];
-        getrandom::fill(&mut id).expect("no randomness available");
-        ProgramId(id)
     }
 }
 
@@ -80,7 +67,6 @@ macro_rules! hex_bytes {
 
 hex_bytes!(LedgerId);
 hex_bytes!(ModuleHash);
-hex_bytes!(ProgramId);
 
 #[derive(thiserror::Error, Debug)]
 #[error("expected hex digits of the right length")]

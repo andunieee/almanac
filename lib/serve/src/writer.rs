@@ -8,7 +8,7 @@ use crate::{
     llm::{Call, Client, Provider, Tool},
     views::{self, Views},
 };
-use rigatonn::{MdbxStore, ProgramId};
+use rigatonn::MdbxStore;
 use rigatonn_common::view::{EntriesQuery, ViewRequest};
 use rigatonn_node::Ledger;
 use serde_json::{Value, json};
@@ -25,8 +25,6 @@ pub struct Job {
     /// what was asked for
     pub ask: String,
     pub ledger: Arc<Ledger<MdbxStore>>,
-    /// the program whose state it reads
-    pub program: Option<ProgramId>,
     /// the view to revise, with its source; a new one otherwise, at `id`
     pub revise: Option<(String, String)>,
     pub id: String,
@@ -42,7 +40,6 @@ pub struct Saved {
     /// the settings it reads, with values to start with
     pub params: BTreeMap<String, String>,
     pub ledger: String,
-    pub program: Option<String>,
 }
 
 /// What the model has made so far.
@@ -71,14 +68,9 @@ pub async fn run(
     events: impl Fn(Event) + Send + Sync,
 ) {
     let config = job.ledger.config();
-    let program = job
-        .program
-        .and_then(|id| config.programs.iter().find(|p| p.id == id))
-        .map_or("none".to_string(), |p| p.name.clone());
     let system = PROMPT.replace("{{EXAMPLE}}", EXAMPLE);
     let mut task = format!(
-        "Write a view of the ledger \"{}\", reading the state of its program \"{program}\".\n\n\
-         What's wanted: {}",
+        "Write a view of the ledger \"{}\", reading its state.\n\nWhat's wanted: {}",
         config.name, job.ask
     );
     if let Some((id, source)) = &job.revise {
@@ -112,7 +104,7 @@ fn tools() -> Vec<Tool> {
     vec![
         Tool {
             name: "read_state",
-            description: "Reads the program's state at a dotted path (like `months.2026-12` or \
+            description: "Reads the ledger's state at a dotted path (like `months.2026-12` or \
                 `items.3`), as JSON; the whole state with an empty path. Long answers are cut.",
             parameters: json!({
                 "type": "object",
@@ -184,12 +176,11 @@ impl<F: Fn(Saved) -> Result<(), String> + Send> agent::Tools for Writer<'_, F> {
         let job = self.job;
         match call.name.as_str() {
             "read_state" => {
-                let (ledger, program, path) = (job.ledger.clone(), job.program, text("path"));
-                let program = program.ok_or("The view reads no program's state.")?;
+                let (ledger, path) = (job.ledger.clone(), text("path"));
                 blocking(move || {
                     ledger
                         .env()
-                        .state_json(&program, &path)
+                        .state_json(&path)
                         .map(|v| Tooled::Said(serde_json::to_string_pretty(&v).unwrap_or_default()))
                         .map_err(|e| e.to_string())
                 })
@@ -256,10 +247,9 @@ impl<F: Fn(Saved) -> Result<(), String> + Send> agent::Tools for Writer<'_, F> {
                     user: None,
                     base: format!("/v/{}", job.id),
                 };
-                let (views, ledger, program) =
-                    (self.views.clone(), job.ledger.clone(), job.program);
+                let (views, ledger) = (self.views.clone(), job.ledger.clone());
                 blocking(move || {
-                    let response = views.try_run(&wasm, ledger, program, &request)?;
+                    let response = views.try_run(&wasm, ledger, &request)?;
                     Ok(Tooled::Said(describe(&response)))
                 })
                 .await
@@ -278,7 +268,6 @@ impl<F: Fn(Saved) -> Result<(), String> + Send> agent::Tools for Writer<'_, F> {
                     title: text("title"),
                     params: params(&args["params"]),
                     ledger: job.ledger.id.to_hex(),
-                    program: job.program.map(|p| p.to_hex()),
                 })?;
                 Ok(Tooled::Done(job.id.clone()))
             }

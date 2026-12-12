@@ -1,4 +1,4 @@
-//! A view of the `expense_report` example's state, for a server to publish: the months there are
+//! A view of the `expenses` example's state, for a server to publish: the months there are
 //! expenses in, and for each a page listing them, with their subtotals, to read in a browser or
 //! to download as CSV or PDF.
 //!
