@@ -27,6 +27,10 @@ serde = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 
+[target.'cfg(not(target_os = "android"))'.dependencies]
+# models writing modules, which desktops compile
+rigatonn_write = { path = "../write" }
+
 [dev-dependencies]
 iroh-tickets = "1"
 tempfile = "3"

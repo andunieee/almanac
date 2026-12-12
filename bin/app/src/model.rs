@@ -7,7 +7,7 @@ use futures_channel::mpsc;
 use futures_util::StreamExt;
 use rigatonn_app_core::{
     AiView, AppError, AppView, DictateMode, EntryView, LedgerView, PeersView, RigatonnApp, Role,
-    VersionView,
+    VersionView, WritingView,
 };
 
 /// Entries the raw log shows, the newest ones.
@@ -22,6 +22,8 @@ pub struct Snapshot {
     pub entries: Vec<EntryView>,
     /// the accounts with providers of models, and the model each use takes
     pub ai: AiView,
+    /// what a model writing a module is doing, or did last
+    pub writing: WritingView,
     /// bumped on every refresh, so what's fetched on demand (histories) is fetched again
     pub generation: u64,
 }
@@ -87,6 +89,7 @@ impl Model {
             peers: app.peers(),
             entries: app.entries(ENTRY_LIMIT).unwrap_or_default(),
             ai: app.ai(),
+            writing: app.writing(),
             generation,
         };
         let mut state = self.snapshot;
@@ -242,6 +245,11 @@ impl Model {
 
     pub fn pick_model(&self, what: &str, account: &str, model: &str) -> Option<String> {
         self.attempt(|a| a.pick_model(what.into(), account.into(), model.into()))
+    }
+
+    /// Has a model write a module (`what`) for a ledger this device leads, or a new ledger.
+    pub fn write_module(&self, ledger: &str, what: &str, name: &str, ask: &str) -> Option<String> {
+        self.attempt(|a| a.write_module(ledger.into(), what.into(), name.into(), ask.into()))
     }
 
     pub fn share_account(&self, ledger: &str, account: &str, share: bool) -> Option<String> {

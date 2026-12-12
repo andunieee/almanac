@@ -16,6 +16,7 @@ mod peers;
 pub mod testing;
 pub mod time;
 pub mod view;
+pub mod write;
 
 pub use ai::{AccountView, AiView, UseView};
 pub use dictate::Mode as DictateMode;
@@ -24,6 +25,7 @@ pub use hypereffect;
 pub use rigatonn::Role;
 pub use rigatonn_llm as llm;
 pub use view::{Input, UiView, Widget};
+pub use write::{WritingLine, WritingView};
 
 use iroh::PublicKey;
 use peers::{PeerBook, SourceKind};
@@ -333,6 +335,8 @@ struct Shared {
     joining: Mutex<HashSet<LedgerId>>,
     /// the device's accounts with providers of models, and the model each use takes
     ai: Mutex<rigatonn_llm::Ai>,
+    /// what a model writing a module is doing, or did last
+    writing: Mutex<WritingView>,
     llm: Arc<rigatonn_llm::Client>,
     listener: Arc<dyn AppListener>,
 }
@@ -537,6 +541,7 @@ impl RigatonnApp {
             current: Mutex::new(None),
             status: Mutex::new(String::new()),
             ai: Mutex::new(ai::load(&data_dir)),
+            writing: Mutex::default(),
             llm: Arc::new(rigatonn_llm::Client::new("rigatonn-app")),
             listener,
         });

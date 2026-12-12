@@ -7,7 +7,14 @@
 use freya::prelude::*;
 use rigatonn_app_core::{LedgerView, PeerView, Role};
 
-use crate::{model::use_model, platform, theme::use_palette, use_nav, widgets::*};
+use crate::{
+    model::use_model,
+    platform,
+    theme::use_palette,
+    use_nav,
+    widgets::*,
+    write::{self, WriteModule},
+};
 
 #[derive(PartialEq)]
 pub struct LedgersScreen;
@@ -21,6 +28,7 @@ impl Component for LedgersScreen {
         // the state module picked for a new ledger, which is named before it's founded
         let mut picked = use_state(|| None::<Vec<u8>>);
         let mut name = use_state(String::new);
+        let mut writing = use_state(|| false);
         let (ledgers, peers) = model
             .read()
             .as_ref()
@@ -69,13 +77,34 @@ impl Component for LedgersScreen {
             rect()
                 .width(Size::fill())
                 .spacing(12.)
-                .child(button_row().child(Btn::new("New ledger…").on_press(pick)))
+                .child(
+                    button_row()
+                        .child(Btn::new("New ledger…").on_press(pick))
+                        .maybe(write::here(), |row| {
+                            row.child(
+                                Btn::new(if writing() {
+                                    "Close"
+                                } else {
+                                    "Have a model write one…"
+                                })
+                                .outline()
+                                .on_press(move |()| writing.toggle()),
+                            )
+                        }),
+                )
                 .child(small(
                     "A new ledger runs the state module picked (a .wasm file), which builds its \
-                     state from its entries. Ledgers peers share with this device are offered \
-                     on the Peers tab.",
+                     state from its entries, or one a model writes. Ledgers peers share with this \
+                     device are offered on the Peers tab.",
                     p.text_muted,
                 ))
+                .maybe(writing(), |el| {
+                    el.child(WriteModule {
+                        ledger: None,
+                        uis: Vec::new(),
+                        views: Vec::new(),
+                    })
+                })
                 .maybe_child(failure(&p, problem.read().clone()))
                 .into()
         };
@@ -117,6 +146,7 @@ enum Editing {
     Members,
     Modules,
     Models,
+    Write,
     Removing,
 }
 
@@ -161,7 +191,7 @@ impl Component for LedgerCard {
                     }))
                     .child(Btn::new("Cancel").text().on_press(close))
             }
-            Editing::Members | Editing::Modules | Editing::Models => {
+            Editing::Members | Editing::Modules | Editing::Models | Editing::Write => {
                 button_row().child(Btn::new("Done").text().on_press(close))
             }
             Editing::Removing => {
@@ -221,6 +251,13 @@ impl Component for LedgerCard {
                                 .text()
                                 .on_press(move |()| editing.set(Editing::Models)),
                         )
+                        .maybe(write::here(), |el| {
+                            el.child(
+                                Btn::new("Write with a model…")
+                                    .text()
+                                    .on_press(move |()| editing.set(Editing::Write)),
+                            )
+                        })
                     })
                     .child(
                         Btn::new("Remove…")
@@ -348,6 +385,13 @@ impl Component for LedgerCard {
             })
             .maybe(editing() == Editing::Models, |el| {
                 el.child(SharedModels(ledger.clone()))
+            })
+            .maybe(editing() == Editing::Write, |el| {
+                el.child(WriteModule {
+                    ledger: Some(ledger.id.clone()),
+                    uis: ledger.uis.clone(),
+                    views: ledger.views.clone(),
+                })
             })
             .maybe(editing() == Editing::Removing, |el| {
                 el.child(small(

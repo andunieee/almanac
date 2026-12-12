@@ -13,6 +13,7 @@ pub mod platform;
 mod scan;
 mod theme;
 mod widgets;
+mod write;
 
 use freya::prelude::*;
 

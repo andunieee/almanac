@@ -7544,6 +7544,7 @@ dependencies = [
  "rigatonn_common",
  "rigatonn_llm",
  "rigatonn_node",
+ "rigatonn_write",
  "rmpv",
  "serde",
  "serde_json",

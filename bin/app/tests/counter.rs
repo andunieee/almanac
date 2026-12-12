@@ -77,6 +77,13 @@ fn snapshot(test: &mut TestingRunner, name: &str) {
 
 #[test]
 fn counts_through_rust() {
+    // where the SDK writing modules takes is, if `just wasm-sdk` built it
+    let sdk = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/wasm-sdk");
+    let has_sdk = sdk.join("externs").exists();
+    if has_sdk {
+        // SAFETY: there are no other threads yet to read the environment
+        unsafe { std::env::set_var("RIGATONN_WASM_SDK", &sdk) };
+    }
     let dir = tempfile::tempdir().unwrap();
     testing::found(
         dir.path(),
@@ -175,4 +182,16 @@ fn counts_through_rust() {
     click(&mut test, "Add an account");
     wait_for(&mut test, "What to call it", false);
     snapshot(&mut test, "models");
+
+    // the leader has a model write a module, which takes a wasm SDK
+    click(&mut test, "Cancel");
+    click(&mut test, "Write with a model…");
+    if has_sdk {
+        wait_for(&mut test, "What it's to do", false);
+        assert!(shows(&test, "The UI's name: one it has, to change it"));
+        assert!(shows(&test, "It has Counter."));
+    } else {
+        wait_for(&mut test, "Writing modules takes a wasm SDK", true);
+    }
+    snapshot(&mut test, "write");
 }
