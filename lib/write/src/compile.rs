@@ -211,7 +211,7 @@ mod tests {
 
     /// What `just wasm-sdk` builds, if it was run.
     fn toolchain() -> Option<Toolchain> {
-        let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/wasm-sdk");
+        let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/wasm-sdk");
         match Toolchain::new(&sdk) {
             Ok(toolchain) => Some(toolchain),
             Err(err) => {

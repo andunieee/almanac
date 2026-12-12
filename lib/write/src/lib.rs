@@ -7,12 +7,14 @@
 //! - [`views`]: views, which answer HTTP with what the ledger holds (pages, reports, files).
 //!
 //! [`compile`] turns the one file into a wasm module, in a sandbox, and [`agent`] has the model
-//! work with the tools until it's done. Servers and the desktop app run them, each with its own
+//! work with the tools until it's done. [`ledger`] runs the right one for a module of a ledger,
+//! and puts what it wrote in place. Servers and the desktop app run them, each with its own
 //! store of ledgers.
 
 pub mod agent;
 pub mod compile;
 pub mod forms;
+pub mod ledger;
 #[cfg(target_os = "linux")]
 mod sandbox;
 pub mod states;
