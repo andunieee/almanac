@@ -7,6 +7,7 @@
 
 use crate::{AppError, RigatonnApp, Shared, failed};
 use rigatonn_node::library::lock;
+#[cfg(not(target_os = "android"))]
 use std::path::{Path, PathBuf};
 
 /// What a model writing a module is doing, or did last.
@@ -30,6 +31,7 @@ pub struct WritingLine {
 }
 
 /// The wasm SDK modules are compiled with.
+#[cfg(not(target_os = "android"))]
 fn sdk(data_dir: &Path) -> PathBuf {
     std::env::var_os("RIGATONN_WASM_SDK")
         .map(PathBuf::from)
@@ -37,15 +39,9 @@ fn sdk(data_dir: &Path) -> PathBuf {
 }
 
 /// Whether there's an SDK, or the app embeds one.
+#[cfg(not(target_os = "android"))]
 fn sdk_ready(sdk: &Path) -> bool {
-    #[cfg(not(target_os = "android"))]
-    {
-        rigatonn_write::compile::available(sdk)
-    }
-    #[cfg(target_os = "android")]
-    {
-        sdk.join("externs").exists()
-    }
+    rigatonn_write::compile::available(sdk)
 }
 
 /// Makes sure this desktop can compile modules, which it needs to run.
@@ -65,17 +61,8 @@ pub(crate) fn ensure(data_dir: &Path) -> Result<(), AppError> {
 impl Shared {
     /// Why this device can't write modules, if it can't.
     fn unavailable(&self) -> Option<String> {
-        if !crate::ai::does(rigatonn_llm::Use::States) {
-            return Some("Modules are written on desktops, which compile them.".into());
-        }
-        let sdk = sdk(&self.data_dir);
-        (!sdk_ready(&sdk)).then(|| {
-            format!(
-                "Writing modules takes a wasm SDK, which `just wasm-sdk` builds: put it in {}, or \
-                 say where it is in RIGATONN_WASM_SDK.",
-                sdk.display()
-            )
-        })
+        (!crate::ai::does(rigatonn_llm::Use::States))
+            .then(|| "Modules are written on desktops, which compile them.".into())
     }
 }
 
