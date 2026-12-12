@@ -101,6 +101,14 @@ async fn main() -> anyhow::Result<()> {
         .wasm_sdk
         .clone()
         .unwrap_or_else(|| data_dir.join("wasm-sdk"));
+    if !rigatonn_serve::compile::available(&wasm_sdk) {
+        anyhow::bail!(
+            "this server needs a wasm SDK to compile views, and there's none in {}: build one \
+             with `just wasm-sdk` and give it its path in RIGATONN_WASM_SDK, or build the server \
+             to embed one",
+            wasm_sdk.display()
+        );
+    }
     let addr: SocketAddr = format!("{}:{}", settings.host, settings.port).parse()?;
 
     let secret = net::load_or_create_secret(&data_dir)?;

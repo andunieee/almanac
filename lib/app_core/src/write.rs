@@ -48,6 +48,20 @@ fn sdk_ready(sdk: &Path) -> bool {
     }
 }
 
+/// Makes sure this desktop can compile modules, which it needs to run.
+#[cfg(not(target_os = "android"))]
+pub(crate) fn ensure(data_dir: &Path) -> Result<(), AppError> {
+    let sdk = sdk(data_dir);
+    if sdk_ready(&sdk) {
+        return Ok(());
+    }
+    Err(failed(format!(
+        "The app needs a wasm SDK to compile modules, and there's none in {}: build one with \
+         `just wasm-sdk`, or say where it is in RIGATONN_WASM_SDK.",
+        sdk.display()
+    )))
+}
+
 impl Shared {
     /// Why this device can't write modules, if it can't.
     fn unavailable(&self) -> Option<String> {

@@ -503,6 +503,8 @@ impl RigatonnApp {
         listener: Arc<dyn AppListener>,
     ) -> Result<Arc<Self>, AppError> {
         let data_dir = data_dir.map(PathBuf::from).unwrap_or_else(default_data_dir);
+        #[cfg(not(target_os = "android"))]
+        crate::write::ensure(&data_dir)?;
         let secret = net::load_or_create_secret(&data_dir)?;
         let name = std::fs::read_to_string(data_dir.join("name"))
             .map(|n| n.trim().to_string())
