@@ -48,7 +48,6 @@ pub struct UseView {
     /// `dictation`, `states`, `uis` or `views`
     pub id: String,
     pub label: String,
-    pub about: String,
     /// the account its model is of, if it has one
     pub account: Option<String>,
     pub model: String,
@@ -182,7 +181,6 @@ impl RigatonnApp {
                 UseView {
                     id: what.as_str().into(),
                     label: what.label().into(),
-                    about: what.about().into(),
                     account: pick.map(|p| p.account.clone()),
                     model: pick.map(|p| p.model.clone()).unwrap_or_default(),
                     here: does(what),

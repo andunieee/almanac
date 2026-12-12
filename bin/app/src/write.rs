@@ -88,8 +88,8 @@ impl Component for WriteModule {
                         .label(
                             match what() {
                                 "ledger" => "The ledger's name",
-                                "ui" => "The UI's name: one it has, to change it",
-                                _ => "The view's name: one it has, to change it",
+                                "ui" => "The UI's name",
+                                _ => "The view's name",
                             }
                             .to_string(),
                         )

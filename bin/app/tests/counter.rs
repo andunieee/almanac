@@ -183,15 +183,11 @@ fn counts_through_rust() {
     wait_for(&mut test, "What to call it", false);
     snapshot(&mut test, "models");
 
-    // the leader has a model write a module, which takes a wasm SDK
+    // the leader has a model write a module
     click(&mut test, "Cancel");
     click(&mut test, "Write with a model…");
-    if has_sdk {
-        wait_for(&mut test, "What it's to do", false);
-        assert!(shows(&test, "The UI's name: one it has, to change it"));
-        assert!(shows(&test, "It has Counter."));
-    } else {
-        wait_for(&mut test, "Writing modules takes a wasm SDK", true);
-    }
+    wait_for(&mut test, "What it's to do", false);
+    assert!(shows(&test, "The UI's name"));
+    assert!(shows(&test, "It has Counter."));
     snapshot(&mut test, "write");
 }

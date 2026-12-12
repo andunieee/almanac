@@ -111,8 +111,14 @@ impl Component for EntryCard {
 
         card(&p)
             .child(
-                title(if entry.deleted { "deleted".to_string() } else { entry.kind.clone() })
-                    .maybe(entry.deleted, |el| el.text_decoration(TextDecoration::LineThrough)),
+                title(if entry.deleted {
+                    "deleted".to_string()
+                } else {
+                    entry.kind.clone()
+                })
+                .maybe(entry.deleted, |el| {
+                    el.text_decoration(TextDecoration::LineThrough)
+                }),
             )
             .child(small(
                 format!(
@@ -123,21 +129,27 @@ impl Component for EntryCard {
                 ),
                 p.text_muted,
             ))
-            .maybe(!entry.deleted, |el| el.child(code(entry.values.clone(), p.text)))
+            .maybe(!entry.deleted, |el| {
+                el.child(code(entry.values.clone(), p.text))
+            })
             .map(entry.failure.clone(), |el, failure| {
                 el.child(small(
-                    format!("The state module rejects it, so it has no effect on the state: {failure}. Edit or delete it to fix that."),
+                    format!("The state module rejects it: {failure}"),
                     p.error,
                 ))
             })
             .maybe_child(failure(&p, problem.read().clone()))
             .maybe(editing(), |el| {
-                el.child(Field::new(kind).label("Kind".to_string()))
-                    .child(Field::new(values).label("Values (JSON)".to_string()).multiline(true))
+                el.child(Field::new(kind).label("Kind".to_string())).child(
+                    Field::new(values)
+                        .label("Values (JSON)".to_string())
+                        .multiline(true),
+                )
             })
             .child(actions)
             .maybe(show_history(), |el| {
-                el.child(divider(&p)).children(history(&p, &model, entry, problem))
+                el.child(divider(&p))
+                    .children(history(&p, &model, entry, problem))
             })
     }
 

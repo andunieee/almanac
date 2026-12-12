@@ -125,26 +125,11 @@ impl Component for ThisDevice {
             } else {
                 peers.name.clone()
             }))
-            .child(small(
-                "Peers see this device by this name, unless a leader named it otherwise.",
-                p.text_muted,
-            ))
             .maybe(renaming(), |el| {
                 el.child(Field::new(name).label("Name".to_string()))
             })
             .maybe_child(failure(&p, problem.read().clone()))
             .child(rename)
-            .child(small(
-                format!(
-                    "Other devices add this one by its ticket.{}",
-                    if peers.bluetooth {
-                        " Nearby ones also reach it over Bluetooth."
-                    } else {
-                        ""
-                    }
-                ),
-                p.text_muted,
-            ))
             .child(code(peers.node_id.clone(), p.text))
             .child(
                 button_row()
@@ -199,13 +184,7 @@ impl Component for AddPeer {
 
         card(&p)
             .child(heading("Add a peer"))
-            .maybe(scanning(), |el| {
-                el.child(small(
-                    "Point the camera at the code another device shows.",
-                    p.text_muted,
-                ))
-                .child(Scanner::new(scanned))
-            })
+            .maybe(scanning(), |el| el.child(Scanner::new(scanned)))
             .maybe(!scanning(), |el| {
                 el.child(Field::new(address).label("Ticket or node id".to_string()))
             })
@@ -365,10 +344,7 @@ impl Component for Peer {
                 ))
             })
             .maybe(peer.shared.is_empty() && peer.offers.is_empty(), |el| {
-                el.child(small(
-                    "Shares no ledger with this device, so nothing syncs with it",
-                    p.text_muted,
-                ))
+                el.child(small("Shares no ledger with this device", p.text_muted))
             })
             .maybe(!peer.last_sync.is_empty(), |el| {
                 el.child(small(

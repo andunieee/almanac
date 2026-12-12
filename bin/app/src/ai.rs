@@ -13,7 +13,6 @@ pub struct AiSettings;
 
 impl Component for AiSettings {
     fn render(&self) -> impl IntoElement {
-        let p = use_palette();
         let model = use_model();
         let ai = model.read().as_ref().map(|s| s.ai.clone());
         let mut adding = use_state(|| false);
@@ -24,11 +23,6 @@ impl Component for AiSettings {
         rect()
             .width(Size::fill())
             .spacing(12.)
-            .child(small(
-                "Accounts with providers of models: this device's own, and those the leaders of \
-                 its ledgers share with it. What a model is asked goes to its provider.",
-                p.text_muted,
-            ))
             .children(
                 ai.accounts
                     .iter()
@@ -50,7 +44,7 @@ impl Component for AiSettings {
                     .into_element()
             })
             .child(title("What each use takes"))
-            .children(ai.uses.into_iter().map(|used| {
+            .children(ai.uses.into_iter().filter(|u| u.here).map(|used| {
                 UseCard {
                     used,
                     accounts: accounts.clone(),
@@ -269,7 +263,6 @@ impl Component for AccountForm {
                     )
                     .password(true),
             )
-            .child(small(chosen.hint, p.text_muted))
             .maybe_child(failure(&p, problem.read().clone()))
             .child(
                 button_row()
@@ -317,13 +310,6 @@ impl Component for UseCard {
             Some(&*account.read()) != used.account.as_ref() || *typed.read() != used.model;
         card(&p)
             .child(title(used.label.clone()))
-            .child(small(used.about.clone(), p.text_muted))
-            .maybe(!used.here, |el| {
-                el.child(small(
-                    "Not on this device: it takes a Rust toolchain, which only desktops have.",
-                    p.text_muted,
-                ))
-            })
             .maybe(gone, |el| {
                 el.child(small(
                     "Its account is gone: pick another.".to_string(),

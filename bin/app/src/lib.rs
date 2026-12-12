@@ -298,11 +298,7 @@ impl Component for UiScreen {
             return rect()
                 .width(Size::fill())
                 .spacing(12.)
-                .child(text(
-                    "No ledger open. Start one with a state module (a .wasm file) in the \
-                     settings, \
-                     or get one a peer shares with this device on the Peers tab.",
-                ))
+                .child(text("No ledger open."))
                 .child(
                     button_row()
                         .child(Btn::new("Manage ledgers").on_press(move |()| nav.open_settings())),

@@ -37,19 +37,13 @@ impl Component for DictationBar {
             })
         });
         if !configured {
-            return card(&p)
-                .child(small(
-                    "Say or type what to enter, and a model fills it in: pick one for dictation \
-                     in the settings first.",
-                    p.text_muted,
-                ))
-                .child(
-                    button_row().child(
-                        Btn::new("Set up dictation")
-                            .text()
-                            .on_press(move |()| nav.open_settings()),
-                    ),
-                );
+            return card(&p).child(
+                button_row().child(
+                    Btn::new("Set up dictation")
+                        .text()
+                        .on_press(move |()| nav.open_settings()),
+                ),
+            );
         }
 
         let run = {
