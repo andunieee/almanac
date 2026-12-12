@@ -9,6 +9,7 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Color;
+import android.media.MediaRecorder;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
@@ -44,9 +45,11 @@ import androidx.lifecycle.LifecycleRegistry;
 import com.google.common.util.concurrent.ListenableFuture;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
@@ -56,7 +59,7 @@ import java.util.concurrent.Executors;
  * The app's activity. The UI and everything it does are native code (librigatonn_app, started by
  * NativeActivity in `android_main`); this does what it can't do from there: the window insets,
  * the multicast lock for mDNS, the device's name, whether a VPN is on, Bluetooth's permissions,
- * picking files, the camera, speech recognition and the clipboard. Rust asks through {@link #request} and gets its
+ * picking files, the camera, the microphone, speech recognition and the clipboard. Rust asks through {@link #request} and gets its
  * answer through {@link Native#result}; camera frames go to {@link Native#cameraFrame}.
  */
 public class RigatonnActivity extends NativeActivity {
@@ -81,9 +84,14 @@ public class RigatonnActivity extends NativeActivity {
     private long bluetoothRequest;
     private long pickRequest;
     private long listenRequest;
+    private long recordRequest;
 
     /** The system's speech recognizer, while it listens for {@link #listenRequest}. */
     private SpeechRecognizer recognizer;
+
+    /** What records the user for {@link #recordRequest}, into {@link #recording}. */
+    private MediaRecorder recorder;
+    private File recording;
 
     /** The activity's lifecycle, for CameraX: a NativeActivity has none of its own. */
     private static final class CameraLifecycle implements LifecycleOwner {
@@ -253,6 +261,18 @@ public class RigatonnActivity extends NativeActivity {
             case "listen_stop":
                 if (recognizer != null) recognizer.stopListening();
                 break;
+            case "record":
+                if (recordRequest != 0) finishRecording(false);
+                recordRequest = id;
+                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                    startRecording();
+                } else {
+                    requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MICROPHONE);
+                }
+                break;
+            case "record_stop":
+                if (recordRequest != 0) finishRecording(true);
+                break;
             case "copy": {
                 ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
                 clipboard.setPrimaryClip(ClipData.newPlainText("Rigatonn", new String(data, StandardCharsets.UTF_8)));
@@ -363,6 +383,64 @@ public class RigatonnActivity extends NativeActivity {
         }
     }
 
+    /**
+     * Records the user, as AAC at 16 kHz (as much as speech needs), until Rust says to stop: the
+     * recording goes to {@link #recordRequest}, for a model to turn into text.
+     */
+    private void startRecording() {
+        recording = new File(getCacheDir(), "said.m4a");
+        recorder = Build.VERSION.SDK_INT >= 31 ? new MediaRecorder(this) : new MediaRecorder();
+        try {
+            recorder.setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION);
+            recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
+            recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
+            recorder.setAudioChannels(1);
+            recorder.setAudioSamplingRate(16000);
+            recorder.setAudioEncodingBitRate(32000);
+            recorder.setOutputFile(recording.getPath());
+            recorder.prepare();
+            recorder.start();
+        } catch (Exception e) {
+            recorder.release();
+            recorder = null;
+            long id = recordRequest;
+            recordRequest = 0;
+            fail(id, "The microphone can't be used: " + e.getMessage());
+        }
+    }
+
+    /** Stops recording, and sends what was recorded if `send`, or else fails the request. */
+    private void finishRecording(boolean send) {
+        long id = recordRequest;
+        recordRequest = 0;
+        if (recorder == null) {
+            fail(id, "cancelled");
+            return;
+        }
+        boolean heard = true;
+        try {
+            recorder.stop();
+        } catch (RuntimeException e) {
+            // stopped before anything was recorded
+            heard = false;
+        }
+        recorder.release();
+        recorder = null;
+        try {
+            if (!send) {
+                fail(id, "cancelled");
+            } else if (!heard) {
+                fail(id, "Nothing was heard.");
+            } else {
+                reply(id, Files.readAllBytes(recording.toPath()));
+            }
+        } catch (Exception e) {
+            fail(id, "The recording can't be read: " + e.getMessage());
+        } finally {
+            recording.delete();
+        }
+    }
+
     private static String listenError(int error) {
         switch (error) {
             case SpeechRecognizer.ERROR_NO_MATCH:
@@ -393,11 +471,23 @@ public class RigatonnActivity extends NativeActivity {
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == REQ_MICROPHONE) {
-            if (listenRequest == 0) return;
-            if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-                startListening();
-            } else {
-                finishListening(null, "Dictation needs the microphone. Allow it in the app's settings.");
+            boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+            String denied = "Dictation needs the microphone. Allow it in the app's settings.";
+            if (recordRequest != 0) {
+                if (granted) {
+                    startRecording();
+                } else {
+                    long id = recordRequest;
+                    recordRequest = 0;
+                    fail(id, denied);
+                }
+            }
+            if (listenRequest != 0) {
+                if (granted) {
+                    startListening();
+                } else {
+                    finishListening(null, denied);
+                }
             }
             return;
         }

@@ -355,6 +355,44 @@ impl Client {
         Ok(models)
     }
 
+    /// what was said in `audio` (a recording in the format `file`'s extension says, e.g.
+    /// `said.wav`), as the transcription model `config` hears it
+    pub async fn transcribe(
+        &self,
+        config: &Provider,
+        audio: Vec<u8>,
+        file: &str,
+    ) -> Result<String, String> {
+        if config.wire == Wire::Anthropic {
+            return Err("Anthropic's API doesn't turn speech into text".into());
+        }
+        let form = reqwest::multipart::Form::new()
+            .text("model", config.model.clone())
+            .text("response_format", "json")
+            .part(
+                "file",
+                reqwest::multipart::Part::bytes(audio).file_name(file.to_string()),
+            );
+        let request = self
+            .http
+            .post(format!(
+                "{}/audio/transcriptions",
+                trimmed(&config.base_url)
+            ))
+            .multipart(form);
+        let body = self
+            .send(self.authorized(request, config.wire, &config.api_key))
+            .await?;
+        let text = body["text"]
+            .as_str()
+            .ok_or("the provider answered no text")?
+            .trim();
+        if text.is_empty() {
+            return Err("Nothing was heard.".into());
+        }
+        Ok(text.to_string())
+    }
+
     /// one answer of the model to the conversation so far. `conversation` names it, the same
     /// for every request of one conversation
     pub async fn complete(
@@ -640,6 +678,65 @@ mod tests {
             // a turn that failed leaves a user message after the results
             Turn::User("and now?".into()),
         ]
+    }
+
+    /// Answers one request with `body`, and hands over what was asked.
+    fn answer(body: &'static str) -> (String, std::thread::JoinHandle<String>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let asked = std::thread::spawn(move || {
+            let mut stream = listener.incoming().next().unwrap().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let (mut head, mut length) = (String::new(), 0);
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line.trim().is_empty() {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':')
+                    && name.eq_ignore_ascii_case("content-length")
+                {
+                    length = value.trim().parse().unwrap();
+                }
+                head.push_str(&line);
+            }
+            let mut request = vec![0; length];
+            reader.read_exact(&mut request).unwrap();
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\
+                 connection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            head + &String::from_utf8_lossy(&request)
+        });
+        (url, asked)
+    }
+
+    #[tokio::test]
+    async fn transcribes() {
+        let (url, asked) = answer(r#"{"text":" 12.50 for lunch "}"#);
+        let provider = Provider {
+            provider: "custom".into(),
+            base_url: url,
+            wire: Wire::OpenAi,
+            api_key: "k".into(),
+            model: "whisper-1".into(),
+            models: Vec::new(),
+        };
+        let heard = Client::new("test")
+            .transcribe(&provider, b"RIFF".to_vec(), "said.wav")
+            .await;
+        assert_eq!(heard.unwrap(), "12.50 for lunch");
+        let asked = asked.join().unwrap();
+        assert!(
+            asked.starts_with("POST /v1/audio/transcriptions "),
+            "{asked}"
+        );
+        assert!(asked.contains("whisper-1") && asked.contains("filename=\"said.wav\""));
     }
 
     #[test]

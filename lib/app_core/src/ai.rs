@@ -58,7 +58,7 @@ pub struct UseView {
 /// Whether this device does `what`: modules are compiled with a Rust toolchain, which only
 /// desktops have.
 pub fn does(what: Use) -> bool {
-    what == Use::Dictation || !cfg!(target_os = "android")
+    matches!(what, Use::Dictation | Use::Speech) || !cfg!(target_os = "android")
 }
 
 /// Reads the device's [`Ai`], or what it had before there were many accounts: the one provider
@@ -87,7 +87,7 @@ pub(crate) fn load(data_dir: &Path) -> Ai {
             model: String::new(),
         };
         let models = (!old.models.is_empty()).then_some(old.models);
-        ai.save(account, models, &old.model, &Use::ALL);
+        ai.save(account, models, &old.model, &Use::CHAT);
         if save(data_dir, &ai).is_ok() {
             std::fs::remove_file(data_dir.join(OLD_FILE)).ok();
         }
@@ -255,7 +255,7 @@ impl RigatonnApp {
                 .as_ref()
                 .and_then(|m| m.first().cloned())
                 .unwrap_or_default();
-            shared.change_ai(|ai, _| Ok(ai.save(account, models, &first, &Use::ALL)))?;
+            shared.change_ai(|ai, _| Ok(ai.save(account, models, &first, &Use::CHAT)))?;
             Ok(note)
         }
     }
@@ -299,11 +299,17 @@ impl RigatonnApp {
         })
     }
 
-    /// Has `what` (a [`Use`] by its id) use `model` of the account `account`.
+    /// Has `what` (a [`Use`] by its id) use `model` of the account `account`, or no model if
+    /// `account` is empty.
     pub fn pick_model(&self, what: String, account: String, model: String) -> Result<(), AppError> {
         let what = Use::parse(&what).ok_or_else(|| failed("There's no such use."))?;
-        self.shared
-            .change_ai(|ai, shared| ai.pick(shared, what, &account, &model))
+        self.shared.change_ai(|ai, shared| {
+            if account.is_empty() {
+                ai.unpick(what);
+                return Ok(());
+            }
+            ai.pick(shared, what, &account, &model)
+        })
     }
 
     /// Shares one of the device's own accounts with the members of a ledger it leads, or stops

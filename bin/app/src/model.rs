@@ -256,6 +256,14 @@ impl Model {
         self.attempt(|a| a.share_account(ledger.into(), account.into(), share))
     }
 
+    /// What was said in `audio`, a recording in the format `file`'s extension says.
+    pub async fn transcribe(&self, audio: Vec<u8>, file: String) -> Result<String, String> {
+        self.app
+            .transcribe(audio, file)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
     /// Has the model put what was said into the UI. What it says it did, or what
     /// went wrong.
     pub async fn dictate(&self, said: &str, mode: DictateMode) -> Result<String, String> {

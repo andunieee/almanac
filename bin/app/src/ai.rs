@@ -1,13 +1,13 @@
 //! The settings for models: the device's accounts with providers of them, those the leaders of its
-//! ledgers share with it, and the model each use takes (dictation, writing state modules, UIs and
-//! forms, and views). The server's dashboard has the same settings.
+//! ledgers share with it, and the models dictation takes. Those writing modules are picked where
+//! they write (see `crate::write`).
 
 use freya::prelude::*;
 use rigatonn_app_core::{AccountView, UseView, llm};
 
-use crate::{model::use_model, theme::use_palette, widgets::*};
+use crate::{model::use_model, platform, theme::use_palette, widgets::*};
 
-/// Every account, a form to add one, and the model of each use.
+/// Every account, a form to add one, and the models dictation takes.
 #[derive(PartialEq)]
 pub struct AiSettings;
 
@@ -19,7 +19,11 @@ impl Component for AiSettings {
         let Some(ai) = ai else {
             return rect();
         };
-        let accounts = ai.accounts.clone();
+        let p = use_palette();
+        let used = |id: &str| ai.uses.iter().find(|u| u.id == id).cloned();
+        let (Some(speech), Some(dictation)) = (used("speech"), used("dictation")) else {
+            return rect();
+        };
         rect()
             .width(Size::fill())
             .spacing(12.)
@@ -43,14 +47,22 @@ impl Component for AiSettings {
                     )
                     .into_element()
             })
-            .child(title("What each use takes"))
-            .children(ai.uses.into_iter().filter(|u| u.here).map(|used| {
-                UseCard {
-                    used,
-                    accounts: accounts.clone(),
-                }
-                .into_element()
-            }))
+            .child(
+                card(&p)
+                    .child(title("Dictation"))
+                    .child(ModelPick {
+                        used: speech,
+                        accounts: ai.accounts.clone(),
+                        label: "Speech to text",
+                        system: platform::can_listen(),
+                    })
+                    .child(ModelPick {
+                        used: dictation,
+                        accounts: ai.accounts.clone(),
+                        label: "Model",
+                        system: false,
+                    }),
+            )
     }
 }
 
@@ -280,14 +292,20 @@ impl Component for AccountForm {
     }
 }
 
-/// A use, and the model it takes: an account's, picked or typed.
+/// The model a use takes: an account's, picked or typed.
 #[derive(PartialEq)]
-struct UseCard {
-    used: UseView,
-    accounts: Vec<AccountView>,
+pub struct ModelPick {
+    pub used: UseView,
+    pub accounts: Vec<AccountView>,
+    pub label: &'static str,
+    /// it may take the system's instead, which is what it takes when it has no model
+    pub system: bool,
 }
 
-impl Component for UseCard {
+/// What [`ModelPick`] offers when the system's is picked.
+const SYSTEM: &str = "The system's";
+
+impl Component for ModelPick {
     fn render(&self) -> impl IntoElement {
         let p = use_palette();
         let model = use_model();
@@ -306,23 +324,36 @@ impl Component for UseCard {
             let (model, what) = (model.clone(), used.id.clone());
             move |()| problem.set(model.pick_model(&what, &account.peek(), &typed.peek()))
         };
-        let unsaved =
-            Some(&*account.read()) != used.account.as_ref() || *typed.read() != used.model;
-        card(&p)
-            .child(title(used.label.clone()))
+        let system = self.system && account.read().is_empty();
+        let unsaved = *account.read() != used.account.clone().unwrap_or_default()
+            || (!system && *typed.read() != used.model);
+        rect()
+            .width(Size::fill())
+            .spacing(6.)
+            .child(small(self.label, p.text_muted))
             .maybe(gone, |el| {
                 el.child(small(
                     "Its account is gone: pick another.".to_string(),
                     p.error,
                 ))
             })
-            .child(if self.accounts.is_empty() {
+            .child(if self.accounts.is_empty() && !self.system {
                 small("Add an account first.", p.text_muted).into_element()
             } else {
                 Select::new()
-                    .selected_item(
-                        picked.map_or("Pick an account".to_string(), |a| a.label.clone()),
-                    )
+                    .selected_item(match picked {
+                        Some(a) => a.label.clone(),
+                        None if system => SYSTEM.to_string(),
+                        None => "Pick an account".to_string(),
+                    })
+                    .maybe(self.system, |select| {
+                        select.child(
+                            MenuItem::new()
+                                .selected(system)
+                                .on_press(move |_| account.set(String::new()))
+                                .child(SYSTEM),
+                        )
+                    })
                     .children(self.accounts.iter().map(|a| {
                         let id = a.id.clone();
                         MenuItem::new()
@@ -356,7 +387,7 @@ impl Component for UseCard {
                 })
             })
             .maybe_child(failure(&p, problem.read().clone()))
-            .maybe(picked.is_some() && unsaved, |el| {
+            .maybe((picked.is_some() || system) && unsaved, |el| {
                 el.child(button_row().child(Btn::new("Use it").on_press(save)))
             })
     }

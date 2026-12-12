@@ -1,10 +1,10 @@
 //! A model writing a module: the state module of a new ledger, or a module of a ledger this device
-//! leads (its state module, a UI, its forms, a view), with the model picked for it in the
-//! settings. The work shows as it goes. Only desktops, which compile modules, have it.
+//! leads (its state module, a UI, its forms, a view), with the model picked for it here. The work
+//! shows as it goes. Only desktops, which compile modules, have it.
 
 use freya::prelude::*;
 
-use crate::{model::use_model, theme::use_palette, widgets::*};
+use crate::{ai::ModelPick, model::use_model, theme::use_palette, widgets::*};
 
 /// Whether this device writes modules: desktops do, as they compile them.
 pub fn here() -> bool {
@@ -18,6 +18,15 @@ const WHATS: &[(&str, &str)] = &[
     ("state", "Its state module"),
     ("view", "A view"),
 ];
+
+/// The use (see `rigatonn_llm::Use`) whose model writes `what`.
+fn use_of(what: &str) -> &'static str {
+    match what {
+        "ui" | "forms" => "uis",
+        "view" => "views",
+        _ => "states",
+    }
+}
 
 /// Asks for a module and follows the model writing it: for the ledger `ledger`, or a new
 /// ledger.
@@ -43,11 +52,14 @@ impl Component for WriteModule {
         let name = use_state(String::new);
         let ask = use_state(String::new);
         let mut problem = use_state(|| None::<String>);
-        let writing = model
+        let (writing, ai) = model
             .read()
             .as_ref()
-            .map(|s| s.writing.clone())
+            .map(|s| (s.writing.clone(), Some(s.ai.clone())))
             .unwrap_or_default();
+        let used = ai
+            .as_ref()
+            .and_then(|ai| ai.uses.iter().find(|u| u.id == use_of(what())).cloned());
         let named = matches!(what(), "ledger" | "ui" | "view");
         let existing = match what() {
             "ui" => self.uis.clone(),
@@ -111,6 +123,14 @@ impl Component for WriteModule {
                     .multiline(true)
                     .enabled(!writing.busy),
             )
+            .map(used, |el, used| {
+                el.child(ModelPick {
+                    used,
+                    accounts: ai.map(|ai| ai.accounts).unwrap_or_default(),
+                    label: "Model",
+                    system: false,
+                })
+            })
             .maybe_child(failure(&p, problem.read().clone()))
             .child(
                 button_row().child(

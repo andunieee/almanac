@@ -61,7 +61,7 @@ fn accounts_picks_and_sharing() {
     .unwrap();
     let (a, b) = (open(dir_a.path(), "a"), open(dir_b.path(), "b"));
 
-    // the provider dictation had is an account every use takes
+    // the provider dictation had is an account every use takes, but speech, which it can't do
     let ai = a.ai();
     assert!(!dir_a.path().join("assistant.json").exists());
     assert_eq!(ai.accounts.len(), 1);
@@ -69,11 +69,11 @@ fn accounts_picks_and_sharing() {
     assert_eq!(old.label, "PayPerQ (ppq.ai)");
     assert!(old.has_key && old.listed && old.shared_by.is_empty());
     assert_eq!(old.suggestions, ["gpt-x", "gpt-y"]);
-    assert!(
-        ai.uses
-            .iter()
-            .all(|u| u.account.as_ref() == Some(&old.id) && u.model == "gpt-x")
-    );
+    assert!(ai.uses.iter().all(|u| if u.id == "speech" {
+        u.account.is_none()
+    } else {
+        u.account.as_ref() == Some(&old.id) && u.model == "gpt-x"
+    }));
 
     // a second account, which lists no models: saved all the same, its model typed
     let note = block(a.save_account(

@@ -14,6 +14,8 @@ const RECENT: usize = 6;
 pub enum Use {
     /// put what's said into a ledger's UI, or into its forms
     Dictation,
+    /// turn what's said into text, for dictation
+    Speech,
     /// write state modules, for new ledgers or changes to one
     States,
     /// write UIs and forms
@@ -23,11 +25,20 @@ pub enum Use {
 }
 
 impl Use {
-    pub const ALL: [Use; 4] = [Use::Dictation, Use::States, Use::Uis, Use::Views];
+    pub const ALL: [Use; 5] = [
+        Use::Dictation,
+        Use::Speech,
+        Use::States,
+        Use::Uis,
+        Use::Views,
+    ];
+    /// the uses that take a model that chats, which a new account's first model is fit for
+    pub const CHAT: [Use; 4] = [Use::Dictation, Use::States, Use::Uis, Use::Views];
 
     pub fn as_str(&self) -> &'static str {
         match self {
             Use::Dictation => "dictation",
+            Use::Speech => "speech",
             Use::States => "states",
             Use::Uis => "uis",
             Use::Views => "views",
@@ -41,6 +52,7 @@ impl Use {
     pub fn label(&self) -> &'static str {
         match self {
             Use::Dictation => "Dictation and forms",
+            Use::Speech => "Speech to text",
             Use::States => "Writing state modules",
             Use::Uis => "Writing UIs and forms",
             Use::Views => "Writing views and reports",
@@ -50,6 +62,7 @@ impl Use {
     pub fn about(&self) -> &'static str {
         match self {
             Use::Dictation => "Puts what you say into a ledger's UI, or fills in its forms.",
+            Use::Speech => "Turns what you say into text, for dictation.",
             Use::States => {
                 "Writes the module that builds a ledger's state, for a new ledger or a change to one."
             }
@@ -211,6 +224,11 @@ impl Ai {
         Ok(())
     }
 
+    /// Has `what` use no model.
+    pub fn unpick(&mut self, what: Use) {
+        self.picks.remove(&what);
+    }
+
     /// Remembers `model` as the last used with the account `id`.
     pub fn used(&mut self, id: &str, model: &str) {
         let recent = self.recent.entry(id.to_string()).or_default();
@@ -310,13 +328,13 @@ mod tests {
             account("", "https://api.ppq.ai/v1", "k1"),
             Some(vec!["m1".into()]),
             "m1",
-            &Use::ALL,
+            &Use::CHAT,
         );
         let b = ai.save(
             account("", "https://api.ppq.ai/v1", "k2"),
             None,
             "m2",
-            &Use::ALL,
+            &Use::CHAT,
         );
         assert_ne!(a, b);
         assert_eq!(ai.accounts.len(), 2);
@@ -336,7 +354,7 @@ mod tests {
         let mut renamed = ai.accounts[0].clone();
         renamed.name = "work".into();
         renamed.api_key.clear();
-        ai.save(renamed, None, "", &Use::ALL);
+        ai.save(renamed, None, "", &Use::CHAT);
         assert_eq!(ai.accounts[0].api_key, "k1");
         assert_eq!(ai.pool(&[])[0].label(), "work");
 
@@ -352,7 +370,7 @@ mod tests {
             account("mine", "https://openrouter.ai/api/v1", "k"),
             None,
             "",
-            &Use::ALL,
+            &Use::CHAT,
         );
         let mut lent = account("lent", "https://api.anthropic.com/v1", "s");
         lent.model = "claude".into();

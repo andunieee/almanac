@@ -1,6 +1,7 @@
 //! Dictation: the user says (or types) what to put in, and a model puts it into the ledger's
 //! UI, filling in its form for them to check, or adding it too. The model is the one picked for
-//! dictation in the settings (see [`crate::ai`]).
+//! dictation in the settings (see [`crate::ai`]), and what's said is turned into text by the one
+//! picked for speech, or else by the system's speech recognition, if it has one.
 
 use freya::prelude::*;
 use rigatonn_app_core::DictateMode;
@@ -12,6 +13,8 @@ use crate::{model::use_model, platform, theme::use_palette, use_nav, widgets::*}
 enum Busy {
     Idle,
     Listening,
+    /// a model is turning what was recorded into text
+    Hearing,
     Working,
 }
 
@@ -28,14 +31,21 @@ impl Component for DictationBar {
         let mut busy = use_state(|| Busy::Idle);
         // what the model said it did, or what went wrong
         let mut outcome = use_state(|| None::<Result<String, String>>);
-        let configured = model.read().as_ref().is_some_and(|s| {
-            s.ai.uses.iter().any(|u| {
-                u.id == "dictation"
-                    && u.account
-                        .as_ref()
-                        .is_some_and(|id| s.ai.accounts.iter().any(|a| &a.id == id))
+        // whether the use `id` has a model of an account there is
+        let picked = |id: &str| {
+            model.read().as_ref().is_some_and(|s| {
+                s.ai.uses.iter().any(|u| {
+                    u.id == id
+                        && u.account
+                            .as_ref()
+                            .is_some_and(|a| s.ai.accounts.iter().any(|b| &b.id == a))
+                })
             })
-        });
+        };
+        let configured = picked("dictation");
+        // a model turns what's said into text, or else the system does, if it can
+        let transcribes = picked("speech");
+        let can_speak = transcribes || platform::can_listen();
         if !configured {
             return card(&p).child(
                 button_row().child(
@@ -62,20 +72,39 @@ impl Component for DictationBar {
                 });
             }
         };
-        let listen = move |()| {
-            if busy() == Busy::Listening {
-                platform::stop_listening();
-                return;
-            }
-            busy.set(Busy::Listening);
-            outcome.set(None);
-            spawn(async move {
-                match platform::listen().await {
-                    Ok(heard) => said.set(heard),
-                    Err(err) => outcome.set(Some(Err(err))),
+        let listen = {
+            let model = model.clone();
+            move |()| {
+                if busy() == Busy::Listening {
+                    if transcribes {
+                        platform::stop_recording();
+                    } else {
+                        platform::stop_listening();
+                    }
+                    return;
                 }
-                busy.set(Busy::Idle);
-            });
+                busy.set(Busy::Listening);
+                outcome.set(None);
+                let model = model.clone();
+                spawn(async move {
+                    let heard = if transcribes {
+                        match platform::record().await {
+                            Ok((audio, file)) => {
+                                busy.set(Busy::Hearing);
+                                model.transcribe(audio, file).await
+                            }
+                            Err(err) => Err(err),
+                        }
+                    } else {
+                        platform::listen().await
+                    };
+                    match heard {
+                        Ok(heard) => said.set(heard),
+                        Err(err) => outcome.set(Some(Err(err))),
+                    }
+                    busy.set(Busy::Idle);
+                });
+            }
         };
         let idle = busy() == Busy::Idle;
         let has_text = !said.read().trim().is_empty();
@@ -91,7 +120,7 @@ impl Component for DictationBar {
             )
             .child(
                 button_row()
-                    .maybe(platform::can_listen(), |row| {
+                    .maybe(can_speak, |row| {
                         row.child(
                             Btn::new(if busy() == Busy::Listening {
                                 "Stop"
@@ -99,7 +128,7 @@ impl Component for DictationBar {
                                 "Speak"
                             })
                             .outline()
-                            .enabled(busy() != Busy::Working)
+                            .enabled(matches!(busy(), Busy::Idle | Busy::Listening))
                             .on_press(listen),
                         )
                     })
@@ -118,6 +147,7 @@ impl Component for DictationBar {
             .map(
                 match busy() {
                     Busy::Listening => Some("Listening…"),
+                    Busy::Hearing => Some("Turning it into text…"),
                     Busy::Working => Some("The model is on it…"),
                     Busy::Idle => None,
                 },

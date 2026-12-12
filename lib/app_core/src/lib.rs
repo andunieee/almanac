@@ -1021,6 +1021,26 @@ impl RigatonnApp {
         }
     }
 
+    /// What was said in `audio`, a recording in the format `file`'s extension says (e.g.
+    /// `said.wav`), as the model picked for speech hears it.
+    pub fn transcribe(
+        &self,
+        audio: Vec<u8>,
+        file: String,
+    ) -> impl Future<Output = Result<String, AppError>> + use<> {
+        let shared = self.shared.clone();
+        let provider = shared
+            .provider_for(rigatonn_llm::Use::Speech)
+            .ok_or_else(|| failed("Pick a model for speech first."));
+        async move {
+            let provider = provider?;
+            let llm = shared.llm.clone();
+            in_background(move || async move { llm.transcribe(&provider, audio, &file).await })
+                .await?
+                .map_err(failed)
+        }
+    }
+
     // peers
 
     pub fn peers(&self) -> PeersView {

@@ -31,6 +31,8 @@ log = { workspace = true }
 rqrr = { version = "0.11", default-features = false }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
+# records what's said, for a model to turn into text
+cpal = "0.18"
 env_logger = "0.11"
 gethostname = "1"
 rfd = "0.15"

@@ -1,6 +1,6 @@
 //! What differs between the desktop and Android: where data lives, what the device is called,
-//! the system bars, Bluetooth's permissions, VPNs, picking files, the camera, speech
-//! recognition, the clipboard, the Back key.
+//! the system bars, Bluetooth's permissions, VPNs, picking files, the camera, the microphone,
+//! speech recognition, the clipboard, the Back key.
 
 use freya::prelude::*;
 
@@ -9,6 +9,8 @@ pub mod android;
 #[cfg(target_os = "android")]
 pub mod camera;
 pub mod qr;
+#[cfg(not(target_os = "android"))]
+mod record;
 
 /// Room taken by the system bars, in logical pixels, and the soft keyboard's height. Zero on
 /// the desktop.
@@ -128,7 +130,7 @@ pub async fn pick_module() -> Option<(String, Vec<u8>)> {
     }
 }
 
-/// Whether there's speech recognition to dictate with: the system's, on Android.
+/// Whether there's speech recognition of the system's to dictate with: Android has one.
 pub fn can_listen() -> bool {
     cfg!(target_os = "android")
 }
@@ -150,6 +152,31 @@ pub async fn listen() -> Result<String, String> {
 pub fn stop_listening() {
     #[cfg(target_os = "android")]
     android::send("listen_stop", &[]);
+}
+
+/// Records the user (asking for the microphone first, if needed) until [`stop_recording`] is
+/// called: the recording, and a name for its file that says its format.
+pub async fn record() -> Result<(Vec<u8>, String), String> {
+    #[cfg(target_os = "android")]
+    {
+        android::request("record", &[])
+            .await
+            .map(|audio| (audio, "said.m4a".into()))
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        record::record()
+            .await
+            .map(|audio| (audio, "said.wav".into()))
+    }
+}
+
+/// Stops recording, keeping what was heard so far.
+pub fn stop_recording() {
+    #[cfg(target_os = "android")]
+    android::send("record_stop", &[]);
+    #[cfg(not(target_os = "android"))]
+    record::stop();
 }
 
 /// Whether there's a camera to scan codes with (see `crate::scan`).
