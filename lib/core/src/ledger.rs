@@ -14,9 +14,10 @@
 
 use crate::author::signed_by;
 use crate::ids::{LedgerId, ModuleHash};
+use rigatonn_common::ai::Account;
 use rigatonn_common::entry::{Entry, to_hex};
 use rigatonn_common::rmp_json;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer, ser::SerializeStruct};
 
 /// The rule of a new ledger: anyone who has it may write.
 pub const DEFAULT_RULE: &str = "true";
@@ -57,7 +58,7 @@ pub enum Role {
     Forms,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Config {
     pub ledger: LedgerId,
     /// what the ledger's id is made from, with its founder's key
@@ -91,12 +92,60 @@ pub struct Config {
     pub format: u32,
     /// the member the leader offers to lead, which it does once it takes over (see
     /// [`take_over`])
-    #[serde(default, skip_serializing_if = "Option::is_none", with = "serde_bytes")]
+    #[serde(default, with = "serde_bytes")]
     pub offered_to: Option<[u8; 32]>,
+    /// accounts with providers of models the leader lends the members, which join the ones each
+    /// has (see `rigatonn_llm::Ai`). Their keys go to every member, and stay in the configs
+    /// before one that drops them: a key a member shouldn't have anymore is to be revoked with
+    /// its provider.
+    #[serde(default)]
+    pub ai: Vec<Account>,
 }
 
-fn is_zero(n: &u32) -> bool {
-    *n == 0
+impl Serialize for Config {
+    /// Configs are signed as they're encoded, and packed MessagePack has a struct's fields by
+    /// position, so the fields added later are only left out from the end (one left out in the
+    /// middle would put the next in its place): each is there when it or any after it isn't
+    /// empty. A config with none of them is encoded as it was before they were.
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let later = if !self.ai.is_empty() {
+            3
+        } else if self.offered_to.is_some() {
+            2
+        } else if self.format != 0 {
+            1
+        } else {
+            0
+        };
+        let mut s = serializer.serialize_struct("Config", 11 + later)?;
+        s.serialize_field("ledger", &self.ledger)?;
+        s.serialize_field("seed", serde_bytes::Bytes::new(&self.seed))?;
+        s.serialize_field("version", &self.version)?;
+        s.serialize_field("name", &self.name)?;
+        s.serialize_field("leader", serde_bytes::Bytes::new(&self.leader))?;
+        s.serialize_field("state", &self.state)?;
+        s.serialize_field("uis", &self.uis)?;
+        s.serialize_field("views", &self.views)?;
+        s.serialize_field("forms", &self.forms)?;
+        s.serialize_field("members", &self.members)?;
+        s.serialize_field("rule", &self.rule)?;
+        match later {
+            0 => s.skip_field("format")?,
+            _ => s.serialize_field("format", &self.format)?,
+        }
+        match later {
+            0 | 1 => s.skip_field("offered_to")?,
+            _ => s.serialize_field(
+                "offered_to",
+                &self.offered_to.as_ref().map(|k| serde_bytes::Bytes::new(k)),
+            )?,
+        }
+        match later {
+            3 => s.serialize_field("ai", &self.ai)?,
+            _ => s.skip_field("ai")?,
+        }
+        s.end()
+    }
 }
 
 impl Config {
@@ -118,6 +167,7 @@ impl Config {
             rule: DEFAULT_RULE.into(),
             format: CONFIG_FORMAT,
             offered_to: None,
+            ai: Vec::new(),
         }
     }
 
@@ -192,6 +242,14 @@ impl Config {
                 if modules[..i].iter().any(|m| m.name == module.name) {
                     return Err(format!("there are two {what}s called {}", module.name));
                 }
+            }
+        }
+        for (i, account) in self.ai.iter().enumerate() {
+            if account.id.trim().is_empty() || account.base_url.trim().is_empty() {
+                return Err("a shared account has no id or no address".into());
+            }
+            if self.ai[..i].iter().any(|a| a.id == account.id) {
+                return Err(format!("two shared accounts have the id {}", account.id));
             }
         }
         if let Some(key) = self.offered_to
@@ -511,6 +569,87 @@ mod tests {
         let mut given = configs.clone();
         given.push(next(&configs, &b, |c| c.leader = a.public()));
         assert_eq!(verify_chain(&given), Err(InvalidConfig::NotTaken(4)));
+    }
+
+    /// Configs as they were encoded before they could share accounts.
+    #[derive(Serialize)]
+    struct Before<'a> {
+        ledger: LedgerId,
+        #[serde(with = "serde_bytes")]
+        seed: [u8; 16],
+        version: u64,
+        name: &'a str,
+        #[serde(with = "serde_bytes")]
+        leader: [u8; 32],
+        state: ModuleHash,
+        uis: &'a [Module],
+        views: &'a [Module],
+        forms: Option<ModuleHash>,
+        members: &'a [Member],
+        rule: &'a str,
+        #[serde(skip_serializing_if = "is_zero")]
+        format: u32,
+        #[serde(skip_serializing_if = "Option::is_none", with = "serde_bytes")]
+        offered_to: Option<[u8; 32]>,
+    }
+
+    fn is_zero(n: &u32) -> bool {
+        *n == 0
+    }
+
+    fn before(c: &Config) -> Vec<u8> {
+        let before = Before {
+            ledger: c.ledger,
+            seed: c.seed,
+            version: c.version,
+            name: &c.name,
+            leader: c.leader,
+            state: c.state,
+            uis: &c.uis,
+            views: &c.views,
+            forms: c.forms,
+            members: &c.members,
+            rule: &c.rule,
+            format: c.format,
+            offered_to: c.offered_to,
+        };
+        rmp_serde::to_vec(&("rigatonn config", before)).unwrap()
+    }
+
+    #[test]
+    fn shared_accounts_keep_older_configs_signed() {
+        let (a, b) = (Author::from_secret([1; 32]), Author::from_secret([2; 32]));
+        let mut configs = chain(&a);
+        let mut old = configs[0].config.clone();
+        old.format = 0;
+        assert_eq!(old.signed_bytes(), before(&old));
+        assert_eq!(configs[0].config.signed_bytes(), before(&configs[0].config));
+
+        let account = Account {
+            id: "k1".into(),
+            name: "team".into(),
+            preset: "ppq".into(),
+            base_url: "https://api.ppq.ai/v1".into(),
+            wire: rigatonn_common::ai::Wire::OpenAi,
+            api_key: "secret".into(),
+            model: "claude".into(),
+        };
+        configs.push(next(&configs, &a, |c| c.members.push(member(&b, "Bea"))));
+        configs.push(next(&configs, &a, |c| c.ai.push(account.clone())));
+        configs.push(next(&configs, &a, |c| c.offered_to = Some(b.public())));
+        configs.push(next(&configs, &a, |c| c.ai.clear()));
+        assert_eq!(configs[4].config.signed_bytes(), before(&configs[4].config));
+        // stored and sent as they're encoded, and read back the same
+        let sent: Vec<SignedConfig> =
+            rmp_serde::from_slice(&rmp_serde::to_vec(&configs).unwrap()).unwrap();
+        assert_eq!(sent, configs);
+        assert_eq!(sent[2].config.ai, vec![account.clone()]);
+        assert_eq!(sent[2].config.offered_to, None);
+        assert!(verify_chain(&sent).unwrap().ai.is_empty());
+
+        let mut twice = configs[2].config.clone();
+        twice.ai.push(account);
+        assert!(twice.check().unwrap_err().contains("two shared accounts"));
     }
 
     #[test]

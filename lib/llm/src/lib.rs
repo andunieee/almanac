@@ -8,7 +8,7 @@ use std::{sync::Arc, time::Duration};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-mod pool;
+pub mod pool;
 
 pub use pool::{Ai, Listed, Pick, Shared, Use};
 pub use rigatonn_common::ai::{Account, Wire};

@@ -72,6 +72,10 @@ pub struct LedgerOutput {
     pub offered_to: Option<String>,
     pub members: Vec<MemberOutput>,
     pub rule: String,
+    /// what the accounts with providers of models the leader shares with the members are
+    /// called; their keys stay with the members
+    #[serde(default)]
+    pub ai: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -104,6 +108,7 @@ pub fn ledger_output(ledger: &Ledger<MdbxStore>) -> LedgerOutput {
             })
             .collect(),
         rule: config.rule.clone(),
+        ai: config.ai.iter().map(rigatonn_llm::pool::label).collect(),
     }
 }
 
