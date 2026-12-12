@@ -185,7 +185,7 @@ pub fn provider_name(preset_id: &str, base_url: &str) -> String {
     }
 }
 
-/// a provider the assistant can use: where it is, its key, and the model picked for it
+/// a model to ask, and where: an account's (see [`pool::provider`]) with one of its models
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Provider {
     /// the preset it was made from
@@ -195,7 +195,8 @@ pub struct Provider {
     pub wire: Wire,
     pub api_key: String,
     pub model: String,
-    /// what it listed the last time it was asked
+    /// what it listed the last time it was asked, when providers were kept this way (the app's
+    /// one, and the server's)
     #[serde(default)]
     pub models: Vec<String>,
 }
@@ -204,15 +205,6 @@ impl Provider {
     /// the preset's name, or the host of an API of no preset
     pub fn name(&self) -> String {
         provider_name(&self.provider, &self.base_url)
-    }
-
-    /// the models to pick from: the listed ones, and the one picked even if it isn't listed
-    pub fn choices(&self) -> Vec<String> {
-        let mut models = self.models.clone();
-        if !self.model.is_empty() && !models.contains(&self.model) {
-            models.insert(0, self.model.clone());
-        }
-        models
     }
 }
 

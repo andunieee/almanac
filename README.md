@@ -19,8 +19,9 @@ answer HTTP requests, and forms, which describe the entries the state module tak
 | `lib/common`       | `rigatonn_common`      | entries, state keys and values, and what modules exchange with the host                 |
 | `lib/core`         | `rigatonn`             | runs modules (wasmtime), stores everything, applies the config and rule                 |
 | `lib/node`         | `rigatonn_node`        | the ledgers a peer holds, and syncing them over iroh                                    |
-| `lib/serve`        | `rigatonn_serve`       | what servers share: the HTTP API's ledger operations, views, compiling Rust into them   |
-| `lib/llm`          | `rigatonn_llm`         | the models the server's assistant and the app's dictation use                           |
+| `lib/serve`        | `rigatonn_serve`       | what servers share: the HTTP API's ledger operations, views                             |
+| `lib/llm`          | `rigatonn_llm`         | accounts with providers of models, the model each use takes, and asking them            |
+| `lib/write`        | `rigatonn_write`       | models writing state modules, UIs, forms and views, and compiling Rust into them        |
 | `lib/app_core`     | `rigatonn_app_core`    | everything the app does, for its UI to call                                             |
 | `bin/cli`          | `rigatonn_cli`         | a command line peer, used in this guide                                                 |
 | `bin/app`          | `rigatonn_app`         | the desktop and Android app                                                             |
