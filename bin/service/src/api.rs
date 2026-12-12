@@ -505,7 +505,8 @@ fn enabled() -> bool {
 }
 
 /// Makes a query view, or one of the views a ledger names, or changes any of the user's views:
-/// its ledger, title, settings and who may open it. A view's link is made when it's first open to anyone with it.
+/// its ledger, title, settings and who may open it. A view's link is made when it's first open
+/// to anyone with it.
 pub async fn put_view(
     State(state): S,
     method: Method,

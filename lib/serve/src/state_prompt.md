@@ -13,61 +13,31 @@ for you. The only crates there are:
 - `rigatonn_common`: `key_path!`, `key::KeyPart`, `entry::{Entry, FromValue}`;
 - `serde` (with `derive`), `serde_json`, `rmpv`, `rmp_serde`, `log`.
 
-No other crate (no `anyhow`: use `Result<(), String>`), no `mod` files, no files or network.
+No other crate (no `anyhow`: return a `Stop`), no `mod` files, no files or network.
 
 ## What a state module exports
 
 ```rust
-use rigatonn_common::{entry::Entry, key::KeyPart, key_path};
+use rigatonn_common::{key::KeyPart, key_path};
 use rigatonn_wasm_shared::{
-    StateError, logger::Logger, return_err, return_skip, state_get, state_set, state_incr,
-    state_push,
+    state::{Entry, Stop},
+    state_app, state_get, state_incr, state_push, state_set,
 };
 
-static LOGGER: Logger = Logger;
-
-#[unsafe(no_mangle)]
-pub extern "C" fn init() {
-    let _ = log::set_logger(&LOGGER);
-    log::set_max_level(log::LevelFilter::Info);
+fn apply(entry: &Entry) -> Result<(), Stop> {
+    // read the entry, change the state
+    Ok(())
 }
 
-/// # Safety
-///
-/// `ptr` must be valid for `len` bytes and point to an encoded `Entry`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn process(ptr: *const u8, len: usize) {
-    let bytes = unsafe { core::slice::from_raw_parts(ptr, len) };
-    let entry = rmp_serde::from_slice::<Entry>(bytes).expect("invalid entry");
-    if let Err(why) = apply(&entry) {
-        match why {
-            // the state failed: the program is broken, it halts at this entry
-            Why::State(err) => {
-                let why = err.to_string();
-                unsafe { return_err(why.as_ptr(), why.len()) }
-            }
-            // the entry is wrong: it's left out, and the program goes on
-            Why::Entry(why) => unsafe { return_skip(why.as_ptr(), why.len()) },
-        }
-    }
-}
-
-enum Why {
-    State(StateError),
-    Entry(String),
-}
-
-impl From<StateError> for Why {
-    fn from(err: StateError) -> Self {
-        Why::State(err)
-    }
-}
+state_app!(apply);
 ```
 
-`process` is called with each entry. Skip (`return_skip`) entries that are wrong (a missing
-value, a negative amount, an unknown kind); halt (`return_err`) only when the state itself
-fails. A skipped entry leaves no trace in the state: the writes of an entry only count if it
-isn't skipped.
+`state_app!` exports `apply` as the state module: it's called with each entry. Return
+`Err(Stop::Skip(why))` for entries that are wrong (a missing value, a negative amount, an
+unknown kind): they're left out, and the next ones go on. A `String` or `&str` error turns into a
+skip with `?` (`.ok_or("which item?")?`), and a failing state call (`StateError`) into a halt:
+the state module stops right before the entry, which only a state that fails should do. A skipped
+entry leaves no trace in the state: the writes of an entry only count if it returns `Ok`.
 
 An `Entry` has `kind: String`, `when() -> u64` (unix seconds, UTC), and values read with
 `get_string(name) -> Option<String>`, `get_i64(name)`, `get_f64(name)`, `get_bool(name)`, and

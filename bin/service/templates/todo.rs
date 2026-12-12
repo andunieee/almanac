@@ -5,51 +5,12 @@
 //! The state keeps `tasks.<id>` (`{title, due, done, added}`, `added` in unix seconds), and how
 //! many are `open` and `done`.
 
-use rigatonn_common::{entry::Entry, key::KeyPart, key_path};
+use rigatonn_common::{key::KeyPart, key_path};
 use rigatonn_wasm_shared::{
-    StateError, logger::Logger, return_err, return_skip, state_delete, state_get, state_incr,
-    state_set,
+    state::{Entry, Stop},
+    state_app, state_delete, state_get, state_incr, state_set,
 };
 use serde::{Deserialize, Serialize};
-
-static LOGGER: Logger = Logger;
-
-#[unsafe(no_mangle)]
-pub extern "C" fn init() {
-    let _ = log::set_logger(&LOGGER);
-    log::set_max_level(log::LevelFilter::Info);
-}
-
-/// # Safety
-///
-/// `ptr` must be valid for `len` bytes and point to an encoded `Entry`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn process(ptr: *const u8, len: usize) {
-    let bytes = unsafe { core::slice::from_raw_parts(ptr, len) };
-    let entry = rmp_serde::from_slice::<Entry>(bytes).expect("invalid entry");
-    if let Err(why) = apply(&entry) {
-        match why {
-            Why::State(err) => {
-                let why = err.to_string();
-                unsafe { return_err(why.as_ptr(), why.len()) }
-            }
-            Why::Entry(why) => unsafe { return_skip(why.as_ptr(), why.len()) },
-        }
-    }
-}
-
-/// Why an entry wasn't applied: the state failed (the state module halts), or the entry is wrong
-/// (it's skipped).
-enum Why {
-    State(StateError),
-    Entry(String),
-}
-
-impl From<StateError> for Why {
-    fn from(err: StateError) -> Self {
-        Why::State(err)
-    }
-}
 
 #[derive(Serialize, Deserialize)]
 struct Task {
@@ -59,26 +20,26 @@ struct Task {
     added: u64,
 }
 
-fn apply(entry: &Entry) -> Result<(), Why> {
+fn apply(entry: &Entry) -> Result<(), Stop> {
     let id = entry
         .get_string("id")
         .map(|id| id.trim().to_string())
         .filter(|id| !id.is_empty())
-        .ok_or_else(|| Why::Entry("which task (its `id`)?".into()))?;
+        .ok_or_else(|| Stop::Skip("which task (its `id`)?".into()))?;
     let path = key_path!("tasks", id.as_str());
     let task: Option<Task> = state_get(path).ok();
     match (entry.kind.as_str(), task) {
-        ("task", Some(_)) => return Err(Why::Entry(format!("there's a task {id} already"))),
+        ("task", Some(_)) => return Err(Stop::Skip(format!("there's a task {id} already"))),
         ("task", None) => {
             let title = entry
                 .get_string("title")
                 .filter(|t| !t.trim().is_empty())
-                .ok_or_else(|| Why::Entry("a task needs a title".into()))?;
+                .ok_or_else(|| Stop::Skip("a task needs a title".into()))?;
             let due = entry.get_string("due").filter(|d| !d.trim().is_empty());
             if let Some(due) = &due
                 && !is_date(due)
             {
-                return Err(Why::Entry(format!("{due} isn't a date like 2026-12-24")));
+                return Err(Stop::Skip(format!("{due} isn't a date like 2026-12-24")));
             }
             let added = entry.when();
             state_set(
@@ -92,7 +53,7 @@ fn apply(entry: &Entry) -> Result<(), Why> {
             )?;
             state_incr(key_path!("open"), 1)?;
         }
-        (_, None) => return Err(Why::Entry(format!("there's no task {id}"))),
+        (_, None) => return Err(Stop::Skip(format!("there's no task {id}"))),
         ("done", Some(task)) if !task.done => {
             state_set(key_path!("tasks", id.as_str(), "done"), true)?;
             state_incr(key_path!("open"), -1)?;
@@ -104,14 +65,14 @@ fn apply(entry: &Entry) -> Result<(), Why> {
             state_incr(key_path!("done"), -1)?;
         }
         ("done" | "reopen", Some(_)) => {
-            return Err(Why::Entry(format!("task {id} is that way already")));
+            return Err(Stop::Skip(format!("task {id} is that way already")));
         }
         ("drop", Some(task)) => {
             state_delete(path, ())?;
             let count = if task.done { "done" } else { "open" };
             state_incr(key_path!(count), -1)?;
         }
-        (other, _) => return Err(Why::Entry(format!("unknown kind {other}"))),
+        (other, _) => return Err(Stop::Skip(format!("unknown kind {other}"))),
     }
     Ok(())
 }
@@ -125,3 +86,5 @@ fn is_date(text: &str) -> bool {
             && (1..=12).contains(&m.parse::<u8>().unwrap_or(0))
             && (1..=31).contains(&d.parse::<u8>().unwrap_or(0)))
 }
+
+state_app!(apply);

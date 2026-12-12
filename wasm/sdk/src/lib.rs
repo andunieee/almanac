@@ -3,6 +3,7 @@ use std::alloc::{Layout, alloc, dealloc};
 
 pub mod form;
 pub mod logger;
+pub mod state;
 pub mod ui;
 pub mod view;
 

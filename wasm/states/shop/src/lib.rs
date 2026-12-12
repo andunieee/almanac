@@ -2,42 +2,14 @@
 //! sell some of them (`item` values, `{id, quantity}`), for what was `actual_paid`. Its UI is the
 //! `shop` UI example, and its forms the `shop` forms example.
 
-use anyhow::anyhow;
-use rigatonn_common::{entry::Entry, key::KeyPart, key_path, value};
+use rigatonn_common::{key::KeyPart, key_path, value};
 use rmpv::Value;
 
 use rigatonn_wasm_shared::{
-    StateError, logger::Logger, return_err, return_skip, state_get, state_incr, state_push,
-    state_set,
+    StateError,
+    state::{Entry, Stop},
+    state_app, state_get, state_incr, state_push, state_set,
 };
-
-static LOGGER: Logger = Logger;
-
-#[unsafe(no_mangle)]
-pub extern "C" fn init() {
-    log::set_logger(&LOGGER).unwrap();
-    log::set_max_level(log::LevelFilter::Debug);
-}
-
-#[unsafe(no_mangle)]
-/// # Safety
-///
-/// `entry_ptr` must be valid for `entry_len` bytes and point to an encoded `Entry`.
-pub unsafe extern "C" fn process(entry_ptr: *const u8, entry_len: usize) {
-    let entry_slice = unsafe { core::slice::from_raw_parts(entry_ptr, entry_len) };
-    let entry = rmp_serde::from_slice::<Entry>(entry_slice).expect("invalid entry");
-
-    if let Err(err) = update(&entry) {
-        // the state's errors are the state module's own problem, so it halts; any other is about
-        // the entry, which is left out
-        let why = format!("{err:#}");
-        if err.downcast_ref::<StateError>().is_some() {
-            unsafe { return_err(why.as_ptr(), why.len()) }
-        } else {
-            unsafe { return_skip(why.as_ptr(), why.len()) }
-        }
-    }
-}
 
 #[derive(Debug, serde::Deserialize, serde::Serialize, Default)]
 #[allow(dead_code)]
@@ -82,7 +54,7 @@ fn get_or_default<T: serde::de::DeserializeOwned + Default>(
     }
 }
 
-fn update(entry: &Entry) -> Result<(), anyhow::Error> {
+fn update(entry: &Entry) -> Result<(), Stop> {
     match entry.kind.as_str() {
         "item" => {
             let mut price: Option<u32> = None;
@@ -92,17 +64,21 @@ fn update(entry: &Entry) -> Result<(), anyhow::Error> {
                 match tag.as_str() {
                     "price" => match value {
                         Value::Integer(p) => {
-                            price = Some(p.as_u64().ok_or_else(|| anyhow!("invalid price"))? as u32)
+                            price = Some(p.as_u64().ok_or_else(|| format!("invalid price"))? as u32)
                         }
-                        _ => anyhow::bail!("the price must be a whole number of cents"),
+                        _ => {
+                            return Err(Stop::skip(format!(
+                                "the price must be a whole number of cents"
+                            )));
+                        }
                     },
                     "name" => match value {
                         Value::String(s) => {
                             name = s.as_str().map(str::to_string);
                         }
-                        _ => anyhow::bail!("invalid name type"),
+                        _ => return Err(Stop::skip(format!("invalid name type"))),
                     },
-                    other => anyhow::bail!("unexpected item field '{other}'"),
+                    other => return Err(Stop::skip(format!("unexpected item field '{other}'"))),
                 }
             }
 
@@ -112,8 +88,16 @@ fn update(entry: &Entry) -> Result<(), anyhow::Error> {
                     state_set(key_path!("items", next_item), Item { price, name })?;
                     state_set(key_path!("next_item"), next_item + 1)?;
                 }
-                (None, _) => anyhow::bail!("invalid item registration: missing price"),
-                _ => anyhow::bail!("invalid item registration: missing name"),
+                (None, _) => {
+                    return Err(Stop::skip(format!(
+                        "invalid item registration: missing price"
+                    )));
+                }
+                _ => {
+                    return Err(Stop::skip(format!(
+                        "invalid item registration: missing name"
+                    )));
+                }
             }
         }
         "sale" => {
@@ -139,16 +123,16 @@ fn update(entry: &Entry) -> Result<(), anyhow::Error> {
                                     Some("id") => {
                                         sale_entry.item_ref = v
                                             .as_u64()
-                                            .ok_or_else(|| anyhow!("id must be integer"))?
+                                            .ok_or_else(|| format!("id must be integer"))?
                                             as u32;
                                     }
                                     Some("quantity") => {
                                         sale_entry.quantity = v
                                             .as_u64()
-                                            .ok_or_else(|| anyhow!("quantity must be integer"))?
+                                            .ok_or_else(|| format!("quantity must be integer"))?
                                             as u32
                                     }
-                                    _ => anyhow::bail!("unexpected field"),
+                                    _ => return Err(Stop::skip(format!("unexpected field"))),
                                 }
                             }
                             if let Ok(item) =
@@ -158,24 +142,24 @@ fn update(entry: &Entry) -> Result<(), anyhow::Error> {
                                     .price
                                     .checked_mul(sale_entry.quantity)
                                     .and_then(|total| sale.revenue.checked_add(total))
-                                    .ok_or_else(|| anyhow!("sale total overflows"))?;
+                                    .ok_or_else(|| format!("sale total overflows"))?;
                             } else {
-                                anyhow::bail!("item not found");
+                                return Err(Stop::skip(format!("item not found")));
                             }
 
                             sale.entries.push(sale_entry);
                         }
-                        _ => anyhow::bail!("item must be mapping"),
+                        _ => return Err(Stop::skip(format!("item must be mapping"))),
                     },
                     "actual_paid" => {
                         actual_paid = Some(
                             value
                                 .as_u64()
-                                .ok_or_else(|| anyhow!("actual_paid must be integer"))?
+                                .ok_or_else(|| format!("actual_paid must be integer"))?
                                 as u32,
                         );
                     }
-                    _ => anyhow::bail!("unexpected value"),
+                    _ => return Err(Stop::skip(format!("unexpected value"))),
                 }
             }
 
@@ -183,13 +167,13 @@ fn update(entry: &Entry) -> Result<(), anyhow::Error> {
                 sale.discount = sale
                     .revenue
                     .checked_sub(actual)
-                    .ok_or_else(|| anyhow!("paid more than the total amount"))?;
+                    .ok_or_else(|| format!("paid more than the total amount"))?;
                 sale.revenue = actual;
                 state_incr(key_path!("revenue_total"), sale.revenue as i64)?;
                 state_incr(key_path!("sale_count"), 1)?;
                 state_push(key_path!("sales"), sale)?;
             } else {
-                anyhow::bail!("invalid sale declaration");
+                return Err(Stop::skip(format!("invalid sale declaration")));
             }
         }
         _ => {}
@@ -197,3 +181,5 @@ fn update(entry: &Entry) -> Result<(), anyhow::Error> {
 
     Ok(())
 }
+
+state_app!(update);

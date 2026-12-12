@@ -16,8 +16,8 @@ answer HTTP requests, and forms, which describe the entries the state module tak
 
 | path               | crate                  | what it is                                                                              |
 | ---                | ---                    | ---                                                                                     |
-| `lib/common`       | `rigatonn_common`      | entries, state keys and values, and what state modules, UIs and views exchange with the host |
-| `lib/core`         | `rigatonn`             | runs state modules over entries (wasmtime), stores everything, applies the config and rule   |
+| `lib/common`       | `rigatonn_common`      | entries, state keys and values, and what modules exchange with the host                 |
+| `lib/core`         | `rigatonn`             | runs modules (wasmtime), stores everything, applies the config and rule                 |
 | `lib/node`         | `rigatonn_node`        | the ledgers a peer holds, and syncing them over iroh                                    |
 | `lib/serve`        | `rigatonn_serve`       | what servers share: the HTTP API's ledger operations, views, compiling Rust into them   |
 | `lib/llm`          | `rigatonn_llm`         | the models the server's assistant and the app's dictation use                           |
@@ -28,7 +28,7 @@ answer HTTP requests, and forms, which describe the entries the state module tak
 | `bin/service`      | `rigatonn_service`     | a hosted peer for many users, who pay for what they use (see its README)                |
 | `bin/entries`      | `rigatonn_entries`     | a desktop app to look at, add and edit a ledger's entries                               |
 | `wasm/sdk`         | `rigatonn_wasm_shared` | the modules' side: host calls, `ui_app!`, `view_app!`, `form_app!`                      |
-| `wasm/states`    | `example_*`            | example state modules: `counter`, `shop`, `expenses`                                         |
+| `wasm/states`      | `state_*`              | example state modules: `counter`, `shop`, `expenses`                                    |
 | `wasm/uis`         | `ui_*`                 | example UIs: `counter`, `shop`, `expense_report`, `expense_stats`                       |
 | `wasm/views`       | `view_*`               | example views: `expense_report`                                                         |
 | `wasm/forms`       | `forms_*`              | example forms: `shop`                                                                   |
@@ -57,70 +57,46 @@ crate-type = ["cdylib"]
 [dependencies]
 rigatonn_common = { path = "../../../lib/common" }
 rigatonn_wasm_shared = { path = "../../sdk" }
-rmp-serde = { workspace = true }
-anyhow = { workspace = true }
-log = { workspace = true }
 ```
 
 `wasm/states/tally/src/lib.rs`:
 
 ```rust
-use anyhow::{anyhow, bail};
-use rigatonn_common::{entry::Entry, key::KeyPart, key_path};
-use rigatonn_wasm_shared::{StateError, logger::Logger, return_err, return_skip, state_incr};
-
-static LOGGER: Logger = Logger;
-
-#[unsafe(no_mangle)]
-pub extern "C" fn init() {
-    log::set_logger(&LOGGER).unwrap();
-    log::set_max_level(log::LevelFilter::Debug);
-}
-
-/// # Safety
-///
-/// `ptr` must be valid for `len` bytes and point to an encoded `Entry`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn process(ptr: *const u8, len: usize) {
-    let bytes = unsafe { core::slice::from_raw_parts(ptr, len) };
-    let entry = rmp_serde::from_slice::<Entry>(bytes).expect("invalid entry");
-    if let Err(err) = apply(&entry) {
-        let why = format!("{err:#}");
-        if err.downcast_ref::<StateError>().is_some() {
-            unsafe { return_err(why.as_ptr(), why.len()) }
-        } else {
-            unsafe { return_skip(why.as_ptr(), why.len()) }
-        }
-    }
-}
+use rigatonn_common::{key::KeyPart, key_path};
+use rigatonn_wasm_shared::{
+    state::{Entry, Stop},
+    state_app, state_incr,
+};
 
 /// `count` entries: `n` (1 if it's not given) more of `item`.
-fn apply(entry: &Entry) -> anyhow::Result<()> {
+fn apply(entry: &Entry) -> Result<(), Stop> {
     match entry.kind.as_str() {
         "count" => {
-            let item = entry.get_string("item").ok_or_else(|| anyhow!("which item?"))?;
+            let item = entry.get_string("item").ok_or("which item?")?;
             let n = entry.get_i64("n").unwrap_or(1);
             if n <= 0 {
-                bail!("can't count {n} of something");
+                return Err(Stop::skip(format!("can't count {n} of something")));
             }
             state_incr(key_path!("items", item.as_str()), n)?;
             state_incr(key_path!("total"), n)?;
         }
-        other => bail!("unknown kind {other}"),
+        other => return Err(Stop::skip(format!("unknown kind {other}"))),
     }
     Ok(())
 }
+
+state_app!(apply);
 ```
 
 **Inside:** the host requires four exports: `memory`, `malloc` (from `rigatonn_wasm_shared`),
-`init` and `process`. It calls `process` with each entry encoded with MessagePack. State host calls write
-under a path (`items.apples`); the writes stay pending until the entry is done, so a failed
-entry leaves no trace. Each entry runs on limited fuel (about 10⁹ instructions) and memory
-(256 MiB).
+`init` and `process`; `state_app!` makes the last two from `apply`. The host calls `process`
+with each entry encoded with MessagePack. State host calls write under a path
+(`items.apples`); the writes stay pending until the entry is done, so a failed entry leaves no
+trace. Each entry runs on limited fuel (about 10⁹ instructions) and memory (256 MiB).
 
-`return_skip` *skips* the entry, here when the error is about the entry (a missing `item`).
-`return_err` *halts* the state module, here when the error comes from the state host calls (see
-step 7).
+`Stop::Skip` *skips* the entry, here when it's wrong (a missing `item`: a `&str` or `String`
+error turns into a skip with `?`). `Stop::Halt` *halts* the state module, here when the error
+comes from the state host calls, which `?` turns into one (see step 7).
 
 ### 2. Build it, and the CLI
 
@@ -145,7 +121,10 @@ ledger: 026678ea01304b42…
 version: 1
 name: tally
 leader: 3f26a1d2fc501f39…
-program: 5d9d8d9751ba1ea7…
+state: 5d9d8d9751ba1ea7…
+uis: []
+views: []
+forms: null
 members:
 - key: 3f26a1d2fc501f39…
   name: <your host name>
@@ -158,7 +137,7 @@ rule: 'true'
    everything with.
 2. The module is checked: it compiles and has the exports it needs.
 3. The first config is written and signed by the founder, who leads the ledger and is its only
-   member. The ledger is named after the file, without `example_`. The rule `true` lets members
+   member. The ledger is named after the file, without `state_`. The rule `true` lets members
    write anything.
 4. The ledger's id is derived from the founder's key, so anyone holding the chain of configs can
    check each one is the leader's.
@@ -337,17 +316,17 @@ applied 4 entries
 and signs config version 2 naming it. The state is thrown away and rebuilt from the
 whole log. Members pick up the new config and module when they next sync, and rebuild too.
 
-**Halting:** if the state module calls `rigatonn_wasm_shared::return_err` while processing an entry,
-or crashes (a panic, running out of fuel), it halts right before that entry:
+**Halting:** if `apply` returns `Stop::Halt` for an entry, or the state module crashes (a panic,
+running out of fuel), it halts right before that entry:
 
 ```
 applied 3 entries
-  the program halted right before entry 358df00c80002f4f: plums are out of season
+  the state module halted right before entry 358df00c80002f4f: plums are out of season
 ```
 
 ```sh
 target/debug/cli --dir tmp/tally entry -k count -d 'item="kiwis"'
-# Error: the program is halted at entry 358df00c80002f4f, before it: plums are out of season
+# Error: the state module is halted at entry 358df00c80002f4f, before it: plums are out of season
 ```
 
 **Inside:** the state stays as it was before the entry, and no entries can be made after it. Entries

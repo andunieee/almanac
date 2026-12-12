@@ -10,55 +10,17 @@
 //! - `total`, `categories.<category>` and `months.<yyyy-mm>`: what was spent;
 //! - `people`: everyone seen, in the order they were.
 
-use rigatonn_common::{entry::Entry, key::KeyPart, key_path};
+use rigatonn_common::{key::KeyPart, key_path};
 use rigatonn_wasm_shared::{
-    StateError, logger::Logger, return_err, return_skip, state_get, state_incr, state_push,
+    state::{Entry, Stop},
+    state_app, state_get, state_incr, state_push,
 };
 
-static LOGGER: Logger = Logger;
-
-#[unsafe(no_mangle)]
-pub extern "C" fn init() {
-    let _ = log::set_logger(&LOGGER);
-    log::set_max_level(log::LevelFilter::Info);
-}
-
-/// # Safety
-///
-/// `ptr` must be valid for `len` bytes and point to an encoded `Entry`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn process(ptr: *const u8, len: usize) {
-    let bytes = unsafe { core::slice::from_raw_parts(ptr, len) };
-    let entry = rmp_serde::from_slice::<Entry>(bytes).expect("invalid entry");
-    if let Err(why) = apply(&entry) {
-        match why {
-            Why::State(err) => {
-                let why = err.to_string();
-                unsafe { return_err(why.as_ptr(), why.len()) }
-            }
-            Why::Entry(why) => unsafe { return_skip(why.as_ptr(), why.len()) },
-        }
-    }
-}
-
-/// Why an entry wasn't applied: the state failed (the state module halts), or the entry is wrong
-/// (it's skipped).
-enum Why {
-    State(StateError),
-    Entry(String),
-}
-
-impl From<StateError> for Why {
-    fn from(err: StateError) -> Self {
-        Why::State(err)
-    }
-}
-
-fn apply(entry: &Entry) -> Result<(), Why> {
+fn apply(entry: &Entry) -> Result<(), Stop> {
     let amount = entry
         .get_i64("amount")
         .filter(|a| *a > 0)
-        .ok_or_else(|| Why::Entry("the amount must be a positive number of cents".into()))?;
+        .ok_or_else(|| Stop::Skip("the amount must be a positive number of cents".into()))?;
     match entry.kind.as_str() {
         "expense" => {
             let paid_by = name(entry, "paid_by")?;
@@ -95,28 +57,28 @@ fn apply(entry: &Entry) -> Result<(), Why> {
         "transfer" => {
             let (from, to) = (name(entry, "from")?, name(entry, "to")?);
             if from == to {
-                return Err(Why::Entry("a transfer is between two people".into()));
+                return Err(Stop::Skip("a transfer is between two people".into()));
             }
             seen(&from)?;
             seen(&to)?;
             state_incr(key_path!("balances", from.as_str()), amount)?;
             state_incr(key_path!("balances", to.as_str()), -amount)?;
         }
-        other => return Err(Why::Entry(format!("unknown kind {other}"))),
+        other => return Err(Stop::Skip(format!("unknown kind {other}"))),
     }
     Ok(())
 }
 
-fn name(entry: &Entry, key: &str) -> Result<String, Why> {
+fn name(entry: &Entry, key: &str) -> Result<String, Stop> {
     entry
         .get_string(key)
         .map(|n| n.trim().to_lowercase())
         .filter(|n| !n.is_empty())
-        .ok_or_else(|| Why::Entry(format!("who's `{key}`?")))
+        .ok_or_else(|| Stop::Skip(format!("who's `{key}`?")))
 }
 
 /// Adds `person` to the people, if they're new.
-fn seen(person: &str) -> Result<(), Why> {
+fn seen(person: &str) -> Result<(), Stop> {
     let people: Vec<String> = state_get(key_path!("people")).unwrap_or_default();
     if !people.iter().any(|p| p == person) {
         state_push(key_path!("people"), person)?;
@@ -137,3 +99,5 @@ fn month(secs: u64) -> String {
     let year = yoe + era * 400 + i64::from(month <= 2);
     format!("{year:04}-{month:02}")
 }
+
+state_app!(apply);

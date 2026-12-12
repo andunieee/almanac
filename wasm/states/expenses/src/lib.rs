@@ -3,42 +3,14 @@
 //! category and by who paid, for numbers that don't need going through them. Its UIs are the
 //! `expense_report` and `expense_stats` UI examples.
 
-use anyhow::{anyhow, bail};
-use rigatonn_common::{entry::Entry, key::KeyPart, key_path, value};
+use rigatonn_common::{key::KeyPart, key_path, value};
 use rmpv::Value;
 
 use rigatonn_wasm_shared::{
-    StateError, logger::Logger, return_err, return_skip, state_get, state_incr, state_push,
-    state_set,
+    StateError,
+    state::{Entry, Stop},
+    state_app, state_get, state_incr, state_push, state_set,
 };
-
-static LOGGER: Logger = Logger;
-
-#[unsafe(no_mangle)]
-pub extern "C" fn init() {
-    log::set_logger(&LOGGER).unwrap();
-    log::set_max_level(log::LevelFilter::Debug);
-}
-
-#[unsafe(no_mangle)]
-/// # Safety
-///
-/// `entry_ptr` must be valid for `entry_len` bytes and point to an encoded `Entry`.
-pub unsafe extern "C" fn process(entry_ptr: *const u8, entry_len: usize) {
-    let entry_slice = unsafe { core::slice::from_raw_parts(entry_ptr, entry_len) };
-    let entry = rmp_serde::from_slice::<Entry>(entry_slice).expect("invalid entry");
-
-    if let Err(err) = update(&entry) {
-        // the state's errors are the state module's own problem, so it halts; any other is about
-        // the entry, which is left out
-        let why = format!("{err:#}");
-        if err.downcast_ref::<StateError>().is_some() {
-            unsafe { return_err(why.as_ptr(), why.len()) }
-        } else {
-            unsafe { return_skip(why.as_ptr(), why.len()) }
-        }
-    }
-}
 
 // The entries
 
@@ -54,30 +26,37 @@ struct Expense {
 }
 
 /// Reads an `expense` entry, or fails saying what's wrong with it. Other kinds are none.
-fn expense(entry: &Entry) -> anyhow::Result<Option<Expense>> {
+fn expense(entry: &Entry) -> Result<Option<Expense>, Stop> {
     if entry.kind != "expense" {
         return Ok(None);
     }
-    let text = |name: &str| -> anyhow::Result<String> {
+    let text = |name: &str| -> Result<String, Stop> {
         match entry.get_raw_value(name) {
             None => Ok(String::new()),
             Some(Value::String(s)) => Ok(s.as_str().unwrap_or_default().trim().to_string()),
-            Some(_) => bail!("the {} must be text", name.replace('_', " ")),
+            Some(_) => {
+                return Err(Stop::skip(format!(
+                    "the {} must be text",
+                    name.replace('_', " ")
+                )));
+            }
         }
     };
     let amount = entry
         .get_raw_value("amount")
-        .ok_or_else(|| anyhow!("an expense needs an amount"))?
+        .ok_or_else(|| format!("an expense needs an amount"))?
         .as_i64()
         .filter(|amount| *amount > 0)
-        .ok_or_else(|| anyhow!("the amount must be a positive whole number of cents"))?;
-    let named = |name: &str, what: &str| -> anyhow::Result<String> {
+        .ok_or_else(|| format!("the amount must be a positive whole number of cents"))?;
+    let named = |name: &str, what: &str| -> Result<String, Stop> {
         let value = text(name)?;
         if value.is_empty() {
-            bail!("an expense needs {what}");
+            return Err(Stop::skip(format!("an expense needs {what}")));
         }
         if value.len() > MAX_NAME {
-            bail!("{what} can't be longer than {MAX_NAME} characters");
+            return Err(Stop::skip(format!(
+                "{what} can't be longer than {MAX_NAME} characters"
+            )));
         }
         Ok(value)
     };
@@ -110,7 +89,7 @@ struct Line {
     note: String,
 }
 
-fn update(entry: &Entry) -> anyhow::Result<()> {
+fn update(entry: &Entry) -> Result<(), Stop> {
     let Some(expense) = expense(entry)? else {
         return Ok(());
     };
@@ -177,3 +156,5 @@ fn month_key(secs: u64) -> String {
     let (year, month, ..) = civil(secs);
     format!("{year:04}-{month:02}")
 }
+
+state_app!(update);
