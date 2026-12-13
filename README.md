@@ -381,11 +381,11 @@ applied.
 ## Leading ledgers from the admin app
 
 ```sh
-just wasm-sdk     # the SDK it compiles programs with, which it embeds
 just run-admin    # its data under DATA_DIR, or rigatonn-admin in the platform's data directory
 ```
 
-The admin app is a peer like the others, without entries or states to show: it founds ledgers
+`run-admin` and `build-admin` build the wasm SDK it compiles programs with first, which it
+embeds. The admin app is a peer like the others, without entries or states to show: it founds ledgers
 (given only a name) and leads them. A new ledger starts with four files of Rust, from templates:
 
 - `state.rs`, its state module, which runs from the start (it counts entries by kind);
@@ -408,7 +408,7 @@ ticket, and connects to peers. It joins the ledgers peers make it a member of.
 
 ```sh
 cargo test -p rigatonn -p rigatonn_common -p rigatonn_node -p rigatonn_app_core -p rigatonn_app
-cargo test -p rigatonn_admin   # with the wasm SDK it embeds: `just wasm-sdk` first
+just test-admin   # with the wasm SDK it embeds, built first
 ```
 
 To test a state module, do as this guide does: found a ledger with it in a throwaway `--dir`, add
