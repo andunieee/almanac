@@ -10,8 +10,8 @@ pub mod model;
 mod peers;
 pub mod platform;
 mod scan;
-mod theme;
-mod widgets;
+pub mod theme;
+pub mod widgets;
 
 use freya::prelude::*;
 

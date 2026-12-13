@@ -7643,6 +7643,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "rigatonn_admin"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dirs",
+ "env_logger",
+ "freya",
+ "futures-channel",
+ "futures-util",
+ "gethostname",
+ "log",
+ "rigatonn",
+ "rigatonn_app",
+ "rigatonn_common",
+ "rigatonn_llm",
+ "rigatonn_node",
+ "rigatonn_write",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "rigatonn_app"
 version = "0.1.0"
 dependencies = [

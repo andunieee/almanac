@@ -3,41 +3,46 @@
 Ledgers of signed entries, shared among their members' devices. Each ledger runs a **state module**:
 a WebAssembly module that reads every entry, in the order the events happened, and builds the
 ledger's **state** from them. Every peer runs the same state module over the same entries, so they
-all reach the same state. Other modules show it: UIs, which also ask for new entries, views, which
-answer HTTP requests, and forms, which describe the entries the state module takes.
+all reach the same state. Other modules show it: **views**, which the apps show and which ask for
+new entries, **reports**, which answer HTTP requests, and a **schema**, which describes the entries
+the state module takes.
 
 - **entry**: something that happened: a kind (`"expense"`), values (`amount=1200`) and when.
   Editing or deleting one adds a new signed *version* of it.
 - **state module**: a `.wasm` module that exports `process(entry)` and changes the state through
   host calls (`state_set`, `state_incr`, `state_push`…).
 - **ledger**: a log of entries plus a **config**: its leader, members, state module, the modules
-  that
-  show its state (UIs, views, forms) and a rule saying who may write what.
+  that show its state (views, reports, schema), the Rust they were written in, the models its
+  members take dictation with, and a rule saying who may write what.
+
+Ledgers are founded and led from the **admin app** (`bin/admin`), where a ledger's programs are
+written as files of Rust, with a model in a conversation beside them, and published.
 
 | path               | crate                  | what it is                                                                              |
 | ---                | ---                    | ---                                                                                     |
 | `lib/common`       | `rigatonn_common`      | entries, state keys and values, and what modules exchange with the host                 |
 | `lib/core`         | `rigatonn`             | runs modules (wasmtime), stores everything, applies the config and rule                 |
 | `lib/node`         | `rigatonn_node`        | the ledgers a peer holds, and syncing them over iroh                                    |
-| `lib/serve`        | `rigatonn_serve`       | what servers share: the HTTP API's ledger operations, views                             |
-| `lib/llm`          | `rigatonn_llm`         | accounts with providers of models, the model each use takes, and asking them            |
-| `lib/write`        | `rigatonn_write`       | models writing state modules, UIs, forms and views, and compiling Rust into them        |
+| `lib/serve`        | `rigatonn_serve`       | what servers share: the HTTP API's ledger operations, reports                           |
+| `lib/llm`          | `rigatonn_llm`         | accounts with providers of models, and asking them                                      |
+| `lib/write`        | `rigatonn_write`       | a ledger's programs as files, compiling Rust into modules, and models writing them      |
 | `lib/app_core`     | `rigatonn_app_core`    | everything the app does, for its UI to call                                             |
 | `bin/cli`          | `rigatonn_cli`         | a command line peer, used in this guide                                                 |
 | `bin/app`          | `rigatonn_app`         | the desktop and Android app                                                             |
-| `bin/server`       | `rigatonn_server`      | a self-hosted peer, with an HTTP API and views for whoever its admins let in            |
+| `bin/admin`        | `rigatonn_admin`       | the desktop app that founds ledgers and leads them, their programs written with a model |
+| `bin/server`       | `rigatonn_server`      | a self-hosted peer, with an HTTP API and reports for whoever its admins let in          |
 | `bin/service`      | `rigatonn_service`     | a hosted peer for many users, who pay for what they use (see its README)                |
 | `bin/entries`      | `rigatonn_entries`     | a desktop app to look at, add and edit a ledger's entries                               |
-| `wasm/sdk`         | `rigatonn_wasm_shared` | the modules' side: host calls, `view_app!`, `report_app!`, `schema_app!`                      |
+| `wasm/sdk`         | `rigatonn_wasm_shared` | the modules' side: host calls, `state_app!`, `view_app!`, `report_app!`, `schema_app!`  |
 | `wasm/states`      | `state_*`              | example state modules: `counter`, `shop`, `expenses`                                    |
-| `wasm/uis`         | `ui_*`                 | example UIs: `counter`, `shop`, `expense_report`, `expense_stats`                       |
-| `wasm/views`       | `view_*`               | example views: `expense_report`                                                         |
-| `wasm/schemas`       | `forms_*`              | example forms: `shop`                                                                   |
+| `wasm/views`       | `view_*`               | example views: `counter`, `shop`, `expense_report`, `expense_stats`                     |
+| `wasm/reports`     | `report_*`             | example reports: `expense_report`                                                       |
+| `wasm/schemas`     | `schema_*`             | example schemas: `shop`                                                                 |
 
 ## A new ledger with a new state module, from scratch
 
 This guide writes a state module, `tally`, that counts things. It founds a ledger running it, adds
-entries, gives the state module a UI and changes it. Commands run from the repository root, and need
+entries, gives the state module a view and changes it. Commands run from the repository root, and need
 the wasm target (`rustup target add wasm32-unknown-unknown`).
 
 ### 1. Write the state module
@@ -123,9 +128,10 @@ version: 1
 name: tally
 leader: 3f26a1d2fc501f39…
 state: 5d9d8d9751ba1ea7…
-uis: []
 views: []
-forms: null
+reports: []
+schema: null
+sources: []
 members:
 - key: 3f26a1d2fc501f39…
   name: <your host name>
@@ -195,17 +201,17 @@ peers. An edit adds a newer version with the same id, and a deletion adds an emp
 one; the newest version is the one applied. Entries that no longer apply after the replay are
 reported ("entry … is now rejected").
 
-### 6. Give the ledger a UI
+### 6. Give the ledger a view
 
-A UI is a module of its own, which the ledger's config names besides its state module: a
+A view is a module of its own, which the ledger's config names besides its state module: a
 [hypereffect](https://andunieee.github.io/hypereffect/) server of the state, with signals (the
-view's data) and elements bound to them. Crates under `wasm/uis/` are workspace members.
+view's data) and elements bound to them. Crates under `wasm/views/` are workspace members.
 
-`wasm/uis/tally/Cargo.toml`:
+`wasm/views/tally/Cargo.toml`:
 
 ```toml
 [package]
-name = "ui_tally"
+name = "view_tally"
 version.workspace = true
 edition.workspace = true
 
@@ -218,14 +224,14 @@ rigatonn_wasm_shared = { path = "../../sdk" }
 log = { workspace = true }
 ```
 
-`wasm/uis/tally/src/lib.rs`:
+`wasm/views/tally/src/lib.rs`:
 
 ```rust
 use rigatonn_common::{key::KeyPart, key_path};
 use rigatonn_wasm_shared::{
     state_get,
-    ui::{
-        Action, EntryRequest, EntryValues, Handler, Map, Outbox, Ui, Value, add_entry, button,
+    view::{
+        Action, EntryRequest, EntryValues, Handler, Map, Outbox, Value, View, add_entry, button,
         cel, column, input, json, text,
     },
     view_app,
@@ -236,11 +242,11 @@ fn total() -> i64 {
 }
 
 #[derive(Default)]
-struct TallyUi;
+struct TallyView;
 
-view_app!(TallyUi);
+view_app!(TallyView);
 
-impl Ui for TallyUi {
+impl View for TallyView {
     fn hello(&mut self, out: &mut Outbox, _signals: &Map<String, Value>) {
         out.signal(json!({ "total": total(), "item": "" }));
         out.element(column("main"));
@@ -266,12 +272,12 @@ impl Ui for TallyUi {
 }
 ```
 
-Build it, name it the ledger's UI `Tally`, and run it:
+Build it, name it the ledger's view `Tally`, and run it:
 
 ```sh
-cargo build --release -p ui_tally --target wasm32-unknown-unknown
-target/debug/cli --dir tmp/tally set-ui Tally target/wasm32-unknown-unknown/release/ui_tally.wasm
-target/debug/cli --dir tmp/tally ui
+cargo build --release -p view_tally --target wasm32-unknown-unknown
+target/debug/cli --dir tmp/tally set-view Tally target/wasm32-unknown-unknown/release/view_tally.wasm
+target/debug/cli --dir tmp/tally view
 ```
 
 ```
@@ -284,23 +290,24 @@ Item: ⟨⟩ (#item)
 
 **Inside:**
 
-1. The leader signs a new config naming the module as the UI `Tally`. Its state stays as it
-   is: a UI only reads it.
-2. A UI runs in a long-lived instance of its own, so it can keep view state (a cart, a selected
-   tab) in memory. A ledger can have several, to show the same state different ways; `ui
-   <name>` picks one, and the app switches between them.
+1. The leader signs a new config naming the module as the view `Tally`. Its state stays as it
+   is: a view only reads it.
+2. A view runs in a long-lived instance of its own, so it can keep what the user is doing (a
+   cart, a selected tab) in memory. A ledger can have several, to show the same state different
+   ways; `view <name>` picks one, and the app switches between them.
 3. `view_app!` exports `init` and the handlers: `ui_hello` (a renderer connected), `ui_action`
    (the user did something), `ui_state_changed` (entries came in) and `ui_entry` (what became of
-   an entry the UI asked for).
+   an entry the view asked for). They keep the names they had when views were called UIs, so
+   modules built then still run.
 4. Handlers can read the state but not change it. `add_entry` asks the host for an entry, which
    it adds once the handler returns, through `process` like any other.
 5. `cel(...)` expressions, `bind` and `Handler::patch` run in the renderer, with no round trip to
-   the UI. The CLI, the app and the server's dashboard all render the same messages.
+   the view. The CLI and the app render the same messages.
 
-A ledger names two other kinds of modules besides its state module: **views** (`set-view`), which
-answer HTTP requests with pages of the state (`view <name> <path>` asks one; servers publish
-them), and **forms** (`set-forms`), which describe the entries the state module takes, for apps that
-edit entries themselves.
+A ledger names two other kinds of modules besides its state module: **reports** (`set-report`),
+which answer HTTP requests with pages of the state (`report <name> <path>` asks one; servers
+publish them), and a **schema** (`set-schema`), which describes the entries the state module
+takes, for apps that edit entries themselves.
 
 ### 7. Change the state module
 
@@ -342,8 +349,9 @@ cargo run -p rigatonn_app
 ```
 
 In the settings, pick the state module's `.wasm` file to found a ledger running it, then add the
-UI's in its Modules. The app renders the UI (with buttons to switch, if there are several) and
-lists the entries with their times ("around 9h").
+view's in its Modules. The app renders the view (with buttons to switch, if there are several) and
+lists the entries with their times ("around 9h"). When the ledger's leader lends a model for
+dictation (see below), the app puts what's said into the view with it.
 
 For Android, build the APK with `./gradlew assembleDebug` in `bin/app/android`, and copy the
 modules to the device with `adb push <file>.wasm /sdcard/Download/` to pick them there.
@@ -371,12 +379,39 @@ target/debug/cli --dir tmp/tally2 join --peer <the leader's node id>
 `replay` rebuilds the state from the log, and `catch-up` applies entries stored but not yet
 applied.
 
+## Leading ledgers from the admin app
+
+```sh
+just wasm-sdk     # the SDK it compiles programs with, which it embeds
+just run-admin    # its data under DATA_DIR, or rigatonn-admin in the platform's data directory
+```
+
+The admin app is a peer like the others, without entries or states to show: it founds ledgers
+(given only a name) and leads them. A new ledger starts with four files of Rust, from templates:
+
+- `state.rs`, its state module, which runs from the start (it counts entries by kind);
+- `schema.rs`, its schema;
+- `view_main.rs`, a view, and `report_main.rs`, a report.
+
+Views and reports are added and taken out as files of their own (`view_<name>.rs`,
+`report_<name>.rs`). Beside the files, a model works on them in a conversation: it reads, writes,
+edits and compiles them, and can read the ledger's state and entries. The model is one of the
+accounts with providers set up in its Models tab. **Publish** compiles the files that changed and
+signs a config naming what they compiled to, with their sources, tagged `rust`: every member gets
+the sources with the config, to read, and runs the modules, which sync on their own.
+
+Its Ledger tab has the rest of the config: the members (added by their keys or tickets), the
+member offered to lead, the rule, and the models the members' apps take dictation with, which
+it lends them from its accounts (their keys go to every member). Its Peers tab has its key and
+ticket, and connects to peers. It joins the ledgers peers make it a member of.
+
 ## Testing
 
 ```sh
-cargo test -p rigatonn -p rigatonn_common -p rigatonn_node -p app_core -p rigatonn_app
+cargo test -p rigatonn -p rigatonn_common -p rigatonn_node -p rigatonn_app_core -p rigatonn_app
+cargo test -p rigatonn_admin   # with the wasm SDK it embeds: `just wasm-sdk` first
 ```
 
 To test a state module, do as this guide does: found a ledger with it in a throwaway `--dir`, add
 entries and check the state. Tests can do the same in Rust: `app_core/src/testing.rs` builds an
-example to wasm, and `app_core/tests/counter.rs` drives a ledger running it, UI included.
+example to wasm, and `app_core/tests/counter.rs` drives a ledger running it, view included.

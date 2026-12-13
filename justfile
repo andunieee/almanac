@@ -44,6 +44,10 @@ reports:
 run-app:
   cargo run -p rigatonn_app
 
+# Run the admin app (its data under DATA_DIR, if set), with the wasm SDK it embeds
+run-admin: wasm-sdk
+  cargo run -p rigatonn_admin
+
 # ABIs to build the Android library for, comma-separated (x86_64 for emulators)
 android_abis := "arm64-v8a"
 apk := "bin/app/android/app/build/outputs/apk/debug/app-debug.apk"

@@ -1,0 +1,252 @@
+//! The admin app (Freya), for the desktop: it founds ledgers and leads them. It's a peer like the
+//! apps (see [`admin`] for what it does), drawn in their look; it shows no entries nor states,
+//! only what a ledger's leader decides:
+//!
+//! - its programs, as files of Rust, which a model edits too, in a conversation beside them, until
+//!   they're published (see [`programs`]);
+//! - its members, its leader, its rule, and the models its apps take dictation with (see
+//!   [`ledger`]);
+//! - the accounts with providers of models (see [`models`]) and the peers (see [`peers`]).
+
+pub mod admin;
+mod chat;
+mod ledger;
+pub mod model;
+mod models;
+mod peers;
+mod programs;
+
+use freya::prelude::*;
+use rigatonn_app::{
+    theme::{use_init_palette, use_palette},
+    widgets::*,
+};
+
+use crate::model::{Model, Snapshot, use_model};
+
+/// Where the admin keeps its data: `DATA_DIR`, or `rigatonn-admin` in the platform's data
+/// directory.
+fn data_dir() -> std::path::PathBuf {
+    std::env::var_os("DATA_DIR")
+        .map(Into::into)
+        .or_else(|| dirs::data_dir().map(|d| d.join("rigatonn-admin")))
+        .unwrap_or_else(|| "rigatonn-admin".into())
+}
+
+/// The whole admin: opens it, then shows it, or what kept it from opening.
+pub fn app() -> impl IntoElement {
+    let p = use_init_palette();
+    let snapshot = use_state(|| None::<Snapshot>);
+    let selected = use_state(|| None::<String>);
+    let mut model = use_state(|| None::<Model>);
+    let mut failed = use_state(|| None::<String>);
+    use_hook(move || {
+        spawn(async move {
+            let name = gethostname::gethostname().to_string_lossy().into_owned();
+            match model::open(data_dir(), name) {
+                Ok((admin, changes)) => {
+                    let opened = Model::new(admin, snapshot, selected);
+                    model.set(Some(opened.clone()));
+                    opened.follow(changes).await;
+                }
+                Err(err) => failed.set(Some(err)),
+            }
+        });
+    });
+
+    let body: Element = match (&*model.read(), &*failed.read()) {
+        (Some(model), _) => Shell(model.clone()).into(),
+        (None, Some(err)) => rect()
+            .expanded()
+            .padding(24.)
+            .child(text(format!("Couldn't open the admin: {err}")))
+            .into(),
+        (None, None) => rect()
+            .expanded()
+            .center()
+            .child(CircularLoader::new())
+            .into(),
+    };
+    rect()
+        .expanded()
+        .background(p.bg)
+        .color(p.text)
+        .font_size(14.)
+        .child(body)
+}
+
+const SECTIONS: [&str; 4] = ["Programs", "Ledger", "Models", "Peers"];
+
+#[derive(PartialEq)]
+struct Shell(Model);
+
+impl Component for Shell {
+    fn render(&self) -> impl IntoElement {
+        use_provide_context(|| self.0.clone());
+        let p = use_palette();
+        let model = use_model();
+        let mut section = use_state(|| 0usize);
+        let mut founding = use_state(|| false);
+        let (ledgers, ledger) = model
+            .read()
+            .as_ref()
+            .map(|s| (s.ledgers.clone(), s.ledger.clone()))
+            .unwrap_or_default();
+
+        let picker = (!ledgers.is_empty()).then(|| {
+            Select::new()
+                .selected_item(ledger.as_ref().map_or(String::new(), |l| l.name.clone()))
+                .children(ledgers.iter().map(|l| {
+                    let (model, id) = (model.clone(), l.id.clone());
+                    let shown = ledger.as_ref().is_some_and(|s| s.id == l.id);
+                    MenuItem::new()
+                        .selected(shown)
+                        .on_press(move |_| model.select(&id))
+                        .child(if l.leads {
+                            l.name.clone()
+                        } else {
+                            format!("{} (a member)", l.name)
+                        })
+                        .into_element()
+                }))
+        });
+        let header = rect()
+            .horizontal()
+            .width(Size::fill())
+            .padding((8., 12.))
+            .spacing(12.)
+            .cross_align(Alignment::center())
+            .child(
+                label()
+                    .font_size(18.)
+                    .font_weight(FontWeight::SEMI_BOLD)
+                    .text("Rigatonn admin"),
+            )
+            .maybe_child(picker)
+            .child(
+                Btn::new("New ledger…")
+                    .text()
+                    .on_press(move |()| founding.set(true)),
+            );
+
+        let labels: Vec<String> = SECTIONS.iter().map(|s| s.to_string()).collect();
+        let content: Element = match (founding() || ledgers.is_empty(), section()) {
+            (true, _) => scrolled(NewLedger {
+                can_cancel: !ledgers.is_empty(),
+                on_done: EventHandler::new(move |()| {
+                    founding.set(false);
+                    section.set(0);
+                }),
+            }),
+            (false, 0) => programs::ProgramsScreen.into(),
+            (false, 1) => scrolled(ledger::LedgerScreen),
+            (false, 2) => scrolled(models::ModelsScreen),
+            (false, _) => scrolled(peers::PeersScreen),
+        };
+        rect()
+            .expanded()
+            .content(Content::flex())
+            .child(header)
+            .child(tab_bar(&p, &labels, section(), move |i| {
+                founding.set(false);
+                section.set(i);
+            }))
+            .child(
+                rect()
+                    .width(Size::fill())
+                    .height(Size::flex(1.))
+                    .child(content),
+            )
+    }
+}
+
+/// A page of cards, centred and scrolling.
+fn scrolled(content: impl Into<Element>) -> Element {
+    ScrollView::new()
+        .width(Size::fill())
+        .height(Size::fill())
+        .child(
+            rect()
+                .width(Size::fill())
+                .cross_align(Alignment::center())
+                .child(
+                    rect()
+                        .width(Size::fill())
+                        .max_width(Size::px(760.))
+                        .padding(16.)
+                        .spacing(16.)
+                        .child(content),
+                ),
+        )
+        .into()
+}
+
+/// Founds a ledger: all it takes is a name.
+#[derive(PartialEq)]
+struct NewLedger {
+    can_cancel: bool,
+    on_done: EventHandler<()>,
+}
+
+impl Component for NewLedger {
+    fn render(&self) -> impl IntoElement {
+        let p = use_palette();
+        let model = use_model();
+        let name = use_state(String::new);
+        let mut busy = use_state(|| false);
+        let mut problem = use_state(|| None::<String>);
+        let found = {
+            let (model, on_done) = (model.clone(), self.on_done.clone());
+            move |()| {
+                let (model, on_done) = (model.clone(), on_done.clone());
+                busy.set(true);
+                problem.set(None);
+                spawn(async move {
+                    let founded = model.admin.found(name.peek().clone()).await;
+                    busy.set(false);
+                    match founded {
+                        Ok(id) => {
+                            model.select(&id);
+                            on_done.call(());
+                        }
+                        Err(err) => problem.set(Some(err)),
+                    }
+                });
+            }
+        };
+        let on_done = self.on_done.clone();
+        card(&p)
+            .child(title("New ledger"))
+            .child(small(
+                "This device leads it, as its only member until it adds others. It starts \
+                 with a state module that counts entries by kind, and a schema, a view and a \
+                 report to write before they're published.",
+                p.text_muted,
+            ))
+            .child(
+                Field::new(name)
+                    .label("Its name".to_string())
+                    .enabled(!busy())
+                    .on_submit({
+                        let mut found = found.clone();
+                        move |_: String| found(())
+                    }),
+            )
+            .maybe_child(failure(&p, problem.read().clone()))
+            .child(
+                button_row()
+                    .child(
+                        Btn::new(if busy() { "Compiling…" } else { "Found it" })
+                            .enabled(!busy())
+                            .on_press(found),
+                    )
+                    .maybe(self.can_cancel, |row| {
+                        row.child(
+                            Btn::new("Cancel")
+                                .text()
+                                .on_press(move |()| on_done.call(())),
+                        )
+                    }),
+            )
+    }
+}
