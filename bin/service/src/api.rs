@@ -21,7 +21,7 @@ use axum::{
     http::{HeaderMap, Method},
 };
 use rigatonn::Role;
-use rigatonn_common::{entry::EntryOutput, form::FormSchema};
+use rigatonn_common::{entry::EntryOutput, schema::EntrySchema};
 use rigatonn_serve::{
     ApiError,
     ledgers::{
@@ -211,18 +211,18 @@ pub async fn form(
     Path(ledger): Path<String>,
     method: Method,
     headers: HeaderMap,
-) -> Result<Json<Option<FormSchema>>, ApiError> {
+) -> Result<Json<Option<EntrySchema>>, ApiError> {
     caller(&state, &method, &headers)?.reaches(&state, &ledger, false)?;
     let schema = state
         .peer
         .with_env(&ledger, move |env| {
             let Some(mut session) = env
-                .form_session()
+                .schema_session()
                 .map_err(rigatonn_serve::ledgers::run_error)?
             else {
                 return Ok(None);
             };
-            Ok(session.form_schema().ok())
+            Ok(session.schema().ok())
         })
         .await?;
     Ok(Json(schema))
@@ -303,7 +303,7 @@ pub async fn new_ledger(
     if let Some(forms) = made.forms {
         state
             .peer
-            .set_module(&ledger.id, Role::Forms, Some(forms))
+            .set_module(&ledger.id, Role::Schema, Some(forms))
             .await?;
         ledger = ledger_output(&*state.peer.ledger(&ledger.id)?);
     }
@@ -396,7 +396,7 @@ pub async fn change_state(
     if let Some(forms) = made.forms {
         response.version = state
             .peer
-            .set_module(&ledger, Role::Forms, Some(forms))
+            .set_module(&ledger, Role::Schema, Some(forms))
             .await?;
     }
     Ok(Json(response))
@@ -484,7 +484,7 @@ pub async fn list_views(
 }
 
 #[derive(Deserialize)]
-pub struct ViewRequest {
+pub struct ReportRequest {
     id: String,
     ledger: String,
     /// for a new view: one of the views its ledger's config names, by its name, rather than a
@@ -511,7 +511,7 @@ pub async fn put_view(
     State(state): S,
     method: Method,
     headers: HeaderMap,
-    Json(request): Json<ViewRequest>,
+    Json(request): Json<ReportRequest>,
 ) -> Result<Json<View>, ApiError> {
     let caller = dashboard(&state, &method, &headers)?;
     caller.reaches(&state, &request.ledger, false)?;
@@ -522,7 +522,7 @@ pub async fn put_view(
                 .peer
                 .ledger(&request.ledger)?
                 .config()
-                .view(&name)
+                .report(&name)
                 .is_none()
             {
                 return Err(ApiError::not_found(format!(

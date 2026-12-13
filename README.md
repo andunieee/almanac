@@ -28,11 +28,11 @@ answer HTTP requests, and forms, which describe the entries the state module tak
 | `bin/server`       | `rigatonn_server`      | a self-hosted peer, with an HTTP API and views for whoever its admins let in            |
 | `bin/service`      | `rigatonn_service`     | a hosted peer for many users, who pay for what they use (see its README)                |
 | `bin/entries`      | `rigatonn_entries`     | a desktop app to look at, add and edit a ledger's entries                               |
-| `wasm/sdk`         | `rigatonn_wasm_shared` | the modules' side: host calls, `ui_app!`, `view_app!`, `form_app!`                      |
+| `wasm/sdk`         | `rigatonn_wasm_shared` | the modules' side: host calls, `view_app!`, `report_app!`, `schema_app!`                      |
 | `wasm/states`      | `state_*`              | example state modules: `counter`, `shop`, `expenses`                                    |
 | `wasm/uis`         | `ui_*`                 | example UIs: `counter`, `shop`, `expense_report`, `expense_stats`                       |
 | `wasm/views`       | `view_*`               | example views: `expense_report`                                                         |
-| `wasm/forms`       | `forms_*`              | example forms: `shop`                                                                   |
+| `wasm/schemas`       | `forms_*`              | example forms: `shop`                                                                   |
 
 ## A new ledger with a new state module, from scratch
 
@@ -228,7 +228,7 @@ use rigatonn_wasm_shared::{
         Action, EntryRequest, EntryValues, Handler, Map, Outbox, Ui, Value, add_entry, button,
         cel, column, input, json, text,
     },
-    ui_app,
+    view_app,
 };
 
 fn total() -> i64 {
@@ -238,7 +238,7 @@ fn total() -> i64 {
 #[derive(Default)]
 struct TallyUi;
 
-ui_app!(TallyUi);
+view_app!(TallyUi);
 
 impl Ui for TallyUi {
     fn hello(&mut self, out: &mut Outbox, _signals: &Map<String, Value>) {
@@ -289,7 +289,7 @@ Item: ⟨⟩ (#item)
 2. A UI runs in a long-lived instance of its own, so it can keep view state (a cart, a selected
    tab) in memory. A ledger can have several, to show the same state different ways; `ui
    <name>` picks one, and the app switches between them.
-3. `ui_app!` exports `init` and the handlers: `ui_hello` (a renderer connected), `ui_action`
+3. `view_app!` exports `init` and the handlers: `ui_hello` (a renderer connected), `ui_action`
    (the user did something), `ui_state_changed` (entries came in) and `ui_entry` (what became of
    an entry the UI asked for).
 4. Handlers can read the state but not change it. `add_entry` asks the host for an entry, which

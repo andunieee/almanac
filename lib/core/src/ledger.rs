@@ -4,7 +4,7 @@
 //! founder, whose key the ledger's id is made from), so a chain of them proves itself: anyone
 //! holding it can check that the config is the leader's, and follow it. The leader picks the state
 //! module everybody runs (which builds the ledger's state from its entries) and the modules that
-//! show the state and ask for entries (UIs, views and forms), who the members are (only they sync
+//! show the state and ask for entries (views, reports and its schema), who the members are (only they sync
 //! the ledger) and what they're called, and the rule that says who may write what. Every peer
 //! enforces the rule on every version, so they all reach the same state from the same log. It
 //! also has the Rust the modules were written in, for the members to read, and the models the
@@ -67,19 +67,20 @@ pub struct Source {
 /// to every member.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Dictation {
-    /// what puts what's said into a UI, with the account's `model`
+    /// what puts what's said into a view, with the account's `model`
     pub chat: Account,
     /// what turns what's said into text, with the account's `model`; without one, dictation is
     /// only typed
     pub speech: Option<Account>,
 }
 
-/// Which of a config's modules besides its state module: a UI or a view, by name, or its forms.
+/// Which of a config's modules besides its state module: a view or a report, by name, or its
+/// schema.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Role {
-    Ui(String),
     View(String),
-    Forms,
+    Report(String),
+    Schema,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -97,15 +98,15 @@ pub struct Config {
     /// the build of the state module everybody runs over the entries, which builds the ledger's
     /// state from them: its WASM is fetched from any member that has it
     pub state: ModuleHash,
-    /// [hypereffect](https://andunieee.github.io/hypereffect/) UIs of the state, which may ask
-    /// for entries (see [`crate::UiSession`])
-    pub uis: Vec<Module>,
-    /// read-only views of the state and the entries, which answer HTTP requests (see
-    /// [`crate::ViewHost`])
+    /// [hypereffect](https://andunieee.github.io/hypereffect/) views of the state, which the apps
+    /// show and which may ask for entries (see [`crate::ViewSession`])
     pub views: Vec<Module>,
+    /// read-only reports of the state and the entries, which answer HTTP requests (see
+    /// [`crate::ReportHost`])
+    pub reports: Vec<Module>,
     /// what describes the entries the state module takes and suggests values for them, for apps
-    /// that edit entries themselves (see [`rigatonn_common::form`])
-    pub forms: Option<ModuleHash>,
+    /// that edit entries themselves (see [`rigatonn_common::schema`])
+    pub schema: Option<ModuleHash>,
     /// who syncs the ledger, the leader among them, by the names the leader gave them
     pub members: Vec<Member>,
     /// a CEL expression: whether a version may be in effect (see [`Rule`])
@@ -152,9 +153,9 @@ impl Serialize for Config {
         s.serialize_field("name", &self.name)?;
         s.serialize_field("leader", serde_bytes::Bytes::new(&self.leader))?;
         s.serialize_field("state", &self.state)?;
-        s.serialize_field("uis", &self.uis)?;
         s.serialize_field("views", &self.views)?;
-        s.serialize_field("forms", &self.forms)?;
+        s.serialize_field("reports", &self.reports)?;
+        s.serialize_field("schema", &self.schema)?;
         s.serialize_field("members", &self.members)?;
         s.serialize_field("rule", &self.rule)?;
         match later {
@@ -192,9 +193,9 @@ impl Config {
             name: name.trim().to_string(),
             leader: founder.key,
             state,
-            uis: Vec::new(),
             views: Vec::new(),
-            forms: None,
+            reports: Vec::new(),
+            schema: None,
             members: vec![founder],
             rule: DEFAULT_RULE.into(),
             format: CONFIG_FORMAT,
@@ -217,8 +218,8 @@ impl Config {
     /// The modules it names, which its members need the WASM of.
     pub fn modules(&self) -> Vec<ModuleHash> {
         let mut modules = vec![self.state];
-        modules.extend(self.uis.iter().chain(&self.views).map(|m| m.module));
-        modules.extend(self.forms);
+        modules.extend(self.views.iter().chain(&self.reports).map(|m| m.module));
+        modules.extend(self.schema);
         modules.sort();
         modules.dedup();
         modules
@@ -227,12 +228,12 @@ impl Config {
     /// Names `module` for `role`, in place of what was there, or takes what's there out.
     pub fn set_module(&mut self, role: &Role, module: Option<ModuleHash>) {
         let (modules, name) = match role {
-            Role::Forms => {
-                self.forms = module;
+            Role::Schema => {
+                self.schema = module;
                 return;
             }
-            Role::Ui(name) => (&mut self.uis, name),
             Role::View(name) => (&mut self.views, name),
+            Role::Report(name) => (&mut self.reports, name),
         };
         let name = name.trim();
         match (modules.iter_mut().find(|m| m.name == name), module) {
@@ -245,14 +246,14 @@ impl Config {
         }
     }
 
-    /// The UI called `name`.
-    pub fn ui(&self, name: &str) -> Option<&Module> {
-        self.uis.iter().find(|m| m.name == name)
-    }
-
     /// The view called `name`.
     pub fn view(&self, name: &str) -> Option<&Module> {
         self.views.iter().find(|m| m.name == name)
+    }
+
+    /// The report called `name`.
+    pub fn report(&self, name: &str) -> Option<&Module> {
+        self.reports.iter().find(|m| m.name == name)
     }
 
     /// Whether it builds the state as `other` does: the same state module, over the entries the
@@ -267,7 +268,7 @@ impl Config {
 
     /// Why the config can't be a ledger's next one, if it can't.
     pub fn check(&self) -> Result<(), String> {
-        for (what, modules) in [("UI", &self.uis), ("view", &self.views)] {
+        for (what, modules) in [("view", &self.views), ("report", &self.reports)] {
             for (i, module) in modules.iter().enumerate() {
                 if module.name.trim().is_empty() {
                     return Err(format!("a {what} has no name"));
@@ -622,9 +623,9 @@ mod tests {
         #[serde(with = "serde_bytes")]
         leader: [u8; 32],
         state: ModuleHash,
-        uis: &'a [Module],
         views: &'a [Module],
-        forms: Option<ModuleHash>,
+        reports: &'a [Module],
+        schema: Option<ModuleHash>,
         members: &'a [Member],
         rule: &'a str,
         #[serde(skip_serializing_if = "is_zero")]
@@ -645,9 +646,9 @@ mod tests {
             name: &c.name,
             leader: c.leader,
             state: c.state,
-            uis: &c.uis,
             views: &c.views,
-            forms: c.forms,
+            reports: &c.reports,
+            schema: c.schema,
             members: &c.members,
             rule: &c.rule,
             format: c.format,

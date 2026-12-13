@@ -1,5 +1,5 @@
 //! A counter: `increase` and `decrease` entries change it by their `amount`, 1 if they have
-//! none. Its UI is the `counter` UI example.
+//! none. Its view is the `counter` view example.
 
 use rigatonn_common::{entry::FromValue, key::KeyPart, key_path};
 use rigatonn_wasm_shared::{

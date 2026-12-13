@@ -1,11 +1,11 @@
 mod author;
 mod ids;
 mod ledger;
+mod report;
 mod run;
 mod store;
 mod store_mem;
 pub mod sync;
-mod ui;
 mod view;
 
 #[cfg(feature = "backend-libmdbx")]
@@ -19,6 +19,7 @@ pub use ledger::{
     CONFIG_FORMAT, Config, DEFAULT_RULE, Dictation, InvalidConfig, Member, Module, Role, Rule,
     SignedConfig, Source, extends, take_over, verify_chain,
 };
+pub use report::{DEFAULT_REPORT_FUEL, ReportError, ReportHost, ReportModule, ReportSource};
 pub use run::{
     ApplyReport, DEFAULT_FUEL_PER_ENTRY, DEFAULT_MAX_MEMORY, DEFAULT_MAX_SNAPSHOTS,
     DEFAULT_SNAPSHOT_INTERVAL, Impact, Modules, Query, RawEntry, RunEnvironment, RunError,
@@ -26,8 +27,7 @@ pub use run::{
 };
 pub use store::{ReadTxn, Row, Store, Table, WriteTxn};
 pub use store_mem::MemStore;
-pub use ui::{UiError, UiOutput, UiSession, entry_values};
-pub use view::{DEFAULT_VIEW_FUEL, ViewError, ViewHost, ViewModule, ViewSource};
+pub use view::{ViewError, ViewOutput, ViewSession, entry_values};
 
 #[cfg(feature = "backend-libmdbx")]
 pub use store_mdbx::MdbxStore;

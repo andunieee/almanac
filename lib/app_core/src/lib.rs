@@ -1,12 +1,12 @@
 //! Everything the Rigatonn app does, behind the interface its UI calls. It holds any number of
 //! ledgers (logs their members share, which the state module each one runs builds its state from):
 //! founded here with a state module from a file, or joined from a member, which brings the WASM of
-//! the modules it names along. It runs one of the selected ledger's UIs, resolving the
+//! the modules it names along. It runs one of the selected ledger's views, resolving the
 //! hypereffect elements it sends into widgets for the app to draw,
 //! keeps every ledger in sync with its other members, and changes the configs of those this
 //! device leads. The UI draws [`AppView`]s and the other views, and reports what the user does
 //! with [`RigatonnApp::input`] and the rest. What the user says can be put into the state module's
-//! UI by a model, with [`RigatonnApp::dictate`], when the ledger's leader lends one for it.
+//! view by a model, with [`RigatonnApp::dictate`], when the ledger's leader lends one for it.
 
 pub mod dictate;
 mod engine;
@@ -21,7 +21,7 @@ pub use engine::Engine;
 pub use hypereffect;
 pub use rigatonn::Role;
 pub use rigatonn_llm as llm;
-pub use view::{Input, UiView, Widget};
+pub use view::{Input, ViewTree, Widget};
 
 use iroh::PublicKey;
 use peers::{PeerBook, SourceKind};
@@ -29,7 +29,7 @@ use rigatonn::{
     LedgerId, Member, Modules, Query, RedbStore, Rule, RunError, entry_values, now_secs,
 };
 use rigatonn_common::entry::{EntryId, PeerPrefix, StoredEntry};
-use rigatonn_common::{rmp_json, ui::EntryValues};
+use rigatonn_common::{rmp_json, view::EntryValues};
 use rigatonn_node::{
     library::lock,
     net::{self, Host},
@@ -37,8 +37,8 @@ use rigatonn_node::{
 
 pub type Library = rigatonn_node::Library<RedbStore>;
 pub type Ledger = rigatonn_node::Ledger<RedbStore>;
-/// The UI of a state module the app runs.
-pub type LedgerUi = Engine<RedbStore>;
+/// The view of a state module the app runs.
+pub type LedgerEngine = Engine<RedbStore>;
 use std::{
     collections::HashSet,
     future::Future,
@@ -92,14 +92,14 @@ pub struct AppView {
     /// the selected ledger's name and id, if there's any
     pub ledger: Option<String>,
     pub ledger_id: Option<String>,
-    /// the UI of it that runs, by name, if it has any
-    pub ui_name: Option<String>,
-    /// its UIs, to switch between
-    pub uis: Vec<String>,
+    /// the view of it that runs, by name, if it has any
+    pub view_name: Option<String>,
+    /// its views, to switch between
+    pub views: Vec<String>,
     /// why the state module halted, if it did: its state stops right before an entry it can't apply
     pub halted: Option<String>,
     /// the state module's elements
-    pub ui: UiView,
+    pub tree: ViewTree,
     /// what went wrong lately, if anything
     pub status: String,
     /// its leader lends a model to take dictation with
@@ -117,12 +117,12 @@ pub struct LedgerView {
     /// the first 16 hex digits of the hash of the state module members run over its
     /// entries, which builds its state
     pub state: String,
-    /// its UIs, by name
-    pub uis: Vec<String>,
-    /// its views, by name, which answer HTTP requests
+    /// its views, by name
     pub views: Vec<String>,
-    /// it has forms, which describe its entries for apps that edit them themselves
-    pub forms: bool,
+    /// its reports, by name, which answer HTTP requests
+    pub reports: Vec<String>,
+    /// it has a schema, which describes its entries for apps that edit them themselves
+    pub schema: bool,
     /// bytes of WASM of its modules
     pub size: u64,
     pub selected: bool,
@@ -310,11 +310,11 @@ impl Host for AppHost {
     }
 }
 
-/// The selected ledger, and one of its UIs running.
+/// The selected ledger, and one of its views running.
 struct Current {
     ledger: Arc<Ledger>,
-    /// the UI that runs, if it has any
-    ui: Option<String>,
+    /// the view that runs, if it has any
+    view: Option<String>,
     engine: Arc<Engine<RedbStore>>,
 }
 
@@ -360,37 +360,41 @@ impl Shared {
             .ok_or_else(|| failed("There's no ledger."))
     }
 
-    /// Runs a ledger's UI called `ui` (or else its first), dropping the one running, or
+    /// Runs a ledger's view called `view` (or else its first), dropping the one running, or
     /// nothing.
-    fn select(self: &Arc<Self>, ledger: Option<Arc<Ledger>>, ui: Option<String>) {
+    fn select(self: &Arc<Self>, ledger: Option<Arc<Ledger>>, view: Option<String>) {
         let current = ledger.map(|ledger| {
             let id = ledger.id;
             let config = ledger.config();
-            let ui = ui
-                .filter(|ui| config.ui(ui).is_some())
-                .or_else(|| config.uis.first().map(|ui| ui.name.clone()));
+            let view = view
+                .filter(|view| config.view(view).is_some())
+                .or_else(|| config.views.first().map(|view| view.name.clone()));
             let node = self.node.cmd_tx.clone();
             let listener = self.listener.clone();
             let engine = Engine::start(
                 ledger.env.clone(),
-                ui.clone(),
+                view.clone(),
                 move || {
                     node.send(net::Cmd::Sync { ledger: Some(id) }).ok();
                 },
                 move || listener.changed(),
             );
-            let selected = match &ui {
-                Some(ui) => format!("{}\n{ui}", id.to_hex()),
+            let selected = match &view {
+                Some(view) => format!("{}\n{view}", id.to_hex()),
                 None => id.to_hex(),
             };
             std::fs::write(self.data_dir.join("selected"), selected).ok();
-            Current { ledger, ui, engine }
+            Current {
+                ledger,
+                view,
+                engine,
+            }
         });
         *lock(&self.current) = current;
         self.set_status("");
     }
 
-    /// The state of `state module` changed besides through its UI: it redraws, and peers hear.
+    /// The state of `state module` changed besides through its view: it redraws, and peers hear.
     fn changed_entries(&self, ledger: &LedgerId, local: bool) {
         if let Some((current, engine)) = self.current()
             && current.id == *ledger
@@ -429,7 +433,7 @@ impl Shared {
         Ok(report.failed.len())
     }
 
-    /// The config of a ledger this device leads changed: peers hear, and its UI restarts.
+    /// The config of a ledger this device leads changed: peers hear, and its view restarts.
     fn changed_config(self: &Arc<Self>, id: &LedgerId) {
         self.cmd(net::Cmd::LedgersChanged).ok();
         self.reconfigured(id);
@@ -468,15 +472,15 @@ impl Shared {
             .unwrap_or_default()
     }
 
-    /// A ledger's config changed: its UI may run another module, or another rule.
+    /// A ledger's config changed: its view may run another module, or another rule.
     fn reconfigured(self: &Arc<Self>, id: &LedgerId) {
         let current = lock(&self.current)
             .as_ref()
-            .map(|c| (c.ledger.clone(), c.ui.clone()));
-        if let Some((current, ui)) = current
+            .map(|c| (c.ledger.clone(), c.view.clone()));
+        if let Some((current, view)) = current
             && current.id == *id
         {
-            self.select(Some(current), ui);
+            self.select(Some(current), view);
         }
     }
 }
@@ -487,7 +491,7 @@ pub struct RigatonnApp {
 
 impl RigatonnApp {
     /// Opens the app's data (under `data_dir`, or the platform's place for it), and starts the
-    /// UI of the selected ledger's state module and the sync node. The device goes by `device_name`
+    /// view of the selected ledger's state module and the sync node. The device goes by `device_name`
     /// until it's renamed.
     /// With `bluetooth`, peers nearby are reached over Bluetooth too, when the build has it
     /// (on Android, blew must have the JVM, with the permissions granted).
@@ -539,16 +543,16 @@ impl RigatonnApp {
             listener,
         });
 
-        // the ledger's id, and the UI's name on the next line
+        // the ledger's id, and the view's name on the next line
         let selected = std::fs::read_to_string(data_dir.join("selected")).unwrap_or_default();
         let mut selected = selected.lines();
         let ledger = selected
             .next()
             .and_then(|s| s.trim().parse::<LedgerId>().ok())
             .and_then(|id| library.get(&id));
-        let ui = selected.next().map(String::from);
+        let view = selected.next().map(String::from);
         match ledger {
-            Some(ledger) => shared.select(Some(ledger), ui),
+            Some(ledger) => shared.select(Some(ledger), view),
             None => shared.select(library.list().into_iter().next(), None),
         }
 
@@ -569,10 +573,10 @@ impl RigatonnApp {
     pub fn view(&self) -> AppView {
         let current = lock(&self.shared.current)
             .as_ref()
-            .map(|c| (c.ledger.clone(), c.ui.clone(), c.engine.clone()));
+            .map(|c| (c.ledger.clone(), c.view.clone(), c.engine.clone()));
         match current {
-            Some((ledger, ui_name, engine)) => {
-                let (ui, status) = engine.view();
+            Some((ledger, view_name, engine)) => {
+                let (tree, status) = engine.view();
                 let own = lock(&self.shared.status).clone();
                 let halted = ledger.env().halted().ok().flatten().map(|(id, why)| {
                     format!(
@@ -585,10 +589,10 @@ impl RigatonnApp {
                 AppView {
                     ledger: Some(ledger.name()),
                     ledger_id: Some(ledger.id.to_hex()),
-                    ui_name,
-                    uis: ledger.env().uis(),
+                    view_name,
+                    views: ledger.env().views(),
                     halted,
-                    ui,
+                    tree,
                     status: if own.is_empty() { status } else { own },
                     speech: dictation.as_ref().is_some_and(|d| d.speech.is_some()),
                     dictation: dictation.is_some(),
@@ -597,10 +601,10 @@ impl RigatonnApp {
             None => AppView {
                 ledger: None,
                 ledger_id: None,
-                ui_name: None,
-                uis: Vec::new(),
+                view_name: None,
+                views: Vec::new(),
                 halted: None,
-                ui: UiView {
+                tree: ViewTree {
                     root: Vec::new(),
                     elements: Default::default(),
                 },
@@ -613,8 +617,8 @@ impl RigatonnApp {
         }
     }
 
-    /// The UI of the selected ledger that runs, to draw as it is.
-    pub fn ledger_ui(&self) -> Option<Arc<LedgerUi>> {
+    /// The view of the selected ledger that runs, to draw as it is.
+    pub fn view_engine(&self) -> Option<Arc<LedgerEngine>> {
         self.shared.current().map(|(_, engine)| engine)
     }
 
@@ -630,20 +634,20 @@ impl RigatonnApp {
             .collect()
     }
 
-    /// Opens a ledger, with its first UI.
+    /// Opens a ledger, with its first view.
     pub fn select_ledger(&self, id: String) -> Result<(), AppError> {
         let ledger = self.ledger(&id)?;
         self.shared.select(Some(ledger), None);
         Ok(())
     }
 
-    /// Opens a ledger with its UI called `ui`.
-    pub fn select_ui(&self, id: String, ui: String) -> Result<(), AppError> {
+    /// Opens a ledger with its view called `view`.
+    pub fn select_view(&self, id: String, view: String) -> Result<(), AppError> {
         let ledger = self.ledger(&id)?;
-        if ledger.config().ui(&ui).is_none() {
-            return Err(failed(format!("The ledger has no UI called {ui}.")));
+        if ledger.config().view(&view).is_none() {
+            return Err(failed(format!("The ledger has no view called {view}.")));
         }
-        self.shared.select(Some(ledger), Some(ui));
+        self.shared.select(Some(ledger), Some(view));
         Ok(())
     }
 
@@ -684,7 +688,7 @@ impl RigatonnApp {
         wasm: Option<Vec<u8>>,
     ) -> Result<(), AppError> {
         let id = parse_ledger(&id)?;
-        if let Role::Ui(name) | Role::View(name) = &role
+        if let Role::View(name) | Role::Report(name) = &role
             && name.trim().is_empty()
         {
             return Err(failed("It needs a name."));
@@ -980,7 +984,7 @@ impl RigatonnApp {
 
     // dictation
 
-    /// Has the model put what the user said into the UI that runs: filled in
+    /// Has the model put what the user said into the view that runs: filled in
     /// for them to check and submit, or added, as `mode` says. The view changes as it goes. Returns
     /// what the model says it did.
     pub fn dictate(
@@ -1286,9 +1290,9 @@ impl RigatonnApp {
             short: ledger.id.short(),
             name: ledger.name(),
             state: config.state.short(),
-            uis: names(&config.uis),
             views: names(&config.views),
-            forms: config.forms.is_some(),
+            reports: names(&config.reports),
+            schema: config.schema.is_some(),
             size: modules.values().map(|w| w.len() as u64).sum(),
             selected,
             entries,

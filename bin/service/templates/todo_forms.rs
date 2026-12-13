@@ -2,20 +2,20 @@
 //! themselves.
 
 use rigatonn_wasm_shared::{
-    form::{Form, FormSchema, KeyForm, KindForm},
-    form_app,
+    form::{Form, EntrySchema, KeySchema, KindSchema},
+    schema_app,
 };
 
 struct Entries;
 
-impl Form for Entries {
-    fn schema() -> FormSchema {
-        let by_id = |kind: &str| KindForm::new(kind).key(KeyForm::new("id").required());
-        FormSchema {
+impl Schema for Entries {
+    fn schema() -> EntrySchema {
+        let by_id = |kind: &str| KindSchema::new(kind).key(KeySchema::new("id").required());
+        EntrySchema {
             kinds: vec![
                 by_id("task")
-                    .key(KeyForm::new("title").required())
-                    .key(KeyForm::new("due")),
+                    .key(KeySchema::new("title").required())
+                    .key(KeySchema::new("due")),
                 by_id("done"),
                 by_id("reopen"),
                 by_id("drop"),
@@ -24,4 +24,4 @@ impl Form for Entries {
     }
 }
 
-form_app!(Entries);
+schema_app!(Entries);

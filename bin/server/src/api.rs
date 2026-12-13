@@ -20,7 +20,7 @@ use std::{path::PathBuf, sync::Arc};
 pub(crate) struct AppState {
     pub(crate) data_dir: PathBuf,
     pub(crate) settings: Arc<settings::Store>,
-    pub(crate) views: Arc<rigatonn_serve::views::Views>,
+    pub(crate) reports: Arc<rigatonn_serve::reports::Reports>,
     /// where the dashboard answers over HTTP, on the same host
     pub(crate) admin_port: u16,
     /// the ledgers it holds, and its node

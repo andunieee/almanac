@@ -3,7 +3,7 @@
 //! founded and set up from the admin app. On top:
 //!
 //! - an HTTP API (see `api`), for other programs, with the API keys its admins make;
-//! - views (see `views`): pages at `/v/<view>` that publish what the ledgers hold, open to
+//! - reports (see `reports`): pages at `/v/<report>` that publish what the ledgers hold, open to
 //!   anyone or to some users, built in or wasm modules;
 //! - a dashboard (see `dashboard`), a hyperb app where its admins set all that up, kept in
 //!   `<data dir>/server.json` (see `settings`).
@@ -21,8 +21,8 @@ use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 mod api;
 mod assets;
 mod dashboard;
+mod reports;
 mod settings;
-mod views;
 mod web;
 
 #[derive(Deserialize)]
@@ -110,7 +110,9 @@ async fn main() -> anyhow::Result<()> {
 
     let state = Arc::new(api::AppState {
         settings: Arc::new(settings::Store::open(&data_dir)?),
-        views: Arc::new(rigatonn_serve::views::Views::new(&data_dir.join("views"))?),
+        reports: Arc::new(rigatonn_serve::reports::Reports::new(
+            &data_dir.join("views"),
+        )?),
         admin_port: settings.admin_port,
         peer: rigatonn_serve::ledgers::Peer {
             library,
@@ -187,15 +189,15 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/{ledger}/entries", get(api::entries))
         .route(
             "/v/{id}",
-            any(views::root).layer(DefaultBodyLimit::max(views::MAX_BODY)),
+            any(reports::root).layer(DefaultBodyLimit::max(reports::MAX_BODY)),
         )
         .route(
             "/v/{id}/",
-            any(views::root).layer(DefaultBodyLimit::max(views::MAX_BODY)),
+            any(reports::root).layer(DefaultBodyLimit::max(reports::MAX_BODY)),
         )
         .route(
             "/v/{id}/{*path}",
-            any(views::under).layer(DefaultBodyLimit::max(views::MAX_BODY)),
+            any(reports::under).layer(DefaultBodyLimit::max(reports::MAX_BODY)),
         )
         .with_state(state);
 

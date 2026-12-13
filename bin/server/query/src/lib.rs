@@ -8,7 +8,6 @@ use serde::Deserialize;
 use serde_json::Value;
 use wasm_bindgen::prelude::wasm_bindgen;
 
-mod ask;
 
 #[wasm_bindgen(start)]
 pub fn start() {
@@ -19,9 +18,6 @@ pub fn start() {
 #[derive(Clone, Debug, Default, Deserialize)]
 struct Catalog {
     title: String,
-    /// which built-in view this is: `query` or `ask`
-    #[serde(default)]
-    kind: String,
     ledgers: Vec<LedgerInfo>,
 }
 
@@ -95,24 +91,14 @@ fn App() -> impl IntoView {
         }
     });
 
-    let asking = move || {
-        catalog
-            .get()
-            .and_then(Result::ok)
-            .is_some_and(|c| c.kind == "ask")
-    };
-
     view! {
-        <main class:wide=asking>
+        <main>
             <h1>{title}</h1>
             {move || match catalog.get() {
                 None => view! { <p class="muted">"Loading…"</p> }.into_any(),
                 Some(Err(err)) => view! { <p class="error">{err}</p> }.into_any(),
                 Some(Ok(catalog)) if catalog.ledgers.is_empty() => {
                     view! { <p class="muted">"There are no ledgers to query here."</p> }.into_any()
-                }
-                Some(Ok(catalog)) if catalog.kind == "ask" => {
-                    view! { <ask::Ask ledgers=catalog.ledgers/> }.into_any()
                 }
                 Some(Ok(_)) => view! {
                     <div class="pickers">

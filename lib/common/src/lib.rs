@@ -2,10 +2,10 @@
 pub mod key;
 pub mod ai;
 pub mod entry;
-pub mod form;
+pub mod report;
 pub mod rmp_json;
+pub mod schema;
 pub mod state;
-pub mod ui;
 pub mod value;
 pub mod view;
 

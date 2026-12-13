@@ -1,10 +1,10 @@
-//! The whole loop with the counter example (`just test-ui`): its UI sends its elements, buttons
-//! fire actions that become entries, and the UI redraws for the state they changed.
+//! The whole loop with the counter example (`just test-views`): its view sends its elements, buttons
+//! fire actions that become entries, and the view redraws for the state they changed.
 
 use rigatonn::{Author, MemStore, Module, ModuleHash, RunEnvironment, testing::ledger_where};
 use rigatonn_app_core::{
     Engine, Input, Widget,
-    testing::{state, ui},
+    testing::{state, view},
 };
 use std::{
     sync::{
@@ -62,10 +62,14 @@ fn wait_for(engine: &Engine<MemStore>, text: &str) -> bool {
 
 #[test]
 fn counter_round_trip() {
-    let (wasm, ui) = (state("counter"), ui("counter"));
+    let (wasm, view) = (state("counter"), view("counter"));
     let author = Author::from_secret([1; 32]);
-    let chain = ledger_where(&author, &wasm, |c| c.uis.push(Module::new("Counter", &ui)));
-    let modules = [&wasm, &ui].map(|w| (ModuleHash::of(w), w.clone())).into();
+    let chain = ledger_where(&author, &wasm, |c| {
+        c.views.push(Module::new("Counter", &view))
+    });
+    let modules = [&wasm, &view]
+        .map(|w| (ModuleHash::of(w), w.clone()))
+        .into();
     let env = RunEnvironment::<MemStore>::join(std::path::Path::new(""), &modules, author, chain)
         .unwrap();
     let env = Arc::new(Mutex::new(env));
@@ -85,7 +89,7 @@ fn counter_round_trip() {
 
     assert!(shows(&engine, "Count: 0"));
 
-    // an action the UI turns into an entry, then redraws for
+    // an action the view turns into an entry, then redraws for
     engine.input(&id(&engine, "+ 1", button), Input::Press);
     assert!(wait_for(&engine, "Count: 1"));
     assert_eq!(local_changes.load(Ordering::SeqCst), 1);
@@ -99,11 +103,11 @@ fn counter_round_trip() {
     engine.input(&id(&engine, "+ 5", button), Input::Press);
     assert!(wait_for(&engine, "Count: 6"));
 
-    // a local patch: the renderer handles it without the UI
+    // a local patch: the renderer handles it without the view
     engine.input(&id(&engine, "Reset amount", button), Input::Press);
     id(&engine, "+ 1", button);
 
-    // an entry the state module rejects comes back to the UI
+    // an entry the state module rejects comes back to the view
     engine.input(
         &amount,
         Input::Text {

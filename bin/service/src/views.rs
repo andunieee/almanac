@@ -16,7 +16,7 @@ use axum::{
     http::{HeaderMap, Method, StatusCode, Uri},
     response::{IntoResponse, Response},
 };
-use rigatonn_serve::views::{self as served, ledger_of};
+use rigatonn_serve::reports::{self as served, ledger_of};
 use std::sync::Arc;
 
 /// Whether `id` can be a view's address: lowercase letters, digits and dashes, 2 to 40 of them,
@@ -165,7 +165,7 @@ async fn wasm_view(
     state: Arc<AppState>,
     view: View,
     module: Module,
-    request: rigatonn_common::view::ViewRequest,
+    request: rigatonn_common::report::ReportRequest,
 ) -> Response {
     let run = tokio::task::spawn_blocking(move || {
         let Some(ledger) = ledger_of(&state.peer.library, &view.ledger) else {

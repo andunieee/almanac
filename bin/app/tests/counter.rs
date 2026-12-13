@@ -1,4 +1,4 @@
-//! The UI with a ledger running the counter example (`just test-app`), headless: what it draws comes from Rust,
+//! The app with a ledger running the counter example (`just test-app`), headless: what it draws comes from Rust,
 //! and clicks and typing go back to it. With `SNAPSHOTS` set to a folder, each screen is saved
 //! there as a PNG too.
 
@@ -77,19 +77,12 @@ fn snapshot(test: &mut TestingRunner, name: &str) {
 
 #[test]
 fn counts_through_rust() {
-    // where the SDK writing modules takes is, if `just wasm-sdk` built it
-    let sdk = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/wasm-sdk");
-    let has_sdk = sdk.join("externs").exists();
-    if has_sdk {
-        // SAFETY: there are no other threads yet to read the environment
-        unsafe { std::env::set_var("RIGATONN_WASM_SDK", &sdk) };
-    }
     let dir = tempfile::tempdir().unwrap();
     testing::found(
         dir.path(),
         "Score",
         testing::state("counter"),
-        vec![("Counter", testing::ui("counter"))],
+        vec![("Counter", testing::view("counter"))],
     );
     let options = Options {
         data_dir: Some(dir.path().to_string_lossy().into_owned()),
@@ -105,7 +98,7 @@ fn counts_through_rust() {
     test.sync_and_update();
 
     wait_for(&mut test, "Count: 0", false);
-    snapshot(&mut test, "ui");
+    snapshot(&mut test, "view");
     // the state module adds an entry, and redraws for it a moment later
     click(&mut test, "+ 1");
     wait_for(&mut test, "Count: 1", false);
@@ -115,7 +108,7 @@ fn counts_through_rust() {
     click(&mut test, "+ 5");
     wait_for(&mut test, "Count: 6", false);
 
-    // a local patch, without the UI
+    // a local patch, without the view
     click(&mut test, "Reset amount");
     wait_for(&mut test, "+ 1", false);
 

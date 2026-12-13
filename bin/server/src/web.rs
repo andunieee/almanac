@@ -48,7 +48,7 @@ pub(crate) async fn index(
                     }
                 }
                 p { "This server is a peer like the Rigatonn apps: add it in the app by its ticket, and a ledger's leader makes it a member to have it sync the ledger." }
-                p { "Its admins set it up in its dashboard: at " a href="/admin" { "/admin" } " in a web browser, or in any hyperb renderer at " code { "hyperb://<this host>:" (state.admin_port) } ". The views they publish are at " code { "/v/<view>" } "." }
+                p { "Its admins set it up in its dashboard: at " a href="/admin" { "/admin" } " in a web browser, or in any hyperb renderer at " code { "hyperb://<this host>:" (state.admin_port) } ". The reports they publish are at " code { "/v/<report>" } "." }
                 p { "HTTP API, with the header " code { "Authorization: Bearer <an API key>" } " (the dashboard makes them, and " (data_dir) "/server.json keeps them):" }
                 ul {
                     li { code { "GET /api/node" } ": its id and ticket" }

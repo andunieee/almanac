@@ -23,7 +23,7 @@ fn shop() -> &'static [u8] {
 /// The shop example's forms, built once.
 fn shop_forms() -> &'static [u8] {
     static WASM: OnceLock<Vec<u8>> = OnceLock::new();
-    WASM.get_or_init(|| build("forms_shop"))
+    WASM.get_or_init(|| build("schema_shop"))
 }
 
 /// Founds a ledger, Shop, running the shop example with its forms, in `library`.
@@ -32,7 +32,7 @@ fn found_shop(library: &Library, me: &str) -> std::sync::Arc<crate::book::Ledger
     library
         .set_module(
             &ledger.id,
-            &rigatonn::Role::Forms,
+            &rigatonn::Role::Schema,
             Some(shop_forms().to_vec()),
         )
         .unwrap();

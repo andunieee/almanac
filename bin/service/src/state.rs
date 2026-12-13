@@ -1,7 +1,7 @@
 //! What every request and task works with.
 
 use crate::{config::Config, db::Db, jobs::Jobs};
-use rigatonn_serve::{ledgers::Peer, llm::Client, views::Views};
+use rigatonn_serve::{ledgers::Peer, llm::Client, reports::Reports as Views};
 use std::{path::PathBuf, sync::Arc};
 
 pub struct AppState {

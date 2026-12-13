@@ -8,17 +8,17 @@
 
 pub mod agent;
 pub mod compile;
+pub mod reports;
 #[cfg(target_os = "linux")]
 mod sandbox;
 pub mod states;
-pub mod views;
 
 pub use rigatonn_llm as llm;
 
 use agent::{Tooled, blocking};
 use llm::Tool;
 use rigatonn::Store;
-use rigatonn_common::view::EntriesQuery;
+use rigatonn_common::report::EntriesQuery;
 use rigatonn_node::Ledger;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path, sync::Arc};
@@ -162,7 +162,7 @@ pub(crate) async fn read<S: LedgerStore>(
             };
             blocking(move || {
                 let entries =
-                    rigatonn_node::views::entries(&ledger, &query).map_err(|e| e.to_string())?;
+                    rigatonn_node::reports::entries(&ledger, &query).map_err(|e| e.to_string())?;
                 let json: Vec<_> = entries
                     .into_iter()
                     .map(rigatonn_common::entry::entry_to_json)

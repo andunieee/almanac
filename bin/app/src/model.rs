@@ -132,8 +132,8 @@ impl Model {
         self.attempt(|a| rejected(a.update_state(id.into(), wasm)?, "Updated"))
     }
 
-    pub fn select_ui(&self, ledger: &str, ui: &str) -> Option<String> {
-        self.attempt(|a| a.select_ui(ledger.into(), ui.into()))
+    pub fn select_view(&self, ledger: &str, view: &str) -> Option<String> {
+        self.attempt(|a| a.select_view(ledger.into(), view.into()))
     }
 
     /// Names `wasm` for `role`, or takes what's there out.
@@ -208,7 +208,7 @@ impl Model {
             .map_err(|e| e.to_string())
     }
 
-    /// Has the model put what was said into the UI. What it says it did, or what
+    /// Has the model put what was said into the view. What it says it did, or what
     /// went wrong.
     pub async fn dictate(&self, said: &str, mode: DictateMode) -> Result<String, String> {
         let result = self.app.dictate(said.into(), mode).await;

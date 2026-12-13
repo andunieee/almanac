@@ -22,7 +22,7 @@ ble = ["rigatonn_app_core/ble", "dep:blew"]
 rigatonn_app_core = { path = "../../lib/app_core", default-features = false }
 # a version freya-hypereffect works with
 freya = { version = "=0.6.0-alpha.4", features = ["engine"] }
-# draws the ledgers' UIs
+# draws the ledgers' views
 freya-hypereffect = "0.3.2"
 futures-channel = "0.3"
 futures-util = "0.3"

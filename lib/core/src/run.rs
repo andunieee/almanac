@@ -24,8 +24,8 @@ pub const DEFAULT_SNAPSHOT_INTERVAL: u64 = 1000;
 /// Snapshots kept; inserting an entry older than all of them replays the whole log.
 pub const DEFAULT_MAX_SNAPSHOTS: usize = 8;
 
-/// What a state module exports; UIs and forms export their handlers instead of `process` (see
-/// [`crate::UiSession`]).
+/// What a state module exports; views and schemas export their handlers instead of `process` (see
+/// [`crate::ViewSession`]).
 const STATE_EXPORTS: &[&str] = &["memory", "malloc", "init", "process"];
 const BATCH: usize = 1024;
 /// Entries applied per transaction while catching up, which bounds the memory pending writes use.
@@ -76,10 +76,10 @@ pub struct RunEnvironment<S: Store + 'static> {
     pub(crate) engine: Engine,
     /// the state module of the config in effect
     pub(crate) state: Compiled,
-    /// its UIs, by name, in its order
-    pub(crate) uis: Vec<(String, Compiled)>,
+    /// its views, by name, in its order
+    pub(crate) views: Vec<(String, Compiled)>,
     /// what describes its entries
-    pub(crate) forms: Option<Compiled>,
+    pub(crate) schema: Option<Compiled>,
     /// the ledger's configs, oldest first: the last one is in effect
     chain: Vec<SignedConfig>,
     /// its rule
@@ -475,7 +475,7 @@ fn build_linker<S: Store + 'static>(engine: &Engine) -> Result<Linker<WasmData<S
             |_: Caller<'_, WasmData<S>>, _: i32, _: i32| -> wasmtime::Result<()> {
                 // the state must only depend on entries, and processing is replayed at will
                 Err(wasmtime::Error::msg(
-                    "UI messages can only be sent from the UI handlers, not from process",
+                    "view messages can only be sent from the view handlers, not from process",
                 ))
             },
         )
@@ -485,7 +485,7 @@ fn build_linker<S: Store + 'static>(engine: &Engine) -> Result<Linker<WasmData<S
             "ui_add_entry",
             |_: Caller<'_, WasmData<S>>, _: i32, _: i32| -> wasmtime::Result<()> {
                 Err(wasmtime::Error::msg(
-                    "entries can only be asked for from the UI handlers, not from process",
+                    "entries can only be asked for from the view handlers, not from process",
                 ))
             },
         )
@@ -495,7 +495,7 @@ fn build_linker<S: Store + 'static>(engine: &Engine) -> Result<Linker<WasmData<S
             "form_reply",
             |_: Caller<'_, WasmData<S>>, _: i32, _: i32| -> wasmtime::Result<()> {
                 Err(wasmtime::Error::msg(
-                    "forms can only be answered from the form handlers, not from process",
+                    "schemas can only be answered from the schema handlers, not from process",
                 ))
             },
         )
@@ -504,11 +504,11 @@ fn build_linker<S: Store + 'static>(engine: &Engine) -> Result<Linker<WasmData<S
     Ok(linker)
 }
 
-/// The modules of a config the ledger runs, compiled: its state module, UIs and forms.
+/// The modules of a config the ledger runs, compiled: its state module, views and schema.
 struct CompiledConfig {
     state: Compiled,
-    uis: Vec<(String, Compiled)>,
-    forms: Option<Compiled>,
+    views: Vec<(String, Compiled)>,
+    schema: Option<Compiled>,
 }
 
 /// Compiles the modules of `config` the ledger runs, reusing those `compiled` already.
@@ -545,20 +545,20 @@ fn compile_config(
     };
     Ok(CompiledConfig {
         state: one(config.state, "its state module", STATE_EXPORTS)?,
-        uis: config
-            .uis
+        views: config
+            .views
             .iter()
-            .map(|ui| {
-                let what = format!("the UI {}", ui.name);
+            .map(|view| {
+                let what = format!("the view {}", view.name);
                 Ok((
-                    ui.name.clone(),
-                    one(ui.module, &what, crate::ui::UI_EXPORTS)?,
+                    view.name.clone(),
+                    one(view.module, &what, crate::view::VIEW_EXPORTS)?,
                 ))
             })
             .collect::<Result<_, RunError>>()?,
-        forms: config
-            .forms
-            .map(|forms| one(forms, "its forms", crate::ui::FORMS_EXPORTS))
+        schema: config
+            .schema
+            .map(|schema| one(schema, "its schema", crate::view::SCHEMA_EXPORTS))
             .transpose()?,
     })
 }
@@ -877,8 +877,8 @@ impl<S: Store + 'static> RunEnvironment<S> {
         let mut env = RunEnvironment {
             engine,
             state: compiled.state,
-            uis: compiled.uis,
-            forms: compiled.forms,
+            views: compiled.views,
+            schema: compiled.schema,
             rule: Rule::compile(&config.rule),
             chain: Vec::new(),
             linker,
@@ -1016,12 +1016,12 @@ impl<S: Store + 'static> RunEnvironment<S> {
         }
         let config = &chain.last().unwrap().config;
         let compiled: Vec<&Compiled> = std::iter::once(&self.state)
-            .chain(self.uis.iter().map(|(_, ui)| ui))
-            .chain(&self.forms)
+            .chain(self.views.iter().map(|(_, view)| view))
+            .chain(&self.schema)
             .collect();
         let compiled = compile_config(&self.engine, config, &compiled, modules)?;
         let same_state = self.config().same_state(config);
-        (self.state, self.uis, self.forms) = (compiled.state, compiled.uis, compiled.forms);
+        (self.state, self.views, self.schema) = (compiled.state, compiled.views, compiled.schema);
         self.rule = Rule::compile(&config.rule);
         self.save_chain(&chain)?;
         self.chain = chain;
@@ -1038,17 +1038,17 @@ impl<S: Store + 'static> RunEnvironment<S> {
         Ok(Some(self.replay()?))
     }
 
-    /// The modules `config` names that the ledger runs (its state module, UIs and forms, but not
-    /// its views) and aren't compiled here.
+    /// The modules `config` names that the ledger runs (its state module, views and schema, but
+    /// not its reports) and aren't compiled here.
     pub fn missing_modules(&self, config: &Config) -> Vec<ModuleHash> {
         let compiled: Vec<ModuleHash> = std::iter::once(&self.state)
-            .chain(self.uis.iter().map(|(_, ui)| ui))
-            .chain(&self.forms)
+            .chain(self.views.iter().map(|(_, view)| view))
+            .chain(&self.schema)
             .map(|c| c.hash)
             .collect();
         let mut missing: Vec<ModuleHash> = std::iter::once(config.state)
-            .chain(config.uis.iter().map(|ui| ui.module))
-            .chain(config.forms)
+            .chain(config.views.iter().map(|view| view.module))
+            .chain(config.schema)
             .filter(|m| !compiled.contains(m))
             .collect();
         missing.sort();
@@ -2169,20 +2169,20 @@ mod tests {
         for kind in ["a", "b"] {
             leader.add(kind.into(), vec![], None).unwrap();
         }
-        // a view isn't run here, so its WASM isn't needed to name it
-        let view = crate::Module::new("totals", b"a view");
+        // a report isn't run here, so its WASM isn't needed to name it
+        let totals = crate::Module::new("totals", b"a report");
         let report = leader
-            .reconfigure(|c| c.views.push(view.clone()), &Modules::new())
+            .reconfigure(|c| c.reports.push(totals.clone()), &Modules::new())
             .unwrap();
         assert_eq!(report.applied, 0);
-        assert_eq!(leader.config().views, vec![view.clone()]);
+        assert_eq!(leader.config().reports, vec![totals.clone()]);
         assert_eq!(leader.config().modules().len(), 2);
         assert!(leader.missing_modules(leader.config()).is_empty());
         assert_eq!(leader.state_json("c").unwrap(), 2);
         // nor two of them called the same
         assert!(
             leader
-                .reconfigure(|c| c.views.push(view), &Modules::new())
+                .reconfigure(|c| c.reports.push(totals), &Modules::new())
                 .is_err()
         );
 

@@ -4,12 +4,12 @@ wasm_profile := "release"
 # where cargo builds to (it may be configured outside the repo)
 target_dir := `cargo metadata --format-version 1 --no-deps | sed -E 's/.*"target_directory":"([^"]*)".*/\1/'`
 wasm_path := target_dir / wasm_target / wasm_profile / "state_" + example + ".wasm"
-ui_path := target_dir / wasm_target / wasm_profile / "ui_" + example + ".wasm"
+view_path := target_dir / wasm_target / wasm_profile / "view_" + example + ".wasm"
 data_dir := "./tmp/rigatonn-test"
 
-# Build the example's state module and its UI
+# Build the example's state module and its view
 build:
-  cargo build --release -p state_{{example}} -p ui_{{example}} --target {{wasm_target}}
+  cargo build --release -p state_{{example}} -p view_{{example}} --target {{wasm_target}}
 
 build-cli:
   cargo build --release -p rigatonn_cli
@@ -18,26 +18,27 @@ run kind="increase" data="amount=1":
   mkdir -p {{data_dir}}
   cargo run -p rigatonn_cli -- --dir {{data_dir}} --filename {{wasm_path}} entry --kind {{kind}} --data {{data}}
 
-# Run the example's UI in the terminal: prints its elements, reads commands from stdin
-ui: build
+# Run the example's view in the terminal: prints its elements, reads commands from stdin
+view: build
   mkdir -p {{data_dir}}
-  cargo run -p rigatonn_cli -- --dir {{data_dir}} --filename {{wasm_path}} set-ui {{example}} {{ui_path}}
-  cargo run -p rigatonn_cli -- --dir {{data_dir}} ui {{example}}
+  cargo run -p rigatonn_cli -- --dir {{data_dir}} --filename {{wasm_path}} set-view {{example}} {{view_path}}
+  cargo run -p rigatonn_cli -- --dir {{data_dir}} view {{example}}
 
-# Test the UI host, and the app headlessly with the counter example, which the tests build
-test-ui:
+# Test the view host, and the app headlessly with the counter example, which the tests build
+test-views:
   cargo test -p rigatonn -p rigatonn_common -p rigatonn_node
   cargo test -p rigatonn_app_core -p rigatonn_app
 
-# Build every example state module, to found ledgers with, and their UIs and forms, to add to them
+# Build every example state module, to found ledgers with, and their views and schemas, to add to
+# them
 examples:
-  cargo build --release --target {{wasm_target}} $(ls wasm/states | sed 's/^/-p state_/') $(ls wasm/uis | sed 's/^/-p ui_/') $(ls wasm/forms | sed 's/^/-p forms_/')
-  @cd {{target_dir}}/{{wasm_target}}/{{wasm_profile}} && ls state_*.wasm ui_*.wasm forms_*.wasm
+  cargo build --release --target {{wasm_target}} $(ls wasm/states | sed 's/^/-p state_/') $(ls wasm/views | sed 's/^/-p view_/') $(ls wasm/schemas | sed 's/^/-p schema_/')
+  @cd {{target_dir}}/{{wasm_target}}/{{wasm_profile}} && ls state_*.wasm view_*.wasm schema_*.wasm
 
-# Build every example view, to add to ledgers or publish on a server from its dashboard
-views:
-  cargo build --release --target {{wasm_target}} $(ls wasm/views | sed 's/^/-p view_/')
-  @ls {{target_dir}}/{{wasm_target}}/{{wasm_profile}}/view_*.wasm
+# Build every example report, to add to ledgers or publish on a server from its dashboard
+reports:
+  cargo build --release --target {{wasm_target}} $(ls wasm/reports | sed 's/^/-p report_/')
+  @ls {{target_dir}}/{{wasm_target}}/{{wasm_profile}}/report_*.wasm
 
 # Run the desktop app (its data under DATA_DIR, if set)
 run-app:
@@ -52,18 +53,18 @@ build-android:
   cd bin/app/android && ./gradlew assembleDebug -Pabis={{android_abis}}
   @echo "APK: {{apk}}"
 
-# Copy the example state modules, UIs and forms to every connected device's Download folder, to
-# pick them in the app: `counter.wasm`, `counter-ui.wasm`, `shop-forms.wasm`…
+# Copy the example state modules, views and schemas to every connected device's Download folder,
+# to pick them in the app: `counter.wasm`, `counter-view.wasm`, `shop-schema.wasm`…
 push-examples: examples
   #!/usr/bin/env bash
   set -euo pipefail
   for d in $(adb devices | awk 'NR > 1 && $2 == "device" {print $1}'); do
-    for wasm in {{target_dir}}/{{wasm_target}}/{{wasm_profile}}/{state,ui,forms}_*.wasm; do
+    for wasm in {{target_dir}}/{{wasm_target}}/{{wasm_profile}}/{state,view,schema}_*.wasm; do
       name=$(basename "$wasm" .wasm)
       case "$name" in
         state_*) name=${name#state_} ;;
-        ui_*) name=${name#ui_}-ui ;;
-        forms_*) name=${name#forms_}-forms ;;
+        view_*) name=${name#view_}-view ;;
+        schema_*) name=${name#schema_}-schema ;;
       esac
       adb -s "$d" push "$wasm" "/sdcard/Download/$name.wasm"
     done
@@ -130,9 +131,10 @@ server-web:
     -e 's#("", "pkg", "hyperb-web", "hyperb-web_bg")#("/admin", "pkg", "hyperb-web", "hyperb-web_bg")#' "$out/admin/index.html"
   ls -R "$out" | head -20
 
-# Build the SDK servers compile views and state modules with (the ones a model writes): the wasm32
-# rlibs of wasm_shared and its dependencies, the proc-macros they use, the crates modules may
-# name, and the rustc that built them. The admin app embeds it, so build this before it.
+# Build the SDK modules are compiled with (by the admin app, and by the service, where a model
+# writes them): the wasm32 rlibs of wasm_shared and its dependencies, the proc-macros they use,
+# the crates modules may name, and the rustc that built them. The admin app embeds it, so build
+# this before it.
 wasm-sdk out="target/wasm-sdk":
   #!/usr/bin/env bash
   set -euo pipefail

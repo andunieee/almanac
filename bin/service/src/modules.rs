@@ -132,7 +132,7 @@ pub async fn make(state: &AppState, caller: &Caller, from: From) -> Result<Made,
                 .get(&module)
                 .cloned()
                 .ok_or_else(|| ApiError::internal("the state module is missing"))?;
-            let forms = config.forms.and_then(|forms| modules.get(&forms).cloned());
+            let forms = config.schema.and_then(|forms| modules.get(&forms).cloned());
             let source = state
                 .db
                 .source(caller.user.id, &module.to_hex())

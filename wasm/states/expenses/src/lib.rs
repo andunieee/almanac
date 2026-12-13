@@ -1,7 +1,7 @@
 //! Shared expenses: every `expense` entry, kept two ways. Each month's expenses in order, for a
 //! report of what was spent on each category and what each person paid; and totals, overall, by
-//! category and by who paid, for numbers that don't need going through them. Its UIs are the
-//! `expense_report` and `expense_stats` UI examples.
+//! category and by who paid, for numbers that don't need going through them. Its views are the
+//! `expense_report` and `expense_stats` view examples.
 
 use rigatonn_common::{key::KeyPart, key_path, value};
 use rmpv::Value;

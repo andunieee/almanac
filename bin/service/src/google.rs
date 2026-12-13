@@ -19,7 +19,7 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use rigatonn_common::entry::{from_hex, to_hex};
-use rigatonn_serve::{ApiError, random_hex, same, views::cookie};
+use rigatonn_serve::{ApiError, random_hex, reports::cookie, same};
 use serde::Deserialize;
 use std::{sync::Arc, time::Duration};
 

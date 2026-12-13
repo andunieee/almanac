@@ -1,5 +1,5 @@
 //! The pages the server serves from what `just server-web` built into `web/`, embedded in its
-//! binary: the dashboard's web renderer (`web/admin`), and the query view's app (`web/query`).
+//! binary: the dashboard's web renderer (`web/admin`), and the query report's app (`web/query`).
 
 use axum::response::Response;
 

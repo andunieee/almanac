@@ -1,5 +1,5 @@
 //! What the server's admins set up, kept in `<data dir>/server.json`: who may administer it,
-//! the users views can be open to, the API keys, and the views. The dashboard changes it; it's
+//! the users reports can be open to, the API keys, and the reports. The dashboard changes it; it's
 //! plain JSON, so it can be edited by hand while the server is stopped.
 
 use argon2::{
@@ -16,8 +16,8 @@ use std::{
     },
 };
 
-/// The built-in views, which can be turned off but not deleted: their ids, and what they are.
-pub const BUILTIN_VIEWS: &[(&str, &str)] = &[(
+/// The built-in reports, which can be turned off but not deleted: their ids, and what they are.
+pub const BUILTIN_REPORTS: &[(&str, &str)] = &[(
     "query",
     "Browse the ledgers' states and entries, and query them",
 )];
@@ -31,9 +31,9 @@ pub struct Settings {
     pub users: Vec<User>,
     #[serde(default)]
     pub api_keys: Vec<ApiKey>,
-    #[serde(default)]
-    pub views: Vec<View>,
-    /// signs the cookies of users who signed in to views
+    #[serde(default, alias = "views")]
+    pub reports: Vec<Report>,
+    /// signs the cookies of users who signed in to reports
     #[serde(default)]
     pub secret: String,
 }
@@ -69,16 +69,16 @@ pub struct ApiKey {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct View {
+pub struct Report {
     /// where it's served: `/v/<id>`
     pub id: String,
-    /// what it is: a built-in view's id, or a wasm module's
-    pub kind: ViewKind,
+    /// what it is: a built-in report's id, or a wasm module's
+    pub kind: ReportKind,
     #[serde(default)]
     pub enabled: bool,
     #[serde(default)]
     pub title: String,
-    /// the ledger it reads, by id; built-in views may read every one
+    /// the ledger it reads, by id; built-in reports may read every one
     #[serde(default)]
     pub ledger: Option<String>,
     /// its own settings, which it reads
@@ -102,19 +102,19 @@ fn default_session_days() -> u32 {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
-pub enum ViewKind {
+pub enum ReportKind {
     Builtin(String),
     /// the hash of its module, kept in `<data dir>/views/<hash>.wasm`
     Wasm(String),
-    /// one of the views its ledger's config names, by its name, which its leader keeps
+    /// one of the reports its ledger's config names, by its name, which its leader keeps
     Ledger(String),
 }
 
-impl View {
+impl Report {
     pub fn builtin(&self) -> Option<&str> {
         match &self.kind {
-            ViewKind::Builtin(id) => Some(id),
-            ViewKind::Wasm(_) | ViewKind::Ledger(_) => None,
+            ReportKind::Builtin(id) => Some(id),
+            ReportKind::Wasm(_) | ReportKind::Ledger(_) => None,
         }
     }
 
@@ -127,8 +127,8 @@ impl View {
     }
 }
 
-/// Whether `id` can be a view's: lowercase letters, digits and dashes, not too long.
-pub fn valid_view_id(id: &str) -> bool {
+/// Whether `id` can be a report's: lowercase letters, digits and dashes, not too long.
+pub fn valid_report_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 40
         && id
@@ -164,7 +164,7 @@ pub struct Store {
 }
 
 impl Store {
-    /// Reads the settings, making up what's missing: the secret, the built-in views, and an
+    /// Reads the settings, making up what's missing: the secret, the built-in reports, and an
     /// API key (the one in `api.key`, which earlier versions kept, if there is one).
     pub fn open(data_dir: &Path) -> anyhow::Result<Self> {
         let path = data_dir.join("server.json");
@@ -177,19 +177,19 @@ impl Store {
         if settings.secret.is_empty() {
             settings.secret = random_hex(32);
         }
-        // built-in views there are no more of (`ask`) go
-        settings.views.retain(|v| {
+        // built-in reports there are no more of (`ask`) go
+        settings.reports.retain(|v| {
             v.builtin()
-                .is_none_or(|b| BUILTIN_VIEWS.iter().any(|(id, _)| *id == b))
+                .is_none_or(|b| BUILTIN_REPORTS.iter().any(|(id, _)| *id == b))
         });
-        for (at, (id, _)) in BUILTIN_VIEWS.iter().enumerate() {
-            if !settings.views.iter().any(|v| v.builtin() == Some(id)) {
+        for (at, (id, _)) in BUILTIN_REPORTS.iter().enumerate() {
+            if !settings.reports.iter().any(|v| v.builtin() == Some(id)) {
                 // first, in their order
-                settings.views.insert(
-                    at.min(settings.views.len()),
-                    View {
+                settings.reports.insert(
+                    at.min(settings.reports.len()),
+                    Report {
                         id: id.to_string(),
-                        kind: ViewKind::Builtin(id.to_string()),
+                        kind: ReportKind::Builtin(id.to_string()),
                         enabled: false,
                         title: String::new(),
                         ledger: None,
@@ -279,8 +279,8 @@ mod tests {
         let store = Store::open(dir.path()).unwrap();
         let settings = store.get();
         assert_eq!(settings.api_keys[0].key, "abc");
-        assert_eq!(settings.views[0].builtin(), Some("query"));
-        assert!(!settings.views[0].enabled && settings.secret.len() == 64);
+        assert_eq!(settings.reports[0].builtin(), Some("query"));
+        assert!(!settings.reports[0].enabled && settings.secret.len() == 64);
 
         store
             .change(|s| {
@@ -296,6 +296,6 @@ mod tests {
         assert_eq!(reopened.secret, settings.secret);
         assert!(verify_password(&reopened.users[0].password, "pw"));
         assert!(!verify_password(&reopened.users[0].password, "nope"));
-        assert_eq!(reopened.views.len(), BUILTIN_VIEWS.len());
+        assert_eq!(reopened.reports.len(), BUILTIN_REPORTS.len());
     }
 }

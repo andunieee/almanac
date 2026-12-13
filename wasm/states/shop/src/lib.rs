@@ -1,6 +1,6 @@
 //! A shop: `item` entries add an item with a `name` and a `price` (in cents), and `sale` entries
-//! sell some of them (`item` values, `{id, quantity}`), for what was `actual_paid`. Its UI is the
-//! `shop` UI example, and its forms the `shop` forms example.
+//! sell some of them (`item` values, `{id, quantity}`), for what was `actual_paid`. Its view is the
+//! `shop` view example, and its schema the `shop` schema example.
 
 use rigatonn_common::{key::KeyPart, key_path, value};
 use rmpv::Value;
@@ -17,7 +17,7 @@ struct State {
     sales: Vec<Sale>,
     items: Vec<Item>,
     next_item: u32,
-    /// how many sales there are, so the UI can read the last few without reading them all
+    /// how many sales there are, so the view can read the last few without reading them all
     sale_count: u32,
     /// revenue of all sales, in cents
     revenue_total: u64,

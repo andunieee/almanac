@@ -124,8 +124,8 @@ pub struct Ledger {
     pub version: u64,
     /// the hash of its state module
     pub state: String,
-    /// the names of its views
-    #[serde(default)]
+    /// the names of its views, which its config calls reports
+    #[serde(default, rename = "reports")]
     pub views: Vec<String>,
     pub leader: String,
     pub leads: bool,

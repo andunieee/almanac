@@ -217,7 +217,7 @@ impl<S: Store + Send + 'static> Library<S> {
     }
 
     /// Names the module `wasm` for `role` in a ledger, as its leader, in place of what was there,
-    /// or takes what's there out. Every member runs it from then on (or keeps it, a view).
+    /// or takes what's there out. Every member runs it from then on (or keeps it, a report).
     pub fn set_module(
         &self,
         id: &LedgerId,

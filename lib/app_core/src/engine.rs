@@ -1,10 +1,10 @@
-//! Runs one of a ledger's UIs: its handlers send hypereffect messages that the renderer resolves
+//! Runs one of a ledger's views: its handlers send hypereffect messages that the renderer resolves
 //! into widgets, and the actions the user fires go back to them, and may become entries.
 
-use crate::view::{Input, Renderer, UiView};
+use crate::view::{Input, Renderer, ViewTree};
 use hypereffect::client::{PickedFile, ResolvedTree};
 use hypereffect::{Action, Log, Map, ServerMessage, Value};
-use rigatonn::{RunEnvironment, Store, UiError, UiOutput, UiSession};
+use rigatonn::{RunEnvironment, Store, ViewError, ViewOutput, ViewSession};
 use rigatonn_node::SharedEnv;
 use std::{
     sync::{
@@ -16,9 +16,9 @@ use std::{
     time::Duration,
 };
 
-/// How long state changes are collected before the UI redraws for them.
+/// How long state changes are collected before the view redraws for them.
 const REFRESH_DELAY: Duration = Duration::from_millis(100);
-/// Restarts of a crashed UI before giving up on it.
+/// Restarts of a crashed view before giving up on it.
 const MAX_RESTARTS: u32 = 3;
 
 /// Engines started so far: each counts its revisions from its own place, so two never share one.
@@ -28,8 +28,8 @@ type Callback = Box<dyn Fn() + Send + Sync>;
 
 pub struct Engine<S: Store + 'static> {
     env: SharedEnv<S>,
-    /// the UI it runs, by name; none if the ledger has none
-    ui: Option<String>,
+    /// the view it runs, by name; none if the ledger has none
+    view: Option<String>,
     inner: Mutex<Inner<S>>,
     /// wakes the thread that redraws for state changes
     refresh: mpsc::Sender<()>,
@@ -37,12 +37,12 @@ pub struct Engine<S: Store + 'static> {
     on_local_change: Callback,
     /// called when the view changed on its own (not right after [`Engine::input`])
     on_redraw: Callback,
-    /// goes up whenever the UI sent something to draw
+    /// goes up whenever the view sent something to draw
     revision: AtomicU64,
 }
 
 struct Inner<S: Store + 'static> {
-    session: Option<UiSession<S>>,
+    session: Option<ViewSession<S>>,
     renderer: Renderer,
     /// what went wrong lately, for the user
     status: String,
@@ -50,18 +50,18 @@ struct Inner<S: Store + 'static> {
 }
 
 impl<S: Store + Send + Sync + 'static> Engine<S> {
-    /// Starts the ledger's UI called `ui`, if there's one. The callbacks are called without any
+    /// Starts the ledger's view called `view`, if there's one. The callbacks are called without any
     /// lock held, from whatever thread is around.
     pub fn start(
         env: SharedEnv<S>,
-        ui: Option<String>,
+        view: Option<String>,
         on_local_change: impl Fn() + Send + Sync + 'static,
         on_redraw: impl Fn() + Send + Sync + 'static,
     ) -> Arc<Self> {
         let (refresh, requests) = mpsc::channel();
         let engine = Arc::new(Engine {
             env,
-            ui,
+            view,
             inner: Mutex::new(Inner {
                 session: None,
                 renderer: Renderer::new(),
@@ -75,7 +75,7 @@ impl<S: Store + Send + Sync + 'static> Engine<S> {
         });
         let weak = Arc::downgrade(&engine);
         thread::Builder::new()
-            .name("ui-refresh".into())
+            .name("view-refresh".into())
             .spawn(move || refresh_loop(weak, requests))
             .expect("spawning the refresh thread");
         engine.lock().open_session();
@@ -89,8 +89,8 @@ impl<S: Store + Send + Sync + 'static> Engine<S> {
         }
     }
 
-    /// The UI as it should be drawn now, and what went wrong lately.
-    pub fn view(&self) -> (UiView, String) {
+    /// The view as it should be drawn now, and what went wrong lately.
+    pub fn view(&self) -> (ViewTree, String) {
         let mut inner = self.lock();
         let view = inner.inner.renderer.view();
         (view, inner.inner.status.clone())
@@ -98,7 +98,7 @@ impl<S: Store + Send + Sync + 'static> Engine<S> {
 
     /// Takes what the user did with the element `id`. The view reflects it right away.
     pub fn input(&self, id: &str, input: Input) {
-        // from outside the view (dictation, say): what's drawn changed even if the UI
+        // from outside the view (dictation, say): what's drawn changed even if the view
         // didn't send anything
         self.revision.fetch_add(1, Ordering::Relaxed);
         let mut guard = self.lock();
@@ -123,7 +123,7 @@ impl<S: Store + Send + Sync + 'static> Engine<S> {
     }
 
     /// Runs the handler of element `id` for `event` (`onPress`, `onChange`...), and sends the
-    /// UI the action it fires.
+    /// view the action it fires.
     pub fn act(&self, id: &str, event: &str) {
         let mut guard = self.lock();
         if let Some(action) = guard.inner.renderer.trigger(id, event) {
@@ -131,7 +131,7 @@ impl<S: Store + Send + Sync + 'static> Engine<S> {
         }
     }
 
-    /// The user picked `files` in the file control `id`: the UI hears its `onChange`.
+    /// The user picked `files` in the file control `id`: the view hears its `onChange`.
     pub fn pick_files(&self, id: &str, files: Vec<PickedFile>) {
         let mut guard = self.lock();
         if let Some(action) = guard.inner.renderer.pick_files(id, files) {
@@ -139,23 +139,23 @@ impl<S: Store + Send + Sync + 'static> Engine<S> {
         }
     }
 
-    /// What the UI logged, since the last call.
+    /// What the view logged, since the last call.
     pub fn take_logs(&self) -> Vec<Log> {
         self.lock().inner.renderer.take_logs()
     }
 
-    /// Changes whenever the UI sent something to draw; no other engine's ever is the same.
+    /// Changes whenever the view sent something to draw; no other engine's ever is the same.
     pub fn revision(&self) -> u64 {
         self.revision.load(Ordering::Relaxed)
     }
 
     /// The state may have changed (entries were added here, or arrived from a peer): the
-    /// UI redraws soon, once for everything that changes until then.
+    /// view redraws soon, once for everything that changes until then.
     pub fn state_changed(&self) {
         self.refresh.send(()).ok();
     }
 
-    /// Has the UI redraw for the current state right away.
+    /// Has the view redraw for the current state right away.
     pub fn refresh(&self) {
         self.lock().refresh();
     }
@@ -185,20 +185,20 @@ struct Guard<'a, S: Store + 'static> {
 impl<S: Store + Send + Sync + 'static> Guard<'_, S> {
     fn note(&mut self, message: impl Into<String>) {
         let message = message.into();
-        eprintln!("ui: {message}");
+        eprintln!("view: {message}");
         self.inner.status = message;
     }
 
     fn open_session(&mut self) {
         let engine = self.engine;
-        let Some(ui) = &engine.ui else {
-            return self.note("This ledger has no UI.");
+        let Some(view) = &engine.view else {
+            return self.note("This ledger has no view.");
         };
         let session = engine
             .env
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .ui_session(ui);
+            .view_session(view);
         match session {
             Ok(Some(session)) => {
                 self.inner.session = Some(session);
@@ -207,8 +207,8 @@ impl<S: Store + Send + Sync + 'static> Guard<'_, S> {
                     self.play(output);
                 }
             }
-            Ok(None) => self.note(format!("The ledger has no UI called {ui}.")),
-            Err(err) => self.note(format!("Couldn't start the UI: {err}")),
+            Ok(None) => self.note(format!("The ledger has no view called {view}.")),
+            Err(err) => self.note(format!("Couldn't start the view: {err}")),
         }
     }
 
@@ -221,7 +221,7 @@ impl<S: Store + Send + Sync + 'static> Guard<'_, S> {
     /// Runs `f` with the session and the environment, if there's a session. Crashes end it.
     fn with_session<T>(
         &mut self,
-        f: impl FnOnce(&mut UiSession<S>, &mut RunEnvironment<S>) -> Result<T, UiError>,
+        f: impl FnOnce(&mut ViewSession<S>, &mut RunEnvironment<S>) -> Result<T, ViewError>,
     ) -> Option<T> {
         let result = {
             let engine = self.engine;
@@ -239,7 +239,7 @@ impl<S: Store + Send + Sync + 'static> Guard<'_, S> {
     }
 
     /// Draws what a handler produced, adding the entries it asked for.
-    fn play(&mut self, output: UiOutput) {
+    fn play(&mut self, output: ViewOutput) {
         let mut errors = Vec::new();
         let added = {
             let Inner {
@@ -258,7 +258,7 @@ impl<S: Store + Send + Sync + 'static> Guard<'_, S> {
         };
         self.engine.revision.fetch_add(1, Ordering::Relaxed);
         for diagnostic in self.inner.renderer.take_diagnostics() {
-            eprintln!("ui: bad message from the UI: {diagnostic}");
+            eprintln!("view: bad message from the view: {diagnostic}");
         }
         for err in errors {
             self.note(err);
@@ -282,16 +282,16 @@ impl<S: Store + Send + Sync + 'static> Guard<'_, S> {
     }
 
     /// Starts over with a fresh instance, as the old one's memory can't be trusted.
-    fn crashed(&mut self, err: UiError) {
+    fn crashed(&mut self, err: ViewError) {
         self.inner.session = None;
         self.inner.renderer = Renderer::new();
         self.engine.revision.fetch_add(1, Ordering::Relaxed);
         self.inner.restarts += 1;
         if self.inner.restarts > MAX_RESTARTS {
-            self.note(format!("The UI keeps crashing: {err}"));
+            self.note(format!("The view keeps crashing: {err}"));
             return;
         }
-        self.note(format!("The UI crashed and was restarted: {err}"));
+        self.note(format!("The view crashed and was restarted: {err}"));
         self.open_session();
     }
 }

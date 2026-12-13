@@ -1,95 +1,160 @@
-//! A view's side (see [`rigatonn_common::view`] for the whole picture): a function from a
-//! [`ViewRequest`] to a [`ViewResponse`], exported with [`view_app!`](crate::view_app):
+//! A view's side (see the host's `view` module for the whole picture): a module of its own, which a
+//! ledger's config names besides its state module.
+//!
+//! A view is a [hypereffect](https://andunieee.github.io/hypereffect/) server of the ledger's
+//! state: it implements [`View`] and exports it with [`view_app!`](crate::view_app):
 //!
 //! ```ignore
-//! fn report(request: &ViewRequest) -> ViewResponse {
-//!     let total: i64 = state_get(key_path!("all", "total")).unwrap_or(0);
-//!     ViewResponse::html(format!("<h1>{total}</h1>"))
+//! #[derive(Default)]
+//! struct CounterView;
+//!
+//! impl View for CounterView {
+//!     fn hello(&mut self, out: &mut Outbox, _signals: &Map<String, Value>) {
+//!         // send the signals and elements
+//!     }
+//!     fn action(&mut self, out: &mut Outbox, action: &Action) {
+//!         // react to it, maybe add_entry(...)
+//!     }
 //! }
 //!
-//! rigatonn_wasm_shared::view_app!(report);
+//! rigatonn_wasm_shared::view_app!(CounterView);
 //! ```
 //!
-//! It reads the ledger's state through [`state_get`](crate::state_get), as state modules do, and
-//! entries through [`entries`].
+//! The handlers can read the state but not change it; to change it, they ask for entries with
+//! [`add_entry`], and hear back what became of them in [`View::entry`].
 
-pub use rigatonn_common::view::{EntriesQuery, ViewRequest, ViewResponse};
-use rigatonn_common::{ROW_COUNT_BYTES, entry::Entry};
-use std::alloc::{Layout, dealloc};
+pub use hypereffect::{
+    Action, Element, Handler, Map, Outbox, ServerMessage, Value, cel, json, ui::*,
+};
+pub use rigatonn_common::view::{EntryOutcome, EntryRequest, EntryResult, EntryValues};
 
-#[link(wasm_import_module = "env")]
-unsafe extern "C" {
-    fn view_entries(ptr: *const u8, len: usize) -> *const u8;
-    fn view_respond(ptr: *const u8, len: usize);
+/// A view, for one session with a renderer. A new one is made (with [`Default`]) for
+/// every hello.
+pub trait View: Default {
+    /// The renderer connected: send the initial signals and elements.
+    fn hello(&mut self, out: &mut Outbox, signals: &Map<String, Value>);
+
+    /// The user did something with an action handler. Its contents are user input.
+    fn action(&mut self, out: &mut Outbox, action: &Action);
+
+    /// The state may have changed: entries were added, here or elsewhere.
+    fn state_changed(&mut self, _out: &mut Outbox) {}
+
+    /// What became of an entry asked for with [`add_entry`].
+    fn entry(&mut self, _out: &mut Outbox, _result: &EntryResult) {}
 }
 
-/// The live entries `query` matches, in the order they're applied in.
-pub fn entries(query: &EntriesQuery) -> Result<Vec<Entry>, String> {
-    let encoded = rmp_serde::to_vec_named(query).map_err(|e| e.to_string())?;
-    let ptr = unsafe { view_entries(encoded.as_ptr(), encoded.len()) };
-    if (ptr as isize) <= 0 {
-        return Err("the host couldn't read the entries".into());
-    }
-    // the host allocated `[u32 len][entries]` with our `malloc` and hands ownership to us
-    unsafe {
-        let len_bytes = core::slice::from_raw_parts(ptr, ROW_COUNT_BYTES);
-        let len = u32::from_le_bytes(len_bytes.try_into().unwrap()) as usize;
-        let bytes = core::slice::from_raw_parts(ptr.add(ROW_COUNT_BYTES), len);
-        let result = rmp_serde::from_slice(bytes).map_err(|e| e.to_string());
-        dealloc(
-            ptr as *mut u8,
-            Layout::from_size_align_unchecked(ROW_COUNT_BYTES + len, 1),
-        );
-        result
-    }
+/// Asks the host to add an entry once the current handler returns. What became of it comes
+/// back through [`View::entry`].
+pub fn add_entry(request: &EntryRequest) {
+    let json = serde_json::to_vec(request).expect("entry requests always serialize");
+    unsafe { crate::ui_add_entry(json.as_ptr(), json.len()) }
 }
 
+/// Sends what a handler wrote to the renderer.
 #[doc(hidden)]
-pub fn respond(response: &ViewResponse) {
-    let encoded = rmp_serde::to_vec_named(response).unwrap_or_default();
-    unsafe { view_respond(encoded.as_ptr(), encoded.len()) }
+pub fn flush(out: &mut Outbox) {
+    let lines = out.take();
+    if !lines.is_empty() {
+        unsafe { crate::ui_send(lines.as_ptr(), lines.len()) }
+    }
 }
 
-#[doc(hidden)]
+/// Reads JSON the host passed to an export, and frees its buffer.
+///
 /// # Safety
 ///
-/// `ptr` and `len` must be a buffer the host allocated with our `malloc` for this call.
-pub unsafe fn take(ptr: *mut u8, len: usize) -> Option<ViewRequest> {
+/// `ptr` and `len` must be what the host passed to the export, and be used only once.
+#[doc(hidden)]
+pub unsafe fn take<T: serde::de::DeserializeOwned>(ptr: *mut u8, len: usize) -> Option<T> {
     let bytes = unsafe { core::slice::from_raw_parts(ptr, len) };
-    let parsed = rmp_serde::from_slice(bytes).ok();
+    let parsed = serde_json::from_slice(bytes);
     if len > 0 {
         // the host allocated it with our `malloc`, which uses an alignment of 1
-        unsafe { dealloc(ptr, Layout::from_size_align_unchecked(len, 1)) };
+        unsafe { std::alloc::dealloc(ptr, std::alloc::Layout::from_size_align_unchecked(len, 1)) };
     }
-    parsed
+    match parsed {
+        Ok(value) => Some(value),
+        Err(err) => {
+            let err = format!("bad input from the host: {err}");
+            unsafe { crate::return_err(err.as_ptr(), err.len()) };
+            None
+        }
+    }
 }
 
-/// Exports a function from `&ViewRequest` to `ViewResponse` as the view, with the `init` views
-/// export (which sets up the logger).
+/// Exports a [`View`] as the module's view, with the `init` views export (which sets up the logger).
+/// The host calls:
+///
+/// - `ui_hello(ptr, len)` with the hello's signals as JSON, which starts a new session;
+/// - `ui_action(ptr, len)` with an [`Action`] as JSON;
+/// - `ui_state_changed()`, batched;
+/// - `ui_entry(ptr, len)` with an [`EntryResult`] as JSON.
+///
+/// The buffers are allocated with the module's `malloc` and freed here. Calls before the first
+/// hello are ignored.
 #[macro_export]
 macro_rules! view_app {
-    ($handler:path) => {
+    ($view:ty) => {
         mod __rigatonn_view {
             use super::*;
+            use $crate::view::{Outbox, View, flush, take};
 
             static LOGGER: $crate::logger::Logger = $crate::logger::Logger;
 
             #[unsafe(no_mangle)]
             pub extern "C" fn init() {
                 let _ = $crate::log::set_logger(&LOGGER);
-                $crate::log::set_max_level($crate::log::LevelFilter::Info);
+                $crate::log::set_max_level($crate::log::LevelFilter::Debug);
+            }
+
+            thread_local! {
+                static VIEW: ::std::cell::RefCell<Option<$view>> = const { ::std::cell::RefCell::new(None) };
+            }
+
+            fn with(f: impl FnOnce(&mut $view, &mut Outbox)) {
+                let mut out = Outbox::new();
+                VIEW.with_borrow_mut(|view| {
+                    if let Some(view) = view {
+                        f(view, &mut out)
+                    }
+                });
+                flush(&mut out);
             }
 
             /// # Safety
             ///
             /// `ptr` and `len` must be a buffer the host allocated for this call.
             #[unsafe(no_mangle)]
-            pub unsafe extern "C" fn view(ptr: *mut u8, len: usize) {
-                let response = match unsafe { $crate::view::take(ptr, len) } {
-                    Some(request) => $handler(&request),
-                    None => $crate::view::ViewResponse::text("Bad request").status(400),
-                };
-                $crate::view::respond(&response);
+            pub unsafe extern "C" fn ui_hello(ptr: *mut u8, len: usize) {
+                let signals = unsafe { take(ptr, len) }.unwrap_or_default();
+                VIEW.set(Some(<$view>::default()));
+                with(|view, out| View::hello(view, out, &signals));
+            }
+
+            /// # Safety
+            ///
+            /// `ptr` and `len` must be a buffer the host allocated for this call.
+            #[unsafe(no_mangle)]
+            pub unsafe extern "C" fn ui_action(ptr: *mut u8, len: usize) {
+                if let Some(action) = unsafe { take(ptr, len) } {
+                    with(|view, out| View::action(view, out, &action));
+                }
+            }
+
+            #[unsafe(no_mangle)]
+            pub extern "C" fn ui_state_changed() {
+                with(|view, out| View::state_changed(view, out));
+            }
+
+            /// # Safety
+            ///
+            /// `ptr` and `len` must be a buffer the host allocated for this call.
+            #[unsafe(no_mangle)]
+            pub unsafe extern "C" fn ui_entry(ptr: *mut u8, len: usize) {
+                if let Some(result) = unsafe { take(ptr, len) } {
+                    with(|view, out| View::entry(view, out, &result));
+                }
             }
         }
     };

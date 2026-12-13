@@ -1,7 +1,7 @@
-//! The state module's hypereffect elements resolved into plain widgets, for the UI to draw.
+//! The state module's hypereffect elements resolved into plain widgets, for the view to draw.
 //!
 //! A [`Renderer`] keeps the element tree and signals (in a [`Client`], which evaluates the
-//! expressions) and hands out [`UiView`]s: every attribute resolved, invisible elements left
+//! expressions) and hands out [`ViewTree`]s: every attribute resolved, invisible elements left
 //! out, so the toolkit only has to draw what it's given. What the user does comes back to
 //! [`Renderer::input`] with the element's id: bound controls write their signal, and handlers
 //! run, which may fire an [`Action`] for the state module.
@@ -12,12 +12,12 @@ use std::collections::HashMap;
 
 /// What to draw: the root's children, and every visible element by id.
 #[derive(Clone, Debug, PartialEq)]
-pub struct UiView {
+pub struct ViewTree {
     pub root: Vec<String>,
     pub elements: HashMap<String, Widget>,
 }
 
-/// One element. Children are ids into [`UiView::elements`]; variants, gaps and alignments are
+/// One element. Children are ids into [`ViewTree::elements`]; variants, gaps and alignments are
 /// the protocol's names for them (`primary`, `between`, ...).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Widget {
@@ -117,7 +117,7 @@ pub enum Widget {
         enabled: bool,
     },
     /// reports [`Input::Slide`]
-    /// asks for files; UIs get no content from them, as they only hear actions
+    /// asks for files; views get no content from them, as they only hear actions
     File {
         label: Option<String>,
         enabled: bool,
@@ -216,13 +216,13 @@ impl Renderer {
     }
 
     /// Runs the handler of element `id` for `event` (`onPress`, `onChange`...). Returns the
-    /// action to send the UI, if that fired one.
+    /// action to send the view, if that fired one.
     pub fn trigger(&mut self, id: &str, event: &str) -> Option<Action> {
         action_of(&self.client.trigger(id, event)?)
     }
 
     /// The user picked `files` in the file control `id`. Returns the action of its `onChange`,
-    /// if it has one: the UI only hears that, not the files' content.
+    /// if it has one: the view only hears that, not the files' content.
     pub fn pick_files(&mut self, id: &str, files: Vec<PickedFile>) -> Option<Action> {
         self.client
             .pick_files(id, files)
@@ -289,7 +289,7 @@ impl Renderer {
     }
 
     /// Everything as it should be drawn now.
-    pub fn view(&mut self) -> UiView {
+    pub fn view(&mut self) -> ViewTree {
         self.client.take_changes();
         let ids: Vec<String> = self.client.children(None).to_vec();
         let mut elements = HashMap::new();
@@ -301,7 +301,7 @@ impl Renderer {
         let client = &self.client;
         self.local.retain(|id, _| client.contains(id));
         self.drafts.retain(|id, _| client.contains(id));
-        UiView { root, elements }
+        ViewTree { root, elements }
     }
 
     fn visible(&self, ids: &[String]) -> Vec<String> {

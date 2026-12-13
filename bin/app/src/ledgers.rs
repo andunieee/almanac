@@ -1,6 +1,6 @@
 //! The ledgers this device holds, which their members share. Each has its own entries, synced
 //! with its other members, and a leader who picks the state module everybody runs over them (which
-//! builds its state) and the modules that show it (UIs, views, forms), who the members are (and
+//! builds its state) and the modules that show it (views, reports, its schema), who the members are (and
 //! what they're called), and the rule that says who may write what. Only the leader changes
 //! those; everyone else follows.
 
@@ -42,7 +42,7 @@ impl Component for LedgersScreen {
             let failed = model.found_ledger(name.peek().clone(), wasm);
             if failed.is_none() {
                 picked.set(None);
-                nav.show_ui();
+                nav.show_view();
             }
             problem.set(failed);
         };
@@ -174,7 +174,7 @@ impl Component for LedgerCard {
                         let (model, id) = (model.clone(), id.clone());
                         el.child(Btn::new("Open").text().on_press(move |()| {
                             problem.set(model.select_ledger(&id));
-                            nav.show_ui();
+                            nav.show_view();
                         }))
                     })
                     .maybe(ledger.leads, |el| {
@@ -279,16 +279,16 @@ impl Component for LedgerCard {
             ))
             .child(small(
                 [
-                    match ledger.uis.as_slice() {
-                        [] => "No UI".to_string(),
-                        uis => format!("UIs: {}", uis.join(", ")),
-                    },
                     match ledger.views.as_slice() {
-                        [] => String::new(),
-                        views => format!("views: {}", views.join(", ")),
+                        [] => "No view".to_string(),
+                        views => format!("Views: {}", views.join(", ")),
                     },
-                    if ledger.forms {
-                        "forms".into()
+                    match ledger.reports.as_slice() {
+                        [] => String::new(),
+                        reports => format!("reports: {}", reports.join(", ")),
+                    },
+                    if ledger.schema {
+                        "schema".into()
                     } else {
                         String::new()
                     },
@@ -332,8 +332,8 @@ impl Component for LedgerCard {
     }
 }
 
-/// The modules a ledger names besides its state module, as its leader sees them: UIs and views can
-/// be added (from a file, named), replaced or taken out, and so can its forms.
+/// The modules a ledger names besides its state module, as its leader sees them: views and reports
+/// can be added (from a file, named), replaced or taken out, and so can its schema.
 #[derive(PartialEq)]
 struct Modules(LedgerView);
 
@@ -342,14 +342,14 @@ impl Component for Modules {
         let p = use_palette();
         let model = use_model();
         let mut problem = use_state(|| None::<String>);
-        // a UI or view picked to add, being named: whether it's a UI, and its WASM
+        // a view or report picked to add, being named: whether it's a view, and its WASM
         let mut adding = use_state(|| None::<(bool, Vec<u8>)>);
         let mut name = use_state(String::new);
         let ledger = &self.0;
         let id = ledger.id.clone();
 
-        // picks a file for `role`, or to add a UI or a view if there's no role yet
-        let pick = |role: Option<Role>, ui: bool| {
+        // picks a file for `role`, or to add a view or a report if there's no role yet
+        let pick = |role: Option<Role>, view: bool| {
             let (model, id) = (model.clone(), id.clone());
             move |()| {
                 let (model, id, role) = (model.clone(), id.clone(), role.clone());
@@ -359,7 +359,7 @@ impl Component for Modules {
                             Some(role) => problem.set(model.set_module(&id, role, Some(wasm))),
                             None => {
                                 name.set(program_name(&file));
-                                adding.set(Some((ui, wasm)));
+                                adding.set(Some((view, wasm)));
                                 problem.set(None);
                             }
                         }
@@ -386,11 +386,15 @@ impl Component for Modules {
         let add = {
             let (model, id) = (model.clone(), id.clone());
             move |()| {
-                let Some((ui, wasm)) = adding.peek().clone() else {
+                let Some((view, wasm)) = adding.peek().clone() else {
                     return;
                 };
                 let name = name.peek().clone();
-                let role = if ui { Role::Ui(name) } else { Role::View(name) };
+                let role = if view {
+                    Role::View(name)
+                } else {
+                    Role::Report(name)
+                };
                 let failed = model.set_module(&id, role, Some(wasm));
                 if failed.is_none() {
                     adding.set(None);
@@ -404,38 +408,38 @@ impl Component for Modules {
             .spacing(6.)
             .children(
                 ledger
-                    .uis
-                    .iter()
-                    .map(|ui| row(Role::Ui(ui.clone()), format!("UI {ui}"))),
-            )
-            .children(
-                ledger
                     .views
                     .iter()
                     .map(|view| row(Role::View(view.clone()), format!("View {view}"))),
             )
-            .maybe(ledger.forms, |el| {
-                el.child(row(Role::Forms, "Forms".into()))
+            .children(
+                ledger
+                    .reports
+                    .iter()
+                    .map(|report| row(Role::Report(report.clone()), format!("Report {report}"))),
+            )
+            .maybe(ledger.schema, |el| {
+                el.child(row(Role::Schema, "Schema".into()))
             })
             .child(
                 button_row()
-                    .child(Btn::new("Add a UI…").text().on_press(pick(None, true)))
-                    .child(Btn::new("Add a view…").text().on_press(pick(None, false)))
-                    .maybe(!ledger.forms, |el| {
+                    .child(Btn::new("Add a view…").text().on_press(pick(None, true)))
+                    .child(Btn::new("Add a report…").text().on_press(pick(None, false)))
+                    .maybe(!ledger.schema, |el| {
                         el.child(
-                            Btn::new("Add forms…")
+                            Btn::new("Add a schema…")
                                 .text()
-                                .on_press(pick(Some(Role::Forms), false)),
+                                .on_press(pick(Some(Role::Schema), false)),
                         )
                     }),
             )
-            .map(adding.read().clone(), |el, (ui, _)| {
+            .map(adding.read().clone(), |el, (view, _)| {
                 el.child(
                     Field::new(name).label(
-                        if ui {
-                            "The UI's name"
-                        } else {
+                        if view {
                             "The view's name"
+                        } else {
+                            "The report's name"
                         }
                         .to_string(),
                     ),

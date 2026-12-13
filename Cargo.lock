@@ -3034,16 +3034,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "forms_shop"
-version = "0.1.0"
-dependencies = [
- "rigatonn_common",
- "rigatonn_wasm_shared",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "freya"
 version = "0.6.0-alpha.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7480,6 +7470,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 
 [[package]]
+name = "report_expense_report"
+version = "0.1.0"
+dependencies = [
+ "rigatonn_common",
+ "rigatonn_wasm_shared",
+ "serde",
+]
+
+[[package]]
 name = "reqwest"
 version = "0.12.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8132,6 +8131,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "91c1b7e4904c873ef0710c1f407dde2e6287de2bebc1bbbf7d430bb7cbffd939"
 dependencies = [
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "schema_shop"
+version = "0.1.0"
+dependencies = [
+ "rigatonn_common",
+ "rigatonn_wasm_shared",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -9561,48 +9570,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ui_counter"
-version = "0.1.0"
-dependencies = [
- "log",
- "rigatonn_common",
- "rigatonn_wasm_shared",
-]
-
-[[package]]
-name = "ui_expense_report"
-version = "0.1.0"
-dependencies = [
- "log",
- "rigatonn_common",
- "rigatonn_wasm_shared",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "ui_expense_stats"
-version = "0.1.0"
-dependencies = [
- "log",
- "rigatonn_common",
- "rigatonn_wasm_shared",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "ui_shop"
-version = "0.1.0"
-dependencies = [
- "log",
- "rigatonn_common",
- "rigatonn_wasm_shared",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "unicase"
 version = "2.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9777,12 +9744,45 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
+name = "view_counter"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "rigatonn_common",
+ "rigatonn_wasm_shared",
+]
+
+[[package]]
 name = "view_expense_report"
 version = "0.1.0"
 dependencies = [
+ "log",
  "rigatonn_common",
  "rigatonn_wasm_shared",
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "view_expense_stats"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "rigatonn_common",
+ "rigatonn_wasm_shared",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "view_shop"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "rigatonn_common",
+ "rigatonn_wasm_shared",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

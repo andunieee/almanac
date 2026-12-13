@@ -1,13 +1,13 @@
 //! Dictation with the counter example, against a provider that answers what it's scripted to:
-//! the model's calls work the state module's UI as the user would, entries come of its presses, and
-//! the model reads the UI as it is afterwards.
+//! the model's calls work the state module's view as the user would, entries come of its presses, and
+//! the model reads the view as it is afterwards.
 
 use rigatonn::{Author, MemStore, Module, ModuleHash, RunEnvironment, testing::ledger_where};
 use rigatonn_app_core::{
     DictateMode, Engine,
     dictate::dictate,
     llm::{Client, Provider, Wire},
-    testing::{state, ui},
+    testing::{state, view},
 };
 use serde_json::{Value, json};
 use std::{
@@ -82,10 +82,14 @@ fn calls(calls: &[(&str, Value)]) -> Value {
 }
 
 fn counter() -> Arc<Engine<MemStore>> {
-    let (wasm, ui) = (state("counter"), ui("counter"));
+    let (wasm, view) = (state("counter"), view("counter"));
     let author = Author::from_secret([1; 32]);
-    let chain = ledger_where(&author, &wasm, |c| c.uis.push(Module::new("Counter", &ui)));
-    let modules = [&wasm, &ui].map(|w| (ModuleHash::of(w), w.clone())).into();
+    let chain = ledger_where(&author, &wasm, |c| {
+        c.views.push(Module::new("Counter", &view))
+    });
+    let modules = [&wasm, &view]
+        .map(|w| (ModuleHash::of(w), w.clone()))
+        .into();
     let env = RunEnvironment::<MemStore>::join(std::path::Path::new(""), &modules, author, chain)
         .unwrap();
     Engine::start(
@@ -130,7 +134,7 @@ fn results(request: &Value) -> Vec<String> {
 }
 
 #[test]
-fn the_model_adds_through_the_ui() {
+fn the_model_adds_through_the_view() {
     let engine = counter();
     let (provider, requests) = provider(vec![
         calls(&[

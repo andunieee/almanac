@@ -12,9 +12,9 @@
 pub mod assets;
 pub mod error;
 pub mod ledgers;
-pub mod views;
+pub mod reports;
 
-pub use rigatonn_write::{self as write, agent, compile, states, views as writer};
+pub use rigatonn_write::{self as write, agent, compile, reports as writer, states};
 
 pub use error::ApiError;
 pub use rigatonn_llm as llm;

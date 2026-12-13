@@ -323,12 +323,12 @@ mod tests {
         assert_eq!(std::fs::read_to_string(sdk.join("bundled")).unwrap(), STAMP);
         // and the compiler the SDK was built by can compile with it
         let code = r#"
-            use rigatonn_wasm_shared::{view::{ViewRequest, ViewResponse}, view_app};
-            fn hello(_: &ViewRequest) -> ViewResponse { ViewResponse::text("hello") }
-            view_app!(hello);
+            use rigatonn_wasm_shared::{view::{ReportRequest, ReportResponse}, report_app};
+            fn hello(_: &ReportRequest) -> ReportResponse { ReportResponse::text("hello") }
+            report_app!(hello);
         "#;
         let wasm = module(code, &toolchain).unwrap();
-        rigatonn::ViewHost::new().unwrap().compile(&wasm).unwrap();
+        rigatonn::ReportHost::new().unwrap().compile(&wasm).unwrap();
     }
 
     #[test]
@@ -337,17 +337,17 @@ mod tests {
             return;
         };
         let code = r#"
-            use rigatonn_wasm_shared::{view::{ViewRequest, ViewResponse}, view_app};
+            use rigatonn_wasm_shared::{view::{ReportRequest, ReportResponse}, report_app};
             #[derive(serde::Deserialize, Default)]
             struct Tally { total: i64 }
-            fn hello(request: &ViewRequest) -> ViewResponse {
+            fn hello(request: &ReportRequest) -> ReportResponse {
                 let tally: Tally = serde_json::from_str("{\"total\": 1}").unwrap_or_default();
-                ViewResponse::text(format!("hello {} {}", request.path, tally.total))
+                ReportResponse::text(format!("hello {} {}", request.path, tally.total))
             }
-            view_app!(hello);
+            report_app!(hello);
         "#;
         let wasm = module(code, &toolchain).unwrap();
-        let host = rigatonn::ViewHost::new().unwrap();
+        let host = rigatonn::ReportHost::new().unwrap();
         host.compile(&wasm).unwrap();
 
         let failed = module("fn main() { let x: u8 = \"no\"; }", &toolchain).unwrap_err();

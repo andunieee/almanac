@@ -16,7 +16,7 @@ use axum::{
     http::{HeaderMap, HeaderValue, Method, header},
     response::{IntoResponse, Redirect, Response},
 };
-use rigatonn_serve::{ApiError, random_hex, views::cookie};
+use rigatonn_serve::{ApiError, random_hex, reports::cookie};
 use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;

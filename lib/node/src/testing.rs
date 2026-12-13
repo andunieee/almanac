@@ -1,4 +1,4 @@
-//! For tests: the examples' state modules, UIs and forms, built for WASM on first use.
+//! For tests: the examples' state modules, views and schemas, built for WASM on first use.
 
 use std::{
     collections::HashMap,
@@ -13,14 +13,14 @@ pub fn state(name: &str) -> Vec<u8> {
     built("states", &format!("state_{name}"), name)
 }
 
-/// The WASM of the UI `wasm/uis/<name>`, built as [`state`] is.
-pub fn ui(name: &str) -> Vec<u8> {
-    built("uis", &format!("ui_{name}"), name)
+/// The WASM of the view `wasm/views/<name>`, built as [`state`] is.
+pub fn view(name: &str) -> Vec<u8> {
+    built("views", &format!("view_{name}"), name)
 }
 
-/// The WASM of the forms `wasm/forms/<name>`, built as [`state`] is.
-pub fn forms(name: &str) -> Vec<u8> {
-    built("forms", &format!("forms_{name}"), name)
+/// The WASM of the schema `wasm/schemas/<name>`, built as [`state`] is.
+pub fn schema(name: &str) -> Vec<u8> {
+    built("schemas", &format!("schema_{name}"), name)
 }
 
 fn built(dir: &str, package: &str, name: &str) -> Vec<u8> {

@@ -1,5 +1,5 @@
 //! The admin dashboard: a [hyperb](https://github.com/hypereffect/hyperb) app to see the
-//! ledgers, choose and set up the views the server publishes and who may open them, and manage
+//! ledgers, choose and set up the reports the server publishes and who may open them, and manage
 //! the users, the API keys and the admins. It answers over HTTP (`hyperb://<host>:<admin
 //! port>`, which `/admin` opens in a web renderer for browsers) and over iroh
 //! (`hyperb://<endpoint id>`).
@@ -10,8 +10,8 @@
 
 use crate::{
     api::AppState,
-    settings::{self, Admin, ApiKey, BUILTIN_VIEWS, User, View, ViewKind},
-    views,
+    reports,
+    settings::{self, Admin, ApiKey, BUILTIN_REPORTS, Report, ReportKind, User},
 };
 use hypereffect::{
     Action, App, FileInfo, Files, Handler, Map, Outbox, RendererMessage, Value, cel, json,
@@ -41,7 +41,7 @@ pub struct Shared {
     pub http: String,
     /// `hyperb://<endpoint id>`, when iroh is on
     pub iroh: Option<String>,
-    /// where the API and the views are reached from outside, `http://<host>:<port>`
+    /// where the API and the reports are reached from outside, `http://<host>:<port>`
     pub public: String,
 }
 
@@ -136,7 +136,7 @@ pub async fn serve_iroh(identity: Identity, shared: Arc<Shared>) {
 }
 
 /// Drives a dashboard over a session until the caller hangs up, as `hyperserve::run_app` does
-/// with an older hypereffect: this one has files, to upload views with.
+/// with an older hypereffect: this one has files, to upload reports with.
 async fn run(mut session: Session, shared: Arc<Shared>) {
     let mut app = Dashboard::new(shared, session.key);
     let mut out = Outbox::new();
@@ -187,7 +187,7 @@ struct Dashboard {
     admitted: bool,
     /// the settings and ledgers it was drawn from, to tell when they change
     seen: (u64, usize, u64),
-    /// the views whose fields were filled in, so what's typed there isn't overwritten
+    /// the reports whose fields were filled in, so what's typed there isn't overwritten
     loaded: Vec<String>,
 }
 
@@ -226,9 +226,9 @@ fn notice(id: &str, at: &str) -> Node {
         .visible(cel(format!("{said} && s.{at}.text != ''")))
 }
 
-/// Where a view's fields are, under `views`: signal paths have no dashes, and view ids no
+/// Where a report's fields are, under `reports`: signal paths have no dashes, and report ids no
 /// underscores.
-fn view_key(id: &str) -> String {
+fn report_key(id: &str) -> String {
     format!("v_{}", id.replace('-', "_"))
 }
 
@@ -270,7 +270,7 @@ impl Dashboard {
         (
             self.shared.state.settings.generation(),
             ledgers.len(),
-            // a new config may name other views
+            // a new config may name other reports
             ledgers.iter().map(|l| l.config().version).sum(),
         )
     }
@@ -374,9 +374,9 @@ impl Dashboard {
                 vtree::tab("tab-server")
                     .label("Server")
                     .children(self.server_tab()),
-                vtree::tab("tab-views")
-                    .label("Views")
-                    .children(self.views_tab(&settings)),
+                vtree::tab("tab-reports")
+                    .label("Reports")
+                    .children(self.reports_tab(&settings)),
                 vtree::tab("tab-users")
                     .label("Users")
                     .children(self.users_tab(&settings)),
@@ -394,7 +394,7 @@ impl Dashboard {
         let state = &self.shared.state;
         let mut nodes = vec![
             vtree::text("server-api").text(format!(
-                "The API is at {}/api, and the views at {}/v/<view>.",
+                "The API is at {}/api, and the reports at {}/v/<report>.",
                 self.shared.public, self.shared.public
             )),
             vtree::text("server-dashboard").variant("caption").text(match &self.shared.iroh {
@@ -449,22 +449,22 @@ impl Dashboard {
         nodes
     }
 
-    /// Every view of every ledger, as options of a select: `<ledger id>/<the view's name>`.
-    fn ledger_views(&self) -> Value {
-        let mut views = vec![json!({ "value": "", "label": "None: the module above" })];
+    /// Every report of every ledger, as options of a select: `<ledger id>/<the report's name>`.
+    fn ledger_reports(&self) -> Value {
+        let mut reports = vec![json!({ "value": "", "label": "None: the module above" })];
         for ledger in self.shared.state.peer.library.list() {
             let config = ledger.config();
-            for view in &config.views {
-                views.push(json!({
-                    "value": format!("{}/{}", ledger.id.to_hex(), view.name),
-                    "label": format!("{} › {}", config.name, view.name),
+            for report in &config.reports {
+                reports.push(json!({
+                    "value": format!("{}/{}", ledger.id.to_hex(), report.name),
+                    "label": format!("{} › {}", config.name, report.name),
                 }));
             }
         }
-        Value::Array(views)
+        Value::Array(reports)
     }
 
-    /// Every ledger, as options of the selects of a view.
+    /// Every ledger, as options of the selects of a report.
     fn ledger_options(&self, any: &str) -> Value {
         let mut ledgers = vec![json!({ "value": "", "label": any })];
         for ledger in self.shared.state.peer.library.list() {
@@ -474,51 +474,51 @@ impl Dashboard {
         Value::Array(ledgers)
     }
 
-    fn views_tab(&self, settings: &settings::Settings) -> Vec<Node> {
-        let mut nodes = vec![vtree::text("views-about").variant("caption").text(
-            "What the server publishes, each at its own address. Built-in views can be turned \
+    fn reports_tab(&self, settings: &settings::Settings) -> Vec<Node> {
+        let mut nodes = vec![vtree::text("reports-about").variant("caption").text(
+            "What the server publishes, each at its own address. Built-in reports can be turned \
              off; the others are wasm modules, which answer requests from a ledger's state and \
              entries.",
         )];
-        for view in &settings.views {
-            nodes.push(self.view_card(view, settings));
+        for report in &settings.reports {
+            nodes.push(self.report_card(report, settings));
         }
         nodes.push(
-            vtree::card("view-new").title("New view").children([
-                vtree::input("view-new-id")
+            vtree::card("report-new").title("New report").children([
+                vtree::input("report-new-id")
                     .label("Its address, /v/…")
                     .placeholder("lowercase letters, digits and dashes")
-                    .bind("view_new.id"),
-                vtree::input("view-new-title")
+                    .bind("report_new.id"),
+                vtree::input("report-new-title")
                     .label("Title")
-                    .bind("view_new.title"),
-                vtree::file("view-new-module")
+                    .bind("report_new.title"),
+                vtree::file("report-new-module")
                     .label("Its module (.wasm)")
                     .set("accept", ".wasm,application/wasm")
-                    .bind("view_new.module"),
-                vtree::select("view-new-ledger-view")
-                    .label("Or one of a ledger's views, which its leader keeps")
-                    .options(self.ledger_views())
-                    .bind("view_new.ledger_view"),
-                vtree::button("view-new-add")
-                    .label("Add view")
+                    .bind("report_new.module"),
+                vtree::select("report-new-ledger-report")
+                    .label("Or one of a ledger's reports, which its leader keeps")
+                    .options(self.ledger_reports())
+                    .bind("report_new.ledger_report"),
+                vtree::button("report-new-add")
+                    .label("Add report")
                     .variant("primary")
-                    .on_press(Handler::action("add_view").indicator("_adding_view")),
-                notice("view-new-result", "view_new.result"),
+                    .on_press(Handler::action("add_report").indicator("_adding_report")),
+                notice("report-new-result", "report_new.result"),
             ]),
         );
         nodes
     }
 
-    fn view_card(&self, view: &View, settings: &settings::Settings) -> Node {
-        let k = view_key(&view.id);
-        let at = format!("views.{k}");
-        let el = |name: &str| format!("view-{}-{name}", view.id);
-        let on = |name: &str| Handler::action(name).payload(view.id.as_str());
-        let url = format!("{}/v/{}", self.shared.public, view.id);
-        let (kind, deletable) = match &view.kind {
-            ViewKind::Builtin(id) => (
-                BUILTIN_VIEWS
+    fn report_card(&self, report: &Report, settings: &settings::Settings) -> Node {
+        let k = report_key(&report.id);
+        let at = format!("reports.{k}");
+        let el = |name: &str| format!("report-{}-{name}", report.id);
+        let on = |name: &str| Handler::action(name).payload(report.id.as_str());
+        let url = format!("{}/v/{}", self.shared.public, report.id);
+        let (kind, deletable) = match &report.kind {
+            ReportKind::Builtin(id) => (
+                BUILTIN_REPORTS
                     .iter()
                     .find(|(b, _)| b == id)
                     .map_or("Built in".to_string(), |(_, about)| {
@@ -526,15 +526,15 @@ impl Dashboard {
                     }),
                 false,
             ),
-            ViewKind::Wasm(hash) => (
+            ReportKind::Wasm(hash) => (
                 format!(
                     "Module {} · {} KiB",
                     short(hash),
-                    self.shared.state.views.size(hash) / 1024
+                    self.shared.state.reports.size(hash) / 1024
                 ),
                 true,
             ),
-            ViewKind::Ledger(name) => (format!("Its ledger's view {name}"), true),
+            ReportKind::Ledger(name) => (format!("Its ledger's report {name}"), true),
         };
         let ledgers = self.ledger_options(if deletable {
             "Pick its ledger"
@@ -545,12 +545,12 @@ impl Dashboard {
             vtree::text(el("kind")).variant("caption").text(kind),
             vtree::row(el("links")).wrap(true).children([
                 vtree::badge(el("state"))
-                    .variant(if view.enabled { "success" } else { "neutral" })
-                    .text(if view.enabled { "On" } else { "Off" }),
+                    .variant(if report.enabled { "success" } else { "neutral" })
+                    .text(if report.enabled { "On" } else { "Off" }),
                 vtree::button(el("open"))
                     .label("Open")
                     .variant("plain")
-                    .visible(view.enabled)
+                    .visible(report.enabled)
                     .on_press(Handler::open(url.clone())),
                 vtree::text(el("url")).variant("code").text(url),
             ]),
@@ -583,8 +583,8 @@ impl Dashboard {
                 ]))
                 .bind(format!("{at}.access")),
         );
-        if let Some(link) = &view.link {
-            let link = format!("{}/v/{}#{link}", self.shared.public, view.id);
+        if let Some(link) = &report.link {
+            let link = format!("{}/v/{}#{link}", self.shared.public, report.id);
             let shown = cel(format!("s.{at}.access == 'link'"));
             children.push(
                 vtree::text(el("link-about"))
@@ -602,7 +602,7 @@ impl Dashboard {
                     vtree::button(el("link-open"))
                         .label("Open")
                         .variant("plain")
-                        .visible(view.enabled)
+                        .visible(report.enabled)
                         .on_press(Handler::open(link)),
                     vtree::button(el("link-new"))
                         .label("New link")
@@ -648,13 +648,13 @@ impl Dashboard {
                 vtree::button(el("save"))
                     .label("Save")
                     .variant("primary")
-                    .on_press(on("save_view")),
+                    .on_press(on("save_report")),
                 vtree::button(el("delete"))
                     .label("Delete")
                     .variant("failure")
                     .visible(deletable)
                     .on_press(Handler::patch(
-                        json!({ "views": { &k: { "confirm": true } } }),
+                        json!({ "reports": { &k: { "confirm": true } } }),
                     )),
             ]),
         );
@@ -663,61 +663,67 @@ impl Dashboard {
                 .wrap(true)
                 .visible(cel(format!("has(s.{at}.confirm) && s.{at}.confirm")))
                 .children([
-                    vtree::text(el("confirm-text")).text(format!("Delete {}?", view.id)),
+                    vtree::text(el("confirm-text")).text(format!("Delete {}?", report.id)),
                     vtree::button(el("confirm-yes"))
                         .label("Delete for good")
                         .variant("failure")
-                        .on_press(on("delete_view")),
+                        .on_press(on("delete_report")),
                     vtree::button(el("confirm-no"))
                         .label("Keep it")
                         .on_press(Handler::patch(
-                            json!({ "views": { &k: { "confirm": false } } }),
+                            json!({ "reports": { &k: { "confirm": false } } }),
                         )),
                 ]),
         );
         children.push(notice(&el("result"), &format!("{at}.result")));
         vtree::card(el("card"))
-            .title(format!("{} (/v/{})", view.title(), view.id))
+            .title(format!("{} (/v/{})", report.title(), report.id))
             .children(children)
     }
 
-    /// What the fields of the views not filled in yet start with: what they are now.
+    /// What the fields of the reports not filled in yet start with: what they are now.
     fn fill_fields(&mut self, out: &mut Outbox) {
         let settings = self.shared.state.settings.get();
         let mut fields = Map::new();
-        for view in &settings.views {
-            if self.loaded.contains(&view.id) {
+        for report in &settings.reports {
+            if self.loaded.contains(&report.id) {
                 continue;
             }
-            self.loaded.push(view.id.clone());
-            fields.insert(view_key(&view.id), view_fields(view, &settings.users));
+            self.loaded.push(report.id.clone());
+            fields.insert(
+                report_key(&report.id),
+                report_fields(report, &settings.users),
+            );
         }
         if !fields.is_empty() {
-            out.signal(json!({ "views": fields }));
+            out.signal(json!({ "reports": fields }));
         }
     }
 
-    fn add_view(&mut self, out: &mut Outbox, action: &Action) {
+    fn add_report(&mut self, out: &mut Outbox, action: &Action) {
         let result = (|| {
-            let id = text(action, "view_new.id");
-            if !settings::valid_view_id(&id) {
+            let id = text(action, "report_new.id");
+            if !settings::valid_report_id(&id) {
                 return Err("Its address needs lowercase letters, digits and dashes.".to_string());
             }
-            // `<ledger id>/<its view's name>`
-            let ledger_view = text(action, "view_new.ledger_view");
-            let (kind, ledger) = match ledger_view.split_once('/') {
-                Some((ledger, name)) => (ViewKind::Ledger(name.into()), Some(ledger.to_string())),
+            // `<ledger id>/<its report's name>`
+            let ledger_report = text(action, "report_new.ledger_report");
+            let (kind, ledger) = match ledger_report.split_once('/') {
+                Some((ledger, name)) => (ReportKind::Ledger(name.into()), Some(ledger.to_string())),
                 None => {
-                    let wasm = self.picked(action, "view_new.module")?;
-                    (ViewKind::Wasm(self.shared.state.views.add(&wasm)?), None)
+                    let wasm = self.picked(action, "report_new.module")?;
+                    (
+                        ReportKind::Wasm(self.shared.state.reports.add(&wasm)?),
+                        None,
+                    )
                 }
             };
-            let title = text(action, "view_new.title");
+            let title = text(action, "report_new.title");
             self.shared.state.settings.change(|s| {
-                if s.views.iter().any(|v| v.id == id) {
-                    return Err(format!("There's a view at /v/{id} already."));
+                if s.reports.iter().any(|v| v.id == id) {
+                    return Err(format!("There's a report at /v/{id} already."));
                 }
-                s.views.push(View {
+                s.reports.push(Report {
                     id: id.clone(),
                     kind,
                     enabled: false,
@@ -734,11 +740,11 @@ impl Dashboard {
         match result {
             Ok(id) => {
                 out.signal(json!({
-                    "view_new": { "id": "", "title": "", "module": [], "ledger_view": "", "result": feedback("success", format!("Added /v/{id}: set it up, then publish it.")) },
+                    "report_new": { "id": "", "title": "", "module": [], "ledger_report": "", "result": feedback("success", format!("Added /v/{id}: set it up, then publish it.")) },
                 }));
                 self.draw(out);
             }
-            Err(err) => out.signal(json!({ "view_new": { "result": feedback("failure", err) } })),
+            Err(err) => out.signal(json!({ "report_new": { "result": feedback("failure", err) } })),
         }
     }
 
@@ -754,7 +760,7 @@ impl Dashboard {
             .ok_or_else(|| "The module didn't arrive: pick it again.".to_string())
     }
 
-    fn save_view(&mut self, out: &mut Outbox, action: &Action) {
+    fn save_report(&mut self, out: &mut Outbox, action: &Action) {
         let Some(id) = action
             .payload
             .as_ref()
@@ -763,7 +769,7 @@ impl Dashboard {
         else {
             return;
         };
-        let at = format!("views.{}", view_key(&id));
+        let at = format!("reports.{}", report_key(&id));
         let replaced = match FileInfo::list(
             action
                 .signal(&format!("{at}.module"))
@@ -774,11 +780,11 @@ impl Dashboard {
             true => None,
             false => match self
                 .picked(action, &format!("{at}.module"))
-                .and_then(|wasm| self.shared.state.views.add(&wasm))
+                .and_then(|wasm| self.shared.state.reports.add(&wasm))
             {
                 Ok(hash) => Some(hash),
                 Err(err) => {
-                    return out.signal(json!({ "views": { view_key(&id): { "result": feedback("failure", err) } } }));
+                    return out.signal(json!({ "reports": { report_key(&id): { "result": feedback("failure", err) } } }));
                 }
             },
         };
@@ -791,51 +797,54 @@ impl Dashboard {
                 .filter(|u| flag(action, &format!("{at}.users.{}", name_key(&u.name))))
                 .map(|u| u.name.clone())
                 .collect();
-            let view = s
-                .views
+            let report = s
+                .reports
                 .iter_mut()
                 .find(|v| v.id == id)
-                .ok_or("That view is gone.")?;
-            view.enabled = flag(action, &format!("{at}.enabled"));
-            view.title = field("title");
-            view.ledger = optional("ledger");
-            if view.builtin().is_none() {
-                view.params = field("params")
+                .ok_or("That report is gone.")?;
+            report.enabled = flag(action, &format!("{at}.enabled"));
+            report.title = field("title");
+            report.ledger = optional("ledger");
+            if report.builtin().is_none() {
+                report.params = field("params")
                     .lines()
                     .filter_map(|line| line.split_once('='))
                     .map(|(name, value)| (name.trim().to_string(), value.trim().to_string()))
                     .filter(|(name, _)| !name.is_empty())
                     .collect();
-                if view.enabled && view.ledger.is_none() {
+                if report.enabled && report.ledger.is_none() {
                     return Err("Pick its ledger before publishing it.".to_string());
                 }
             }
             let access = field("access");
-            view.users = (access == "users").then_some(users);
-            view.link = match access.as_str() {
-                "link" => view.link.take().or_else(|| Some(settings::random_hex(16))),
+            report.users = (access == "users").then_some(users);
+            report.link = match access.as_str() {
+                "link" => report
+                    .link
+                    .take()
+                    .or_else(|| Some(settings::random_hex(16))),
                 _ => None,
             };
-            view.session_days = field("days").parse().unwrap_or(7).clamp(1, 366);
+            report.session_days = field("days").parse().unwrap_or(7).clamp(1, 366);
             if let Some(hash) = &replaced {
-                view.kind = ViewKind::Wasm(hash.clone());
+                report.kind = ReportKind::Wasm(hash.clone());
             }
             Ok(())
         });
-        let k = view_key(&id);
+        let k = report_key(&id);
         match result {
             Ok(()) => {
-                views::keep_used(&self.shared.state);
-                out.signal(json!({ "views": { &k: { "module": [], "result": feedback("success", "Saved.") } } }));
+                reports::keep_used(&self.shared.state);
+                out.signal(json!({ "reports": { &k: { "module": [], "result": feedback("success", "Saved.") } } }));
                 self.draw(out);
             }
             Err(err) => {
-                out.signal(json!({ "views": { &k: { "result": feedback("failure", err) } } }))
+                out.signal(json!({ "reports": { &k: { "result": feedback("failure", err) } } }))
             }
         }
     }
 
-    /// Gives a view open to anyone with its link another one, which the old one stops working
+    /// Gives a report open to anyone with its link another one, which the old one stops working
     /// for.
     fn new_link(&mut self, out: &mut Outbox, action: &Action) {
         let Some(id) = action
@@ -847,27 +856,27 @@ impl Dashboard {
             return;
         };
         let result = self.shared.state.settings.change(|s| {
-            let view = s
-                .views
+            let report = s
+                .reports
                 .iter_mut()
                 .find(|v| v.id == id && v.link.is_some())
-                .ok_or("That view isn't open to anyone with its link.")?;
-            view.link = Some(settings::random_hex(16));
+                .ok_or("That report isn't open to anyone with its link.")?;
+            report.link = Some(settings::random_hex(16));
             Ok(())
         });
-        let k = view_key(&id);
+        let k = report_key(&id);
         match result {
             Ok(()) => {
-                out.signal(json!({ "views": { &k: { "result": feedback("success", "The old link doesn't work anymore.") } } }));
+                out.signal(json!({ "reports": { &k: { "result": feedback("success", "The old link doesn't work anymore.") } } }));
                 self.draw(out);
             }
             Err(err) => {
-                out.signal(json!({ "views": { &k: { "result": feedback("failure", err) } } }))
+                out.signal(json!({ "reports": { &k: { "result": feedback("failure", err) } } }))
             }
         }
     }
 
-    fn delete_view(&mut self, out: &mut Outbox, action: &Action) {
+    fn delete_report(&mut self, out: &mut Outbox, action: &Action) {
         let Some(id) = action
             .payload
             .as_ref()
@@ -878,28 +887,28 @@ impl Dashboard {
         };
         let result = self.shared.state.settings.change(|s| {
             let at = s
-                .views
+                .reports
                 .iter()
                 .position(|v| v.id == id && v.builtin().is_none())
-                .ok_or("That view can't be deleted.")?;
-            s.views.remove(at);
+                .ok_or("That report can't be deleted.")?;
+            s.reports.remove(at);
             Ok(())
         });
         match result {
             Ok(()) => {
-                views::keep_used(&self.shared.state);
+                reports::keep_used(&self.shared.state);
                 self.loaded.retain(|v| *v != id);
                 self.draw(out);
             }
             Err(err) => out.signal(
-                json!({ "views": { view_key(&id): { "result": feedback("failure", err) } } }),
+                json!({ "reports": { report_key(&id): { "result": feedback("failure", err) } } }),
             ),
         }
     }
 
     fn users_tab(&self, settings: &settings::Settings) -> Vec<Node> {
         let mut nodes = vec![vtree::text("users-about").variant("caption").text(
-            "People who may open the views that aren't open to anyone, signing in with their \
+            "People who may open the reports that aren't open to anyone, signing in with their \
              name and password.",
         )];
         if settings.users.is_empty() {
@@ -909,20 +918,20 @@ impl Dashboard {
             let k = name_key(&user.name);
             let el = |name: &str| format!("user-{k}-{name}");
             let on = |name: &str| Handler::action(name).payload(user.name.as_str());
-            let views: Vec<&str> = settings
-                .views
+            let reports: Vec<&str> = settings
+                .reports
                 .iter()
                 .filter(|v| v.users.as_ref().is_some_and(|u| u.contains(&user.name)))
                 .map(|v| v.id.as_str())
                 .collect();
             nodes.push(
                 vtree::card(el("card")).title(user.name.clone()).children([
-                    vtree::text(el("views"))
+                    vtree::text(el("reports"))
                         .variant("caption")
-                        .text(if views.is_empty() {
-                            "Opens no views yet: pick them in the Views tab.".to_string()
+                        .text(if reports.is_empty() {
+                            "Opens no reports yet: pick them in the Reports tab.".to_string()
                         } else {
-                            format!("Opens {}", views.join(", "))
+                            format!("Opens {}", reports.join(", "))
                         }),
                     vtree::row(el("password-row"))
                         .wrap(true)
@@ -1037,8 +1046,8 @@ impl Dashboard {
         };
         let result = self.shared.state.settings.change(|s| {
             s.users.retain(|u| u.name != name);
-            for view in &mut s.views {
-                if let Some(users) = &mut view.users {
+            for report in &mut s.reports {
+                if let Some(users) = &mut report.users {
                     users.retain(|u| *u != name);
                 }
             }
@@ -1275,27 +1284,27 @@ impl Dashboard {
     }
 }
 
-/// What a view's fields start with.
-fn view_fields(view: &View, users: &[User]) -> Value {
+/// What a report's fields start with.
+fn report_fields(report: &Report, users: &[User]) -> Value {
     let checked: Map<String, Value> = users
         .iter()
         .map(|u| {
-            let on = view.users.as_ref().is_some_and(|v| v.contains(&u.name));
+            let on = report.users.as_ref().is_some_and(|v| v.contains(&u.name));
             (name_key(&u.name), Value::Bool(on))
         })
         .collect();
     json!({
-        "enabled": view.enabled,
-        "title": view.title,
-        "ledger": view.ledger.clone().unwrap_or_default(),
-        "params": view.params.iter().map(|(k, v)| format!("{k} = {v}")).collect::<Vec<_>>().join("\n"),
-        "access": match (&view.link, &view.users) {
+        "enabled": report.enabled,
+        "title": report.title,
+        "ledger": report.ledger.clone().unwrap_or_default(),
+        "params": report.params.iter().map(|(k, v)| format!("{k} = {v}")).collect::<Vec<_>>().join("\n"),
+        "access": match (&report.link, &report.users) {
             (Some(_), _) => "link",
             (None, Some(_)) => "users",
             (None, None) => "anyone",
         },
         "users": checked,
-        "days": view.session_days,
+        "days": report.session_days,
         "module": [],
         "confirm": false,
     })
@@ -1307,7 +1316,7 @@ impl App for Dashboard {
             name: Some("rigatonn server".into()),
             ..Default::default()
         });
-        out.signal(json!({ "tab": "tab-server", "view_new": {}, "user_new": {}, "key_new": { "ledger": "", "write": false }, "admin_new": {}, "pair": {} }));
+        out.signal(json!({ "tab": "tab-server", "report_new": {}, "user_new": {}, "key_new": { "ledger": "", "write": false }, "admin_new": {}, "pair": {} }));
         self.draw(out);
     }
 
@@ -1323,9 +1332,9 @@ impl App for Dashboard {
             return self.draw(out);
         }
         match action.name.as_str() {
-            "add_view" => self.add_view(out, action),
-            "save_view" => self.save_view(out, action),
-            "delete_view" => self.delete_view(out, action),
+            "add_report" => self.add_report(out, action),
+            "save_report" => self.save_report(out, action),
+            "delete_report" => self.delete_report(out, action),
             "new_link" => self.new_link(out, action),
             "add_user" => self.add_user(out, action),
             "set_password" => self.set_password(out, action),

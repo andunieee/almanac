@@ -1,4 +1,4 @@
-//! Dictation: what the user said (or typed) put into a ledger's UI by a model, which works
+//! Dictation: what the user said (or typed) put into a ledger's view by a model, which works
 //! it like the user would. It sees the form, fills its fields and, when asked to add what was said,
 //! presses the state module's own buttons, so the state module turns it into entries as it does for
 //! the user (units, choices) and rejects what it doesn't take, which the model then reads. Nothing
@@ -6,7 +6,7 @@
 
 use crate::{
     engine::Engine,
-    view::{Input, UiView, Widget},
+    view::{Input, ViewTree, Widget},
 };
 use rigatonn::Store;
 use rigatonn_llm::{Call, Client, Outcome, Provider, Tool, Turn};
@@ -15,16 +15,16 @@ use std::fmt::Write;
 
 /// Model replies before giving up: a few entries, each filled, added and checked.
 const MAX_STEPS: usize = 40;
-/// The longest description of the UI the model is given, in bytes.
+/// The longest description of the view the model is given, in bytes.
 const MAX_DESCRIPTION: usize = 12_000;
 /// Items of a list described, the first ones.
 const MAX_ITEMS: usize = 8;
 
 const SYSTEM: &str = "\
-You put what the user of an app said into the form of the UI it shows, as they would by hand. \
-You see the UI as a list of elements, each with its id, and work it with tools: \
+You put what the user of an app said into the form of the view it shows, as they would by hand. \
+You see the view as a list of elements, each with its id, and work it with tools: \
 `fill` sets a field, a choice, a checkbox or which tab shows, and `press` presses a button. \
-Every call answers with the UI as it is afterwards.
+Every call answers with the view as it is afterwards.
 
 - Fill in only what the user said, or what follows from it plainly. Leave the rest as it is.
 - Write values as the field takes them, the way the user would type them: amounts as the form \
@@ -40,7 +40,7 @@ const FILL_ONLY: &str = "\
   only: if they said several, fill the first and say so.";
 
 const ADD: &str = "\
-- Add what the user said: fill the form, press its button to add it, then check what the UI \
+- Add what the user said: fill the form, press its button to add it, then check what the view \
   says (a notice, an error) before going on. Add one entry per thing said (e.g. two expenses \
   are two). If the ledger rejects one, fix it if you can tell how, or else leave it and say \
   why at the end. Don't press anything that deletes or changes what's there already.";
@@ -54,7 +54,7 @@ pub enum Mode {
     Add,
 }
 
-/// Has the model put `said` into the UI the engine runs. `changed` is called whenever
+/// Has the model put `said` into the view the engine runs. `changed` is called whenever
 /// it did something, to redraw. Returns what the model says it did.
 pub async fn dictate<S: Store + Send + Sync + 'static>(
     client: &Client,
@@ -75,7 +75,7 @@ pub async fn dictate<S: Store + Send + Sync + 'static>(
     let tools = tools(mode);
     let now = chrono::Local::now().format("%A %Y-%m-%d %H:%M");
     let mut history = vec![Turn::User(format!(
-        "The ledger is {ledger}. It's {now}.\n\nIts UI:\n{}\nThe user said: {said}",
+        "The ledger is {ledger}. It's {now}.\n\nIts view:\n{}\nThe user said: {said}",
         describe(&engine.view().0)
     ))];
     let conversation = format!("dictate-{}", rigatonn::now_secs());
@@ -118,7 +118,7 @@ fn tools(mode: Mode) -> Vec<Tool> {
     let mut tools = vec![Tool {
         name: "fill",
         description: "Sets a field (input), a choice (select), a checkbox, a slider, or the tab \
-                      tabs show. Answers with the UI afterwards.",
+                      tabs show. Answers with the view afterwards.",
         parameters: json!({
             "type": "object",
             "properties": {
@@ -136,7 +136,7 @@ fn tools(mode: Mode) -> Vec<Tool> {
     if mode == Mode::Add {
         tools.push(Tool {
             name: "press",
-            description: "Presses a button, or Enter in a field. Answers with the UI afterwards.",
+            description: "Presses a button, or Enter in a field. Answers with the view afterwards.",
             parameters: json!({
                 "type": "object",
                 "properties": { "id": { "type": "string", "description": "the element's id" } },
@@ -212,7 +212,7 @@ fn act<S: Store + Send + Sync + 'static>(
     for input in inputs {
         engine.input(id, input);
     }
-    // a press may have added entries, which the UI redraws for soon: the model looks now
+    // a press may have added entries, which the view redraws for soon: the model looks now
     if call.name == "press" {
         engine.refresh();
     }
@@ -230,9 +230,9 @@ fn enabled(widget: &Widget) -> bool {
     }
 }
 
-/// The UI as the model reads it: an element a line, nested by indent, with what it says and
+/// The view as the model reads it: an element a line, nested by indent, with what it says and
 /// holds. Only the shown tab and open dialogs, and a list's first items.
-pub fn describe(view: &UiView) -> String {
+pub fn describe(view: &ViewTree) -> String {
     let mut out = String::new();
     for id in &view.root {
         describe_element(view, id, 0, &mut out);
@@ -251,7 +251,7 @@ pub fn describe(view: &UiView) -> String {
     out
 }
 
-fn describe_element(view: &UiView, id: &str, depth: usize, out: &mut String) {
+fn describe_element(view: &ViewTree, id: &str, depth: usize, out: &mut String) {
     let Some(widget) = view.elements.get(id) else {
         return;
     };

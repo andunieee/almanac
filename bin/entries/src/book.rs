@@ -3,9 +3,9 @@
 
 use std::sync::Arc;
 
-use rigatonn::{Impact, Query, RedbStore, RunError, UiSession};
+use rigatonn::{Impact, Query, RedbStore, RunError, ViewSession};
 use rigatonn_common::entry::EntryId;
-use rigatonn_common::form::{FormSchema, SuggestRequest, Suggestion};
+use rigatonn_common::schema::{EntrySchema, SuggestRequest, Suggestion};
 
 use crate::model::Entry;
 
@@ -35,8 +35,8 @@ pub enum Change {
 
 pub struct Book {
     pub ledger: Arc<Ledger>,
-    form: Option<UiSession<RedbStore>>,
-    pub schema: FormSchema,
+    form: Option<ViewSession<RedbStore>>,
+    pub schema: EntrySchema,
     /// the version of the config the above are for
     version: u64,
 }
@@ -53,7 +53,7 @@ impl Book {
         let mut book = Book {
             ledger,
             form: None,
-            schema: FormSchema::default(),
+            schema: EntrySchema::default(),
             version: 0,
         };
         book.load_modules();
@@ -72,9 +72,9 @@ impl Book {
         let config = env.config().clone();
         self.version = config.version;
         self.form = None;
-        self.schema = FormSchema::default();
-        if let Ok(Some(mut form)) = env.form_session()
-            && let Ok(schema) = form.form_schema()
+        self.schema = EntrySchema::default();
+        if let Ok(Some(mut form)) = env.schema_session()
+            && let Ok(schema) = form.schema()
         {
             self.form = Some(form);
             self.schema = schema;
@@ -145,7 +145,7 @@ impl Book {
             prefix: prefix.to_string(),
             values: entry.json_values(),
         };
-        match form.form_suggest(&request) {
+        match form.suggest(&request) {
             Ok(suggestions) => suggestions,
             Err(_) => {
                 // a crashed session stays dead: start another one next time

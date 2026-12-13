@@ -2,29 +2,29 @@
 //! entries themselves.
 
 use rigatonn_wasm_shared::{
-    form::{Form, FormSchema, KeyForm, KindForm},
-    form_app,
+    form::{Form, EntrySchema, KeySchema, KindSchema},
+    schema_app,
 };
 
 struct Entries;
 
-impl Form for Entries {
-    fn schema() -> FormSchema {
-        FormSchema {
+impl Schema for Entries {
+    fn schema() -> EntrySchema {
+        EntrySchema {
             kinds: vec![
-                KindForm::new("expense")
-                    .key(KeyForm::new("amount").required())
-                    .key(KeyForm::new("paid_by").required())
-                    .key(KeyForm::new("split"))
-                    .key(KeyForm::new("category"))
-                    .key(KeyForm::new("note")),
-                KindForm::new("transfer")
-                    .key(KeyForm::new("amount").required())
-                    .key(KeyForm::new("from").required())
-                    .key(KeyForm::new("to").required()),
+                KindSchema::new("expense")
+                    .key(KeySchema::new("amount").required())
+                    .key(KeySchema::new("paid_by").required())
+                    .key(KeySchema::new("split"))
+                    .key(KeySchema::new("category"))
+                    .key(KeySchema::new("note")),
+                KindSchema::new("transfer")
+                    .key(KeySchema::new("amount").required())
+                    .key(KeySchema::new("from").required())
+                    .key(KeySchema::new("to").required()),
             ],
         }
     }
 }
 
-form_app!(Entries);
+schema_app!(Entries);

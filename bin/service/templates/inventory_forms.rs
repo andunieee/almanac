@@ -2,25 +2,25 @@
 //! themselves.
 
 use rigatonn_wasm_shared::{
-    form::{Form, FormSchema, KeyForm, KindForm},
-    form_app,
+    form::{Form, EntrySchema, KeySchema, KindSchema},
+    schema_app,
 };
 
 struct Entries;
 
-impl Form for Entries {
-    fn schema() -> FormSchema {
-        let by_sku = |kind: &str| KindForm::new(kind).key(KeyForm::new("sku").required());
-        FormSchema {
+impl Schema for Entries {
+    fn schema() -> EntrySchema {
+        let by_sku = |kind: &str| KindSchema::new(kind).key(KeySchema::new("sku").required());
+        EntrySchema {
             kinds: vec![
                 by_sku("item")
-                    .key(KeyForm::new("name").required())
-                    .key(KeyForm::new("price").required()),
-                by_sku("stock").key(KeyForm::new("n").required()),
-                by_sku("sale").key(KeyForm::new("n")),
+                    .key(KeySchema::new("name").required())
+                    .key(KeySchema::new("price").required()),
+                by_sku("stock").key(KeySchema::new("n").required()),
+                by_sku("sale").key(KeySchema::new("n")),
             ],
         }
     }
 }
 
-form_app!(Entries);
+schema_app!(Entries);

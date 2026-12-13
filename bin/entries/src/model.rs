@@ -43,8 +43,8 @@ impl Entry {
             .collect()
     }
 
-    pub fn json_values(&self) -> rigatonn_common::ui::EntryValues {
-        rigatonn_common::ui::EntryValues(
+    pub fn json_values(&self) -> rigatonn_common::view::EntryValues {
+        rigatonn_common::view::EntryValues(
             self.fields
                 .iter()
                 .map(|f| (f.key.clone(), f.value.clone()))

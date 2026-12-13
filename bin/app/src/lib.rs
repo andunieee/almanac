@@ -4,7 +4,7 @@
 
 mod dictation;
 mod entries;
-mod ledger_ui;
+mod ledger_view;
 mod ledgers;
 pub mod model;
 mod peers;
@@ -18,7 +18,7 @@ use freya::prelude::*;
 use crate::{
     dictation::DictationBar,
     entries::EntriesScreen,
-    ledger_ui::LedgerUiView,
+    ledger_view::DrawnView,
     ledgers::LedgersScreen,
     model::{Model, Snapshot, use_model},
     peers::PeersScreen,
@@ -103,7 +103,7 @@ pub struct Nav {
 
 impl Nav {
     /// Shows the selected ledger's state module, leaving the settings.
-    pub fn show_ui(mut self) {
+    pub fn show_view(mut self) {
         self.settings.set(false);
         self.section.set(0);
     }
@@ -160,7 +160,7 @@ impl Component for Shell {
         } else {
             let labels: Vec<String> = SECTIONS.iter().map(|s| s.to_string()).collect();
             let content: Element = match section() {
-                0 => UiScreen.into(),
+                0 => ViewScreen.into(),
                 1 => EntriesScreen.into(),
                 _ => PeersScreen.into(),
             };
@@ -273,12 +273,12 @@ impl Component for LedgerPicker {
     }
 }
 
-/// The selected ledger's UI, which can be switched to its others, what went wrong with it
+/// The selected ledger's view, which can be switched to its others, what went wrong with it
 /// lately, and dictation into it.
 #[derive(PartialEq)]
-struct UiScreen;
+struct ViewScreen;
 
-impl Component for UiScreen {
+impl Component for ViewScreen {
     fn render(&self) -> impl IntoElement {
         let p = use_palette();
         let model = use_model();
@@ -298,16 +298,16 @@ impl Component for UiScreen {
                         .child(Btn::new("Manage ledgers").on_press(move |()| nav.open_settings())),
                 );
         }
-        let switch = (view.uis.len() > 1).then(|| {
-            button_row().children(view.uis.iter().map(|ui| {
-                let selected = view.ui_name.as_ref() == Some(ui);
-                let (model, ledger, ui) = (
+        let switch = (view.views.len() > 1).then(|| {
+            button_row().children(view.views.iter().map(|name| {
+                let selected = view.view_name.as_ref() == Some(name);
+                let (model, ledger, name) = (
                     model.clone(),
                     view.ledger_id.clone().unwrap_or_default(),
-                    ui.clone(),
+                    name.clone(),
                 );
-                let button = Btn::new(ui.clone()).on_press(move |()| {
-                    model.select_ui(&ledger, &ui);
+                let button = Btn::new(name.clone()).on_press(move |()| {
+                    model.select_view(&ledger, &name);
                 });
                 if selected { button } else { button.outline() }.into_element()
             }))
@@ -319,11 +319,11 @@ impl Component for UiScreen {
             .map(view.halted.clone(), |el, halted| {
                 el.child(tinted_card(p.error, p.on_error).child(text(halted)))
             })
-            .maybe(view.dictation && !view.ui.root.is_empty(), |el| {
+            .maybe(view.dictation && !view.tree.root.is_empty(), |el| {
                 el.child(DictationBar)
             })
-            .child(LedgerUiView {
-                revision: model.app.ledger_ui().map_or(0, |ui| ui.revision()),
+            .child(DrawnView {
+                revision: model.app.view_engine().map_or(0, |view| view.revision()),
             })
             .maybe(!view.status.is_empty(), |el| {
                 el.child(small(view.status.clone(), p.text_muted))

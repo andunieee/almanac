@@ -12,7 +12,7 @@ use axum::{
 };
 use rigatonn::MdbxStore;
 use rigatonn_node::{Library, net};
-use rigatonn_serve::{ledgers::Peer, llm::Client, views::Views};
+use rigatonn_serve::{ledgers::Peer, llm::Client, reports::Reports as Views};
 use std::{net::SocketAddr, sync::Arc};
 
 mod api;
@@ -107,7 +107,7 @@ fn start(config: config::Config) -> anyhow::Result<Arc<AppState>> {
 
 fn router(state: Arc<AppState>) -> Router {
     let wasm = DefaultBodyLimit::max(MAX_WASM_SIZE);
-    let view_body = DefaultBodyLimit::max(rigatonn_serve::views::MAX_BODY);
+    let view_body = DefaultBodyLimit::max(rigatonn_serve::reports::MAX_BODY);
     Router::new()
         // the pages
         .route("/", get(web::page))
