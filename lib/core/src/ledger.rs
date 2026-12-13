@@ -563,11 +563,14 @@ mod tests {
         assert_eq!(supersedes(&first, &joined), Ok(true));
         assert_eq!(supersedes(&joined, &first), Ok(false));
 
-        // b can't make itself the leader, nor can a make b the leader without b taking it
+        // b can't make itself the leader, nor can a make b the leader without b taking it: in
+        // the founder's term, the leader is who the ledger's id is made from
         let forged = next(&joined, &b, |c| c.leader = b.public());
-        assert_eq!(verify_lineage(&forged), Err(InvalidConfig::NotTheLeader(3)));
+        assert_eq!(verify_lineage(&forged), Err(InvalidConfig::OtherLedger(3)));
         let given = next(&joined, &a, |c| c.leader = b.public());
-        assert_eq!(verify_lineage(&given), Err(InvalidConfig::NotTheLeader(3)));
+        assert_eq!(verify_lineage(&given), Err(InvalidConfig::OtherLedger(3)));
+        let signed_by_b = next(&joined, &b, |_| {});
+        assert_eq!(verify_lineage(&signed_by_b), Err(InvalidConfig::NotTheLeader(3)));
         // nor can b take what isn't offered to it
         assert!(take_over(&joined.config.config, &b.public()).is_none());
         let mut grabbed = next(&joined, &b, |c| {

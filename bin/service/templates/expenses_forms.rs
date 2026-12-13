@@ -2,7 +2,7 @@
 //! entries themselves.
 
 use rigatonn_wasm_shared::{
-    form::{Form, EntrySchema, KeySchema, KindSchema},
+    schema::{EntrySchema, KeySchema, KindSchema, Schema},
     schema_app,
 };
 

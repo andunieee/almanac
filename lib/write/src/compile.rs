@@ -323,7 +323,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(sdk.join("bundled")).unwrap(), STAMP);
         // and the compiler the SDK was built by can compile with it
         let code = r#"
-            use rigatonn_wasm_shared::{view::{ReportRequest, ReportResponse}, report_app};
+            use rigatonn_wasm_shared::{report::{ReportRequest, ReportResponse}, report_app};
             fn hello(_: &ReportRequest) -> ReportResponse { ReportResponse::text("hello") }
             report_app!(hello);
         "#;
@@ -337,7 +337,7 @@ mod tests {
             return;
         };
         let code = r#"
-            use rigatonn_wasm_shared::{view::{ReportRequest, ReportResponse}, report_app};
+            use rigatonn_wasm_shared::{report::{ReportRequest, ReportResponse}, report_app};
             #[derive(serde::Deserialize, Default)]
             struct Tally { total: i64 }
             fn hello(request: &ReportRequest) -> ReportResponse {
