@@ -59,6 +59,8 @@ pub struct LedgerView {
     pub offered_to_me: bool,
     pub rule: String,
     pub members: Vec<MemberView>,
+    /// the peers connected that aren't members, which its leader can add
+    pub newcomers: Vec<Newcomer>,
     /// the models it lends for dictation and speech, if any
     pub dictation: Option<Lent>,
     pub speech: Option<Lent>,
@@ -90,6 +92,15 @@ pub struct MemberView {
     pub leader: bool,
     pub offered: bool,
     pub me: bool,
+}
+
+/// A peer connected that isn't a member of the ledger.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Newcomer {
+    /// its key, hex
+    pub key: String,
+    /// what it calls itself, or a few characters of its key
+    pub name: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -463,6 +474,20 @@ impl Admin {
             })
             .collect();
         members.sort_by_key(|m| !m.leader);
+        let mut newcomers: Vec<Newcomer> = self
+            .node
+            .connected()
+            .keys()
+            .filter(|peer| !config.is_member(peer.as_bytes()))
+            .map(|peer| Newcomer {
+                key: to_hex(peer.as_bytes()),
+                name: names
+                    .get(&peer.to_string())
+                    .cloned()
+                    .unwrap_or_else(|| short(peer.as_bytes())),
+            })
+            .collect();
+        newcomers.sort_by(|a, b| a.name.cmp(&b.name));
         let lent = |account: &Account| Lent {
             account: account.id.clone(),
             model: account.model.clone(),
@@ -493,6 +518,7 @@ impl Admin {
             offered_to_me: config.offered_to == Some(me),
             rule: config.rule.clone(),
             members,
+            newcomers,
             dictation: config.dictation.as_ref().map(|d| lent(&d.chat)),
             speech: config
                 .dictation

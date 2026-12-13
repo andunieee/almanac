@@ -142,7 +142,7 @@ impl Component for Members {
             .child(title("Members"))
             .child(small(
                 "Only they sync the ledger. A peer is added by its key, which its app shows \
-                 in its peers, or its ticket.",
+                 in its peers, or its ticket, or from the peers connected.",
                 p.text_muted,
             ))
             .children(ledger.members.iter().map(|member| {
@@ -153,6 +153,21 @@ impl Component for Members {
                 }
                 .into_element()
             }))
+            .maybe(ledger.leads && !ledger.newcomers.is_empty(), |el| {
+                el.child(divider(&p))
+                    .child(small("Connected, and not members:", p.text_muted))
+                    .children(ledger.newcomers.iter().map(|newcomer| {
+                        let (model, id) = (model.clone(), ledger.id.clone());
+                        let (key, name) = (newcomer.key.clone(), newcomer.name.clone());
+                        button_row()
+                            .child(label().text(newcomer.name.clone()))
+                            .child(code(newcomer.key[..12].to_string(), p.text_muted))
+                            .child(Btn::new("Add").text().on_press(move |()| {
+                                problem.set(model.attempt(|a| a.add_member(&id, &key, &name)))
+                            }))
+                            .into_element()
+                    }))
+            })
             .maybe(ledger.leads, |el| {
                 el.child(divider(&p))
                     .child(Field::new(key).label("A new member's key or ticket".to_string()))
