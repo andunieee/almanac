@@ -16,8 +16,8 @@ mod store_redb;
 pub use author::{Author, InvalidVersion, verify};
 pub use ids::{LedgerId, ModuleHash, ParseHexError};
 pub use ledger::{
-    CONFIG_FORMAT, Config, DEFAULT_RULE, Dictation, InvalidConfig, Member, Module, Role, Rule,
-    SignedConfig, Source, extends, take_over, verify_chain,
+    CONFIG_FORMAT, Config, DEFAULT_RULE, Dictation, Handover, InvalidConfig, Lineage, Member,
+    Module, Role, Rule, SignedConfig, Source, supersedes, take_over, verify_lineage,
 };
 pub use report::{DEFAULT_REPORT_FUEL, ReportError, ReportHost, ReportModule, ReportSource};
 pub use run::{
@@ -36,7 +36,7 @@ pub use store_redb::RedbStore;
 
 #[doc(hidden)]
 pub mod testing {
-    use crate::{Author, Config, LedgerId, Member, ModuleHash, SignedConfig};
+    use crate::{Author, Config, LedgerId, Lineage, Member, ModuleHash};
 
     /// The modules of `wasm`.
     pub fn modules(wasm: &[u8]) -> crate::Modules {
@@ -45,7 +45,7 @@ pub mod testing {
 
     /// The first config of a ledger `founder` leads, running `wasm`: the same one every time,
     /// so tests can put several stores in it.
-    pub fn ledger(founder: &Author, wasm: &[u8]) -> Vec<SignedConfig> {
+    pub fn ledger(founder: &Author, wasm: &[u8]) -> Lineage {
         ledger_where(founder, wasm, |_| {})
     }
 
@@ -54,7 +54,7 @@ pub mod testing {
         founder: &Author,
         wasm: &[u8],
         change: impl FnOnce(&mut Config),
-    ) -> Vec<SignedConfig> {
+    ) -> Lineage {
         let seed = [0; 16];
         let mut config = Config {
             ledger: LedgerId::founded(&founder.public(), &seed),
@@ -69,7 +69,10 @@ pub mod testing {
             )
         };
         change(&mut config);
-        vec![founder.sign_config(config)]
+        Lineage {
+            handovers: Vec::new(),
+            config: founder.sign_config(config),
+        }
     }
 
     /// A tiny state module for tests: on every entry it increments `c` and sets `last` to the size

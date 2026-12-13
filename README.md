@@ -146,10 +146,13 @@ rule: 'true'
 3. The first config is written and signed by the founder, who leads the ledger and is its only
    member. The ledger is named after the file, without `state_`. The rule `true` lets members
    write anything.
-4. The ledger's id is derived from the founder's key, so anyone holding the chain of configs can
-   check each one is the leader's.
-5. `tmp/tally/ledgers/<ledger id>/` holds the module, as `<its hash>.wasm`, and `store/`, an
-   MDBX database of entries, states, snapshots and bookkeeping.
+4. The ledger's id is derived from the founder's key, so anyone can check the config is the
+   founder's. A ledger keeps only its latest config, with what proves who leads it: the
+   founder, until it offers the lead to a member, who takes it by signing that offer (a
+   *handover*). Each leadership is a *term*, and the config names its own, so it's checked
+   against the handovers alone, however many configs came before it.
+5. `tmp/tally/ledgers/<ledger id>/` holds what the config names by hash, the module here, in
+   `files/`, and `store/`, an MDBX database of entries, states, snapshots and bookkeeping.
 
 With one ledger, later commands don't need `--ledger`.
 
@@ -320,8 +323,9 @@ applied 4 entries
 ```
 
 **Inside:** only the leader can do this. The new build has another hash, so the leader writes
-and signs config version 2 naming it. The state is thrown away and rebuilt from the
-whole log. Members pick up the new config and module when they next sync, and rebuild too.
+and signs config version 2 naming it, which replaces version 1. The state is thrown away and
+rebuilt from the whole log. Members pick up the new config and module when they next sync, and
+rebuild too.
 
 **Halting:** if `apply` returns `Stop::Halt` for an entry, or the state module crashes (a panic,
 running out of fuel), it halts right before that entry:
@@ -369,8 +373,9 @@ target/debug/cli --dir tmp/tally2 join --peer <the leader's node id>
 
 **Inside:**
 
-1. The joining peer fetches the chain of configs and checks every signature from the founder's
-   on, then fetches the modules and checks them against their hashes.
+1. The joining peer fetches the config and the handovers of its leadership, and checks every
+   signature from the founder's on, then fetches what the config names (its modules, and its
+   sources) and checks it against their hashes.
 2. The two logs are compared by fingerprints of key ranges, narrowing down to the versions each
    side lacks, and only those are sent.
 3. The joining peer checks each entry's signature and the rule, then runs the entries through

@@ -1,6 +1,6 @@
 use crate::author::{self, Author};
 use crate::ids::{LedgerId, ModuleHash};
-use crate::ledger::{self, Config, InvalidConfig, Rule, SignedConfig};
+use crate::ledger::{self, Config, InvalidConfig, Lineage, Rule};
 use crate::store::{ReadTxn, Row, Store, Table, WriteTxn};
 use crate::sync::{Key, KeySource};
 use log::{trace, warn};
@@ -46,8 +46,11 @@ const META_FAILED: &[u8] = b"failed:";
 const META_HALTED: &[u8] = b"halted";
 /// the newest id made or seen here, which the clock that makes ids starts from
 const META_CLOCK: &[u8] = b"clock";
-/// the ledger's configs: big-endian version => messagepack [`SignedConfig`]
+/// the ledger's configs, as they were kept before lineages: big-endian version => a config
 const META_CONFIG: &[u8] = b"config:";
+/// the ledger's [`Lineage`], messagepack: its config, and the handovers that prove it's its
+/// leader's
+const META_LINEAGE: &[u8] = b"lineage";
 /// the version of the config the state was built under, which is rebuilt under another
 const META_BUILT: &[u8] = b"built";
 
@@ -80,8 +83,8 @@ pub struct RunEnvironment<S: Store + 'static> {
     pub(crate) views: Vec<(String, Compiled)>,
     /// what describes its entries
     pub(crate) schema: Option<Compiled>,
-    /// the ledger's configs, oldest first: the last one is in effect
-    chain: Vec<SignedConfig>,
+    /// the ledger's config in effect, and what proves it's its leader's
+    lineage: Lineage,
     /// its rule
     rule: Rule,
     linker: Linker<WasmData<S>>,
@@ -674,13 +677,20 @@ fn lower_dirty(dirty: &mut Option<Vec<u8>>, key: Vec<u8>) {
     }
 }
 
-/// The configs stored, oldest first.
-fn stored_chain(db: &impl Store) -> Result<Vec<SignedConfig>, RunError> {
-    db.read()?
-        .scan(Table::Meta, META_CONFIG)?
-        .into_iter()
-        .map(|(_, bytes)| Ok(rmp_serde::from_slice(&bytes)?))
-        .collect()
+/// The lineage stored, if there's a ledger. A ledger kept as every config it had, as before
+/// lineages, has none.
+fn stored_lineage(db: &impl Store) -> Result<Option<Lineage>, RunError> {
+    let txn = db.read()?;
+    if let Some(bytes) = txn.get(Table::Meta, META_LINEAGE)? {
+        return Ok(Some(rmp_serde::from_slice(&bytes)?));
+    }
+    if !txn.scan(Table::Meta, META_CONFIG)?.is_empty() {
+        return Err(anyhow::anyhow!(
+            "the ledger was made before ledgers kept only their latest config: found it again"
+        )
+        .into());
+    }
+    Ok(None)
 }
 
 /// A version key with its version and id swapped: its key in `Entries` from its key in `Log`,
@@ -821,45 +831,43 @@ impl<S: Store + 'static> RunEnvironment<S> {
         author: Author,
     ) -> Result<Self, RunError> {
         let db = S::open(db_path).map_err(RunError::Store)?;
-        let chain = stored_chain(&db)?;
-        if chain.is_empty() {
-            return Err(anyhow::anyhow!("there's no ledger in {}", db_path.display()).into());
-        }
-        Self::start_with(db, modules, author, chain)
+        let lineage = stored_lineage(&db)?
+            .ok_or_else(|| anyhow::anyhow!("there's no ledger in {}", db_path.display()))?;
+        Self::start_with(db, modules, author, lineage)
     }
 
-    /// Puts a ledger in a new store in `db_path`: `chain` is its configs (the first one, to
-    /// found it, or what a member had, to join it), and `modules` the state module the last one
-    /// names.
+    /// Puts a ledger in a new store in `db_path`: `lineage` is its config and the handovers
+    /// that prove it (its first config alone, to found it, or what a member had, to join it),
+    /// and `modules` the state module its config names.
     pub fn join(
         db_path: &std::path::Path,
         modules: &Modules,
         author: Author,
-        chain: Vec<SignedConfig>,
+        lineage: Lineage,
     ) -> Result<Self, RunError> {
         let db = S::open(db_path).map_err(RunError::Store)?;
-        if !stored_chain(&db)?.is_empty() {
+        if stored_lineage(&db)?.is_some() {
             return Err(
                 anyhow::anyhow!("there's a ledger in {} already", db_path.display()).into(),
             );
         }
-        Self::start_with(db, modules, author, chain)
+        Self::start_with(db, modules, author, lineage)
     }
 
     /// The config in effect of the ledger whose store is in `db_path`, to find the WASM of its
     /// state module before opening it; `None` if there's no ledger there.
     pub fn config_in(db_path: &std::path::Path) -> Result<Option<Config>, RunError> {
         let db = S::open(db_path).map_err(RunError::Store)?;
-        Ok(stored_chain(&db)?.pop().map(|s| s.config))
+        Ok(stored_lineage(&db)?.map(|l| l.config.config))
     }
 
     fn start_with(
         db: S,
         modules: &Modules,
         author: Author,
-        chain: Vec<SignedConfig>,
+        lineage: Lineage,
     ) -> Result<Self, RunError> {
-        let config = ledger::verify_chain(&chain)?;
+        let config = ledger::verify_lineage(&lineage)?;
         let mut wasm_config = wasmtime::Config::new();
         wasm_config.consume_fuel(true);
         let engine = Engine::new(&wasm_config).map_err(RunError::Wasm)?;
@@ -880,7 +888,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
             views: compiled.views,
             schema: compiled.schema,
             rule: Rule::compile(&config.rule),
-            chain: Vec::new(),
+            lineage: lineage.clone(),
             linker,
             db,
             base: Overlay::default(),
@@ -891,8 +899,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
             max_snapshots: DEFAULT_MAX_SNAPSHOTS,
             fuel_spent: Arc::default(),
         };
-        env.save_chain(&chain)?;
-        env.chain = chain;
+        env.save_lineage()?;
         // a state built under another config is rebuilt
         let version = env.config().version.to_le_bytes();
         let txn = env.db.write()?;
@@ -904,13 +911,14 @@ impl<S: Store + 'static> RunEnvironment<S> {
         Ok(env)
     }
 
-    /// Stores the configs not stored yet.
-    fn save_chain(&self, chain: &[SignedConfig]) -> Result<(), RunError> {
+    /// Stores the lineage, in place of the one stored.
+    fn save_lineage(&self) -> Result<(), RunError> {
         let txn = self.db.write()?;
-        for signed in &chain[self.chain.len()..] {
-            let key = [META_CONFIG, &signed.config.version.to_be_bytes()[..]].concat();
-            txn.put(Table::Meta, &key, &rmp_serde::to_vec(signed)?)?;
-        }
+        txn.put(
+            Table::Meta,
+            META_LINEAGE,
+            &rmp_serde::to_vec(&self.lineage)?,
+        )?;
         txn.commit()?;
         Ok(())
     }
@@ -945,12 +953,12 @@ impl<S: Store + 'static> RunEnvironment<S> {
 
     /// The ledger's config in effect.
     pub fn config(&self) -> &Config {
-        &self.chain.last().expect("a ledger has a config").config
+        &self.lineage.config.config
     }
 
-    /// Every config the ledger had, oldest first, which proves the last one is its leader's.
-    pub fn chain(&self) -> &[SignedConfig] {
-        &self.chain
+    /// The ledger's config, and the handovers of its leadership, which prove it's its leader's.
+    pub fn lineage(&self) -> &Lineage {
+        &self.lineage
     }
 
     /// Whether this device leads the ledger.
@@ -981,9 +989,11 @@ impl<S: Store + 'static> RunEnvironment<S> {
         config.format = ledger::CONFIG_FORMAT;
         config.name = config.name.trim().to_string();
         config.check().map_err(RunError::Rejected)?;
-        let mut chain = self.chain.clone();
-        chain.push(self.author.sign_config(config));
-        Ok(self.follow(chain, modules)?.unwrap_or_default())
+        let lineage = Lineage {
+            handovers: self.lineage.handovers.clone(),
+            config: self.author.sign_config(config),
+        };
+        Ok(self.follow(lineage, modules)?.unwrap_or_default())
     }
 
     /// Whether the leader offers this device to lead the ledger.
@@ -997,24 +1007,28 @@ impl<S: Store + 'static> RunEnvironment<S> {
         let config = ledger::take_over(self.config(), &self.author.public()).ok_or_else(|| {
             RunError::Rejected("the leader doesn't offer this device to lead".into())
         })?;
-        let mut chain = self.chain.clone();
-        chain.push(self.author.sign_config(config));
-        Ok(self.follow(chain, &Modules::new())?.unwrap_or_default())
+        let mut handovers = self.lineage.handovers.clone();
+        handovers.push(self.author.take(self.lineage.config.clone()));
+        let lineage = Lineage {
+            handovers,
+            config: self.author.sign_config(config),
+        };
+        Ok(self.follow(lineage, &Modules::new())?.unwrap_or_default())
     }
 
-    /// Follows the ledger's newer configs, as a peer handed them: `chain` must go on from the
-    /// one here, and `modules` have the WASM of the modules its last config names that aren't
-    /// compiled here yet. Rebuilds the state under it, unless it builds it as the one before
-    /// did (see [`Config::same_state`]). Returns `None` if `chain` isn't newer.
+    /// Follows the ledger's newer config, as a peer handed it: `lineage` must go on from the
+    /// one here (see [`ledger::supersedes`]), and `modules` have the WASM of the modules its
+    /// config names that aren't compiled here yet. Rebuilds the state under it, unless it builds
+    /// it as the one before did (see [`Config::same_state`]). Returns `None` if it isn't newer.
     pub fn follow(
         &mut self,
-        chain: Vec<SignedConfig>,
+        lineage: Lineage,
         modules: &Modules,
     ) -> Result<Option<ApplyReport>, RunError> {
-        if !ledger::extends(&self.chain, &chain)? {
+        if !ledger::supersedes(&self.lineage, &lineage)? {
             return Ok(None);
         }
-        let config = &chain.last().unwrap().config;
+        let config = &lineage.config.config;
         let compiled: Vec<&Compiled> = std::iter::once(&self.state)
             .chain(self.views.iter().map(|(_, view)| view))
             .chain(&self.schema)
@@ -1023,8 +1037,8 @@ impl<S: Store + 'static> RunEnvironment<S> {
         let same_state = self.config().same_state(config);
         (self.state, self.views, self.schema) = (compiled.state, compiled.views, compiled.schema);
         self.rule = Rule::compile(&config.rule);
-        self.save_chain(&chain)?;
-        self.chain = chain;
+        self.lineage = lineage;
+        self.save_lineage()?;
         if same_state {
             let txn = self.db.write()?;
             txn.put(
@@ -1999,7 +2013,7 @@ mod tests {
     }
 
     /// the ledger every test env is in, which peer 1 leads
-    fn ledger() -> Vec<SignedConfig> {
+    fn ledger() -> Lineage {
         crate::testing::ledger(&Author::from_secret([1; 32]), COUNTER_WAT.as_bytes())
     }
 
@@ -2025,7 +2039,7 @@ mod tests {
     }
 
     fn signed(mut entry: Entry, by: &Author) -> Entry {
-        by.sign(&mut entry, &ledger()[0].config.ledger);
+        by.sign(&mut entry, &ledger().config.config.ledger);
         entry
     }
 
@@ -2104,12 +2118,15 @@ mod tests {
             "Other",
             ModuleHash::of(COUNTER_WAT.as_bytes()),
         );
-        let chain = vec![founder.sign_config(first)];
+        let lineage = Lineage {
+            handovers: Vec::new(),
+            config: founder.sign_config(first),
+        };
         let founded = RunEnvironment::<MemStore>::join(
             std::path::Path::new(""),
             &modules(&[COUNTER_WAT]),
             founder,
-            chain,
+            lineage,
         )
         .unwrap();
         assert_ne!(founded.ledger_id(), id);
@@ -2146,18 +2163,18 @@ mod tests {
         );
         assert!(
             follower
-                .follow(leader.chain().to_vec(), &Modules::new())
+                .follow(leader.lineage().clone(), &Modules::new())
                 .is_err()
         );
         let report = follower
-            .follow(leader.chain().to_vec(), &modules(&[&strict]))
+            .follow(leader.lineage().clone(), &modules(&[&strict]))
             .unwrap();
         assert!(report.is_some());
         assert!(follower.missing_modules(leader.config()).is_empty());
         // and nothing happens the second time
         assert!(
             follower
-                .follow(leader.chain().to_vec(), &Modules::new())
+                .follow(leader.lineage().clone(), &Modules::new())
                 .unwrap()
                 .is_none()
         );
@@ -2209,7 +2226,7 @@ mod tests {
             )
             .unwrap();
         member
-            .follow(leader.chain().to_vec(), &Modules::new())
+            .follow(leader.lineage().clone(), &Modules::new())
             .unwrap();
         assert!(matches!(
             member.delete(entry.id),
@@ -2237,7 +2254,7 @@ mod tests {
             .reconfigure(|c| c.rule = "author.leader".into(), &Modules::new())
             .unwrap();
         member
-            .follow(leader.chain().to_vec(), &Modules::new())
+            .follow(leader.lineage().clone(), &Modules::new())
             .unwrap();
         assert_eq!(member.state_json("c").unwrap(), 1);
         assert!(matches!(

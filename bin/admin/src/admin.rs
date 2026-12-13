@@ -23,7 +23,7 @@ use rigatonn_write::{
     programs::{self, Bench, Files, LANGUAGE, Program},
 };
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::HashMap,
     future::Future,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -400,14 +400,16 @@ impl Admin {
             let wasm = programs::compile(&state, &files[&state], &admin.sdk)
                 .await
                 .map_err(|e| format!("The state module didn't compile: {e}"))?;
+            let text = files[&state].clone().into_bytes();
             let source = Source {
                 file: state.clone(),
                 language: LANGUAGE.into(),
-                text: files[&state].clone(),
+                text: ModuleHash::of(&text),
             };
+            let texts = Modules::from([(source.text, text)]);
             let ledger = admin
                 .library
-                .found_with(&name, &admin.name, wasm, Modules::new(), |c| {
+                .found_with(&name, &admin.name, wasm, texts, |c| {
                     c.sources = vec![source]
                 })
                 .map_err(|e| format!("{e:#}"))?;
@@ -467,17 +469,13 @@ impl Admin {
             label: format!("{} · {}", llm::pool::label(account), account.model),
         };
         let work = self.workspace(&ledger);
-        let published: BTreeMap<&str, &str> = config
-            .sources
-            .iter()
-            .map(|s| (s.file.as_str(), s.text.as_str()))
-            .collect();
+        let published = published(&ledger);
         let files = lock(&work.files).clone();
         let revisions = lock(&work.revisions).clone();
         let files: Vec<FileView> = programs::ordered(&files)
             .into_iter()
             .map(|name| FileView {
-                published: published.get(name.as_str()) == Some(&files[&name].as_str()),
+                published: published.get(&name) == Some(&files[&name]),
                 revision: revisions.get(&name).copied().unwrap_or_default(),
                 text: files[&name].clone(),
                 name,
@@ -657,10 +655,10 @@ impl Admin {
                 Some((name, text))
             })
             .collect();
-        let sources = ledger.config().sources;
+        let published = published(ledger);
         let files = match () {
             _ if !kept.is_empty() => kept,
-            _ if !sources.is_empty() => sources.into_iter().map(|s| (s.file, s.text)).collect(),
+            _ if !published.is_empty() => published,
             _ => programs::starting_files(),
         };
         let work = Arc::new(Workspace {
@@ -723,11 +721,10 @@ impl Admin {
     /// Puts the files back as they were published.
     pub fn discard(&self, id: &str) -> Result<(), String> {
         let ledger = self.ledger(id)?;
-        let sources = ledger.config().sources;
-        if sources.is_empty() {
+        let files = published(&ledger);
+        if files.is_empty() {
             return Err("Nothing of it was published from here yet.".into());
         }
-        let files: Files = sources.into_iter().map(|s| (s.file, s.text)).collect();
         self.workspace(&ledger)
             .replace(&self.data_dir, &ledger.id, files);
         self.changed();
@@ -771,11 +768,7 @@ impl Admin {
         if !files.contains_key(&Program::State.file()) {
             return Err("A ledger needs its state module, state.rs.".into());
         }
-        let published: BTreeMap<String, String> = config
-            .sources
-            .iter()
-            .map(|s| (s.file.clone(), s.text.clone()))
-            .collect();
+        let published = published(ledger);
         // what each program runs now, if it was published as it is
         let running = |program: &Program| match program {
             Program::State => Some(config.state),
@@ -809,14 +802,19 @@ impl Admin {
         if !failed.is_empty() {
             return Err(failed.join("\n\n"));
         }
-        let sources: Vec<Source> = programs::ordered(&files)
-            .into_iter()
-            .map(|file| Source {
-                text: files[&file].clone(),
+        let mut sources = Vec::new();
+        for file in programs::ordered(&files) {
+            let text = files[&file].clone().into_bytes();
+            let hash = ModuleHash::of(&text);
+            if !built.contains_key(&hash) {
+                modules.insert(hash, text);
+            }
+            sources.push(Source {
                 file,
                 language: LANGUAGE.into(),
-            })
-            .collect();
+                text: hash,
+            });
+        }
         let mut next = config.clone();
         next.views.clear();
         next.reports.clear();
@@ -1183,6 +1181,21 @@ impl Workspace {
         }
         *lock(&self.files) = files;
     }
+}
+
+/// The files of a ledger's programs as they're published: the sources its config names, those
+/// that are here. A member that's still fetching one has the others.
+fn published(ledger: &Ledger<RedbStore>) -> Files {
+    let texts = ledger.modules();
+    ledger
+        .config()
+        .sources
+        .into_iter()
+        .filter_map(|source| {
+            let text = texts.get(&source.text)?;
+            Some((source.file, String::from_utf8_lossy(text).into_owned()))
+        })
+        .collect()
 }
 
 /// Keeps a file being written in `dir`, or forgets it.

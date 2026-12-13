@@ -3,14 +3,14 @@
 //! is founded here (this peer leads it) or joined from a member that has it, and its config is
 //! changed by its leader, here, or followed from peers that have a newer one.
 //!
-//! On disk, `<dir>/<id>/` holds the store (`store/`) and the modules the config names
-//! (`<module hash>.wasm`).
+//! On disk, `<dir>/<id>/` holds the store (`store/`) and what the config names by hash, its
+//! modules' WASM and its sources (`files/<hash>`).
 
 use crate::net::LedgerInfo;
 use crate::session::SharedEnv;
 use rigatonn::{
-    ApplyReport, Author, Config, LedgerId, Member, ModuleHash, Modules, Role, RunEnvironment,
-    SignedConfig, Store,
+    ApplyReport, Author, Config, LedgerId, Lineage, Member, ModuleHash, Modules, Role,
+    RunEnvironment, Store,
 };
 use std::{
     collections::BTreeMap,
@@ -20,7 +20,8 @@ use std::{
 
 pub struct Ledger<S: Store + 'static> {
     pub id: LedgerId,
-    /// the WASM of the modules its config names, which members get from each other
+    /// what its config names by hash (its modules' WASM, and its sources), which members get
+    /// from each other
     modules: Mutex<Arc<Modules>>,
     pub env: SharedEnv<S>,
 }
@@ -34,8 +35,9 @@ impl<S: Store + 'static> Ledger<S> {
         self.env().config().clone()
     }
 
-    pub fn chain(&self) -> Vec<SignedConfig> {
-        self.env().chain().to_vec()
+    /// Its config, and what proves it's its leader's.
+    pub fn lineage(&self) -> Lineage {
+        self.env().lineage().clone()
     }
 
     pub fn name(&self) -> String {
@@ -47,7 +49,7 @@ impl<S: Store + 'static> Ledger<S> {
         }
     }
 
-    /// The WASM of the modules its config names.
+    /// What its config names by hash: its modules' WASM, and its sources.
     pub fn modules(&self) -> Arc<Modules> {
         lock(&self.modules).clone()
     }
@@ -115,7 +117,7 @@ impl<S: Store + Send + 'static> Library<S> {
             .ok_or_else(|| anyhow::anyhow!("there's no ledger in it"))?;
         let mut modules = Modules::new();
         for module in config.modules() {
-            modules.insert(module, std::fs::read(wasm_path(dir, &module))?);
+            modules.insert(module, std::fs::read(file_path(dir, &module))?);
         }
         let env = RunEnvironment::open(&store, &modules, self.author.clone())?;
         Ok(Ledger {
@@ -154,16 +156,16 @@ impl<S: Store + Send + 'static> Library<S> {
         let mut first = Config::first(founder, name, state);
         change(&mut first);
         first.check().map_err(anyhow::Error::msg)?;
-        self.join(vec![self.author.sign_config(first)], modules)
+        let lineage = Lineage {
+            handovers: Vec::new(),
+            config: self.author.sign_config(first),
+        };
+        self.join(lineage, modules)
     }
 
-    /// Adds a ledger from a member that has it: its configs, and the modules they name.
-    pub fn join(
-        &self,
-        chain: Vec<SignedConfig>,
-        modules: Modules,
-    ) -> anyhow::Result<Arc<Ledger<S>>> {
-        let config = rigatonn::verify_chain(&chain)?;
+    /// Adds a ledger from a member that has it: its lineage, and what its config names.
+    pub fn join(&self, lineage: Lineage, modules: Modules) -> anyhow::Result<Arc<Ledger<S>>> {
+        let config = rigatonn::verify_lineage(&lineage)?;
         let id = config.ledger;
         anyhow::ensure!(!self.contains(&id), "the ledger is here already");
         let modules = keep_named(modules, config);
@@ -171,10 +173,10 @@ impl<S: Store + Send + 'static> Library<S> {
         std::fs::create_dir_all(dir.join("store"))?;
         let result = (|| {
             for wasm in modules.values() {
-                write_wasm(&dir, wasm)?;
+                write_file(&dir, wasm)?;
             }
             let env =
-                RunEnvironment::join(&dir.join("store"), &modules, self.author.clone(), chain)?;
+                RunEnvironment::join(&dir.join("store"), &modules, self.author.clone(), lineage)?;
             anyhow::Ok(Ledger {
                 id,
                 modules: Mutex::new(Arc::new(modules)),
@@ -210,7 +212,7 @@ impl<S: Store + Send + 'static> Library<S> {
         let ledger = self.ledger(id)?;
         let mut env = ledger.env();
         for wasm in modules.values() {
-            write_wasm(&self.ledger_dir(id), wasm)?;
+            write_file(&self.ledger_dir(id), wasm)?;
         }
         let report = env.reconfigure(change, &modules);
         let config = env.config().clone();
@@ -255,41 +257,40 @@ impl<S: Store + Send + 'static> Library<S> {
             .collect()
     }
 
-    /// Follows a ledger's newer configs from a peer, with the modules they name that aren't
-    /// here yet. Returns `None` if they aren't newer.
+    /// Follows a ledger's newer config from a peer, with what it names that isn't here yet.
+    /// Returns `None` if it isn't newer.
     pub fn follow(
         &self,
         id: &LedgerId,
-        chain: Vec<SignedConfig>,
+        lineage: Lineage,
         modules: Modules,
     ) -> anyhow::Result<Option<ApplyReport>> {
         let ledger = self.ledger(id)?;
         let mut env = ledger.env();
         for wasm in modules.values() {
-            write_wasm(&self.ledger_dir(id), wasm)?;
+            write_file(&self.ledger_dir(id), wasm)?;
         }
-        let report = env.follow(chain, &modules);
+        let report = env.follow(lineage, &modules);
         let config = env.config().clone();
         drop(env);
         self.keep_modules(&ledger, modules, &config);
         Ok(report?)
     }
 
-    /// Keeps the modules `config` names, `new` ones among them, and drops the others, files
-    /// included.
+    /// Keeps what `config` names, `new` ones among it, and drops the rest, files included.
     fn keep_modules(&self, ledger: &Ledger<S>, new: Modules, config: &Config) {
         let mut modules = (*ledger.modules()).clone();
         modules.extend(new);
         let modules = keep_named(modules, config);
         let dir = self.ledger_dir(&ledger.id);
-        let keep: Vec<PathBuf> = modules.keys().map(|m| wasm_path(&dir, m)).collect();
+        let keep: Vec<PathBuf> = modules.keys().map(|m| file_path(&dir, m)).collect();
         *lock(&ledger.modules) = Arc::new(modules);
-        let Ok(files) = std::fs::read_dir(&dir) else {
+        let Ok(files) = std::fs::read_dir(dir.join(FILES)) else {
             return;
         };
         for file in files.flatten() {
             let path = file.path();
-            if path.extension().is_some_and(|e| e == "wasm") && !keep.contains(&path) {
+            if !keep.contains(&path) {
                 std::fs::remove_file(path).ok();
             }
         }
@@ -327,15 +328,20 @@ fn keep_named(mut modules: Modules, config: &Config) -> Modules {
     modules
 }
 
-fn wasm_path(dir: &Path, module: &ModuleHash) -> PathBuf {
-    dir.join(format!("{module}.wasm"))
+/// Where a ledger's directory keeps what its config names by hash.
+const FILES: &str = "files";
+
+fn file_path(dir: &Path, hash: &ModuleHash) -> PathBuf {
+    dir.join(FILES).join(hash.to_hex())
 }
 
-/// Writes a module atomically, so a crash never leaves a truncated one behind.
-fn write_wasm(dir: &Path, wasm: &[u8]) -> std::io::Result<()> {
-    let path = wasm_path(dir, &ModuleHash::of(wasm));
+/// Writes what a config names by hash atomically, so a crash never leaves a truncated one
+/// behind.
+fn write_file(dir: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let path = file_path(dir, &ModuleHash::of(bytes));
+    std::fs::create_dir_all(dir.join(FILES))?;
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, wasm)?;
+    std::fs::write(&tmp, bytes)?;
     std::fs::rename(&tmp, path)
 }
 
@@ -399,13 +405,13 @@ mod tests {
         for _ in 0..3 {
             ledger.env().add("k".into(), vec![], None).unwrap();
         }
-        assert!(member.join(ledger.chain(), Modules::new()).is_err());
+        assert!(member.join(ledger.lineage(), Modules::new()).is_err());
         let joined = member
-            .join(ledger.chain(), (*ledger.modules()).clone())
+            .join(ledger.lineage(), (*ledger.modules()).clone())
             .unwrap();
         assert!(
             member
-                .join(ledger.chain(), (*ledger.modules()).clone())
+                .join(ledger.lineage(), (*ledger.modules()).clone())
                 .is_err()
         );
         // only the leader changes it
@@ -424,9 +430,13 @@ mod tests {
         // the member needs its module to follow
         let module = ModuleHash::of(strict.as_bytes());
         assert_eq!(member.missing_modules(&id, &ledger.config()), vec![module]);
-        assert!(member.follow(&id, ledger.chain(), Modules::new()).is_err());
+        assert!(
+            member
+                .follow(&id, ledger.lineage(), Modules::new())
+                .is_err()
+        );
         let new = Modules::from([(module, ledger.modules()[&module].clone())]);
-        assert!(member.follow(&id, ledger.chain(), new).unwrap().is_some());
+        assert!(member.follow(&id, ledger.lineage(), new).unwrap().is_some());
         assert!(member.missing_modules(&id, &ledger.config()).is_empty());
         assert_eq!(joined.info(), ledger.info());
         drop((joined, member));

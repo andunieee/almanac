@@ -8,7 +8,9 @@ use crate::{
     compile_tool, first_error,
     llm::{Call, Client, Provider, Tool},
 };
-use rigatonn::{Author, Config, MemStore, Member, ModuleHash, Modules, Query, RunEnvironment};
+use rigatonn::{
+    Author, Config, Lineage, MemStore, Member, ModuleHash, Modules, Query, RunEnvironment,
+};
 use rigatonn_common::{
     entry::{Entry, EntryId, PeerPrefix},
     rmp_json,
@@ -71,12 +73,19 @@ pub fn try_entries(wasm: &[u8], entries: &[TryEntry]) -> Result<Tried, String> {
         "Try",
         ModuleHash::of(wasm),
     );
-    let chain = vec![author.sign_config(first)];
-    let ledger = chain[0].config.ledger;
+    let ledger = first.ledger;
+    let lineage = Lineage {
+        handovers: Vec::new(),
+        config: author.sign_config(first),
+    };
     let modules = Modules::from([(ModuleHash::of(wasm), wasm.to_vec())]);
-    let mut env =
-        RunEnvironment::<MemStore>::join(std::path::Path::new(""), &modules, author.clone(), chain)
-            .map_err(|e| e.to_string())?;
+    let mut env = RunEnvironment::<MemStore>::join(
+        std::path::Path::new(""),
+        &modules,
+        author.clone(),
+        lineage,
+    )
+    .map_err(|e| e.to_string())?;
     let meter = env.fuel_meter();
 
     // signed as if they came from a peer, and applied all at once: that reports both the

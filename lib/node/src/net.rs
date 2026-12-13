@@ -37,7 +37,7 @@ use iroh::{
     },
 };
 use iroh_tickets::endpoint::EndpointTicket;
-use rigatonn::{ApplyReport, Author, LedgerId, ModuleHash, Modules, SignedConfig, Store};
+use rigatonn::{ApplyReport, Author, LedgerId, Lineage, ModuleHash, Modules, Store};
 use rigatonn_common::entry::PeerPrefix;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -45,7 +45,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use crate::library::{Ledger, Library};
 use crate::session::{SharedEnv, SyncStats, read_frame, sync_session, write_frame};
 
-pub const ALPN: &[u8] = b"rigatonn/sync/8";
+pub const ALPN: &[u8] = b"rigatonn/sync/9";
 /// Tells a peer found on the local network that this node is around too: a [`Hello`] on a
 /// unidirectional stream, and the connection closes.
 pub const HELLO_ALPN: &[u8] = b"rigatonn/hello/2";
@@ -110,9 +110,9 @@ pub enum Request {
     /// the ledgers offered to it (those it's a member of), and the node's name; answered with
     /// a [`Catalog`]
     Catalog,
-    /// a ledger's configs; answered with a `Result<Vec<SignedConfig>, String>`
+    /// a ledger's config and the handovers that prove it; answered with a `Result<Lineage, String>`
     Config { ledger: LedgerId },
-    /// the WASM of a module a ledger's config names; answered with a
+    /// what a ledger's config names by hash (a module's WASM, or a source); answered with a
     /// `Result<serde_bytes::ByteBuf, String>`
     Module {
         ledger: LedgerId,
@@ -520,18 +520,17 @@ impl<H: Host> Node<H> {
             .ok_or_else(|| anyhow::anyhow!("peer closed the stream"))
     }
 
-    /// Gets a ledger's configs from a peer, and the modules the last one names that aren't
-    /// here.
+    /// Gets a ledger's lineage from a peer, and what its config names that isn't here.
     async fn ask_ledger(
         &self,
         conn: &Connection,
         ledger: LedgerId,
-    ) -> Result<(Vec<SignedConfig>, Modules), String> {
-        let chain = self
-            .ask::<Result<Vec<SignedConfig>, String>>(conn, &Request::Config { ledger })
+    ) -> Result<(Lineage, Modules), String> {
+        let lineage = self
+            .ask::<Result<Lineage, String>>(conn, &Request::Config { ledger })
             .await
             .map_err(|e| format!("{e:#}"))??;
-        let config = rigatonn::verify_chain(&chain).map_err(|e| e.to_string())?;
+        let config = rigatonn::verify_lineage(&lineage).map_err(|e| e.to_string())?;
         if config.ledger != ledger {
             return Err("the peer sent another ledger's configs".into());
         }
@@ -553,15 +552,15 @@ impl<H: Host> Node<H> {
             }
             modules.insert(module, wasm);
         }
-        Ok((chain, modules))
+        Ok((lineage, modules))
     }
 
     /// Follows a ledger's newer config from a connected peer.
     async fn follow(&self, conn: &Connection, ledger: LedgerId) {
         let peer = conn.remote_id();
         let result = match self.ask_ledger(conn, ledger).await {
-            Ok((chain, modules)) => self
-                .blocking(move |h| h.library().follow(&ledger, chain, modules))
+            Ok((lineage, modules)) => self
+                .blocking(move |h| h.library().follow(&ledger, lineage, modules))
                 .await
                 .and_then(|r| r)
                 .map_err(|e| format!("{e:#}")),
@@ -603,10 +602,10 @@ impl<H: Host> Node<H> {
                     send.finish().ok();
                 }
                 Request::Config { ledger } => {
-                    let chain = self
-                        .blocking(move |h| shared_with(h, &ledger, &peer).map(|l| l.chain()))
+                    let lineage = self
+                        .blocking(move |h| shared_with(h, &ledger, &peer).map(|l| l.lineage()))
                         .await?;
-                    write_frame(&mut send, &chain).await?;
+                    write_frame(&mut send, &lineage).await?;
                     send.finish().ok();
                 }
                 Request::Module { ledger, module } => {
@@ -887,8 +886,8 @@ impl<H: Host> Node<H> {
         let conn = lock(&self.connections).get(&peer).cloned();
         let result = async {
             let conn = conn.ok_or("the peer isn't connected")?;
-            let (chain, modules) = self.ask_ledger(&conn, ledger).await?;
-            self.blocking(move |h| h.library().join(chain, modules).map(|_| ()))
+            let (lineage, modules) = self.ask_ledger(&conn, ledger).await?;
+            self.blocking(move |h| h.library().join(lineage, modules).map(|_| ()))
                 .await
                 .and_then(|r| r)
                 .map_err(|e| format!("{e:#}"))?;

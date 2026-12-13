@@ -1,5 +1,5 @@
 use crate::ids::LedgerId;
-use crate::ledger::{Config, SignedConfig};
+use crate::ledger::{Config, Handover, SignedConfig};
 use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
 use rigatonn_common::entry::{Entry, EntryId, PeerPrefix, Signature};
 
@@ -32,10 +32,16 @@ impl Author {
         });
     }
 
-    /// Signs a config, as the leader of the version before it (or the founder, for the first).
+    /// Signs a config, as the leader of its term.
     pub fn sign_config(&self, config: Config) -> SignedConfig {
         let signature = self.0.sign(&config.signed_bytes()).to_bytes();
         SignedConfig { config, signature }
+    }
+
+    /// Takes the leadership `offer` offers this author, which leads the next term.
+    pub fn take(&self, offer: SignedConfig) -> Handover {
+        let taken = self.0.sign(&Handover::signed_bytes(&offer)).to_bytes();
+        Handover { offer, taken }
     }
 }
 
