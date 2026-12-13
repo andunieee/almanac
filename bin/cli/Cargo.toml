@@ -24,7 +24,5 @@ edit = "0.1"
 tempfile = "3.0"
 mimalloc = "0.1.47"
 rigatonn_node = { path = "../../lib/node" }
-# draws UIs as text; no bundled wasm SDK, since the CLI doesn't compile modules
-rigatonn_write = { path = "../../lib/write" }
 url = "2"
 iroh = "1.3"

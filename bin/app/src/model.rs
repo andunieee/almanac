@@ -6,8 +6,8 @@ use freya::prelude::*;
 use futures_channel::mpsc;
 use futures_util::StreamExt;
 use rigatonn_app_core::{
-    AiView, AppError, AppView, DictateMode, EntryView, LedgerView, PeersView, RigatonnApp, Role,
-    VersionView, WritingView,
+    AppError, AppView, DictateMode, EntryView, LedgerView, PeersView, RigatonnApp, Role,
+    VersionView,
 };
 
 /// Entries the raw log shows, the newest ones.
@@ -20,10 +20,6 @@ pub struct Snapshot {
     pub ledgers: Vec<LedgerView>,
     pub peers: PeersView,
     pub entries: Vec<EntryView>,
-    /// the accounts with providers of models, and the model each use takes
-    pub ai: AiView,
-    /// what a model writing a module is doing, or did last
-    pub writing: WritingView,
     /// bumped on every refresh, so what's fetched on demand (histories) is fetched again
     pub generation: u64,
 }
@@ -88,8 +84,6 @@ impl Model {
             ledgers: app.ledgers(),
             peers: app.peers(),
             entries: app.entries(ENTRY_LIMIT).unwrap_or_default(),
-            ai: app.ai(),
-            writing: app.writing(),
             generation,
         };
         let mut state = self.snapshot;
@@ -204,56 +198,6 @@ impl Model {
 
     pub fn sync_now(&self) -> Option<String> {
         self.attempt(|a| a.sync_now())
-    }
-
-    /// Adds an account (`id` empty) or changes one, asking it for its models. What came of
-    /// asking, or what went wrong.
-    pub async fn save_account(
-        &self,
-        id: &str,
-        name: &str,
-        preset: &str,
-        base_url: &str,
-        wire: &str,
-        api_key: &str,
-    ) -> Result<String, String> {
-        let result = self
-            .app
-            .save_account(
-                id.into(),
-                name.into(),
-                preset.into(),
-                base_url.into(),
-                wire.into(),
-                api_key.into(),
-            )
-            .await;
-        self.refresh();
-        result.map_err(|e| e.to_string())
-    }
-
-    /// Asks an account for its models again.
-    pub async fn list_models(&self, id: &str) -> Result<String, String> {
-        let result = self.app.list_models(id.into()).await;
-        self.refresh();
-        result.map_err(|e| e.to_string())
-    }
-
-    pub fn remove_account(&self, id: &str) -> Option<String> {
-        self.attempt(|a| a.remove_account(id.into()))
-    }
-
-    pub fn pick_model(&self, what: &str, account: &str, model: &str) -> Option<String> {
-        self.attempt(|a| a.pick_model(what.into(), account.into(), model.into()))
-    }
-
-    /// Has a model write a module (`what`) for a ledger this device leads, or a new ledger.
-    pub fn write_module(&self, ledger: &str, what: &str, name: &str, ask: &str) -> Option<String> {
-        self.attempt(|a| a.write_module(ledger.into(), what.into(), name.into(), ask.into()))
-    }
-
-    pub fn share_account(&self, ledger: &str, account: &str, share: bool) -> Option<String> {
-        self.attempt(|a| a.share_account(ledger.into(), account.into(), share))
     }
 
     /// What was said in `audio`, a recording in the format `file`'s extension says.

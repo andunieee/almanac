@@ -6,9 +6,8 @@
 //! keeps every ledger in sync with its other members, and changes the configs of those this
 //! device leads. The UI draws [`AppView`]s and the other views, and reports what the user does
 //! with [`RigatonnApp::input`] and the rest. What the user says can be put into the state module's
-//! UI by a model, with [`RigatonnApp::dictate`].
+//! UI by a model, with [`RigatonnApp::dictate`], when the ledger's leader lends one for it.
 
-pub mod ai;
 pub mod dictate;
 mod engine;
 mod peers;
@@ -16,16 +15,13 @@ mod peers;
 pub mod testing;
 pub mod time;
 pub mod view;
-pub mod write;
 
-pub use ai::{AccountView, AiView, UseView};
 pub use dictate::Mode as DictateMode;
 pub use engine::Engine;
 pub use hypereffect;
 pub use rigatonn::Role;
 pub use rigatonn_llm as llm;
 pub use view::{Input, UiView, Widget};
-pub use write::{WritingLine, WritingView};
 
 use iroh::PublicKey;
 use peers::{PeerBook, SourceKind};
@@ -106,6 +102,10 @@ pub struct AppView {
     pub ui: UiView,
     /// what went wrong lately, if anything
     pub status: String,
+    /// its leader lends a model to take dictation with
+    pub dictation: bool,
+    /// and one to turn speech into text
+    pub speech: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -143,8 +143,6 @@ pub struct LedgerView {
     pub rule: String,
     /// who syncs it, the leader first
     pub members: Vec<MemberView>,
-    /// the ids of the accounts with providers of models its leader shares with its members
-    pub ai: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -333,10 +331,7 @@ struct Shared {
     status: Mutex<String>,
     /// the ledgers being joined, so each is asked for once
     joining: Mutex<HashSet<LedgerId>>,
-    /// the device's accounts with providers of models, and the model each use takes
-    ai: Mutex<rigatonn_llm::Ai>,
-    /// what a model writing a module is doing, or did last
-    writing: Mutex<WritingView>,
+    /// asks the models dictation uses
     llm: Arc<rigatonn_llm::Client>,
     listener: Arc<dyn AppListener>,
 }
@@ -503,8 +498,6 @@ impl RigatonnApp {
         listener: Arc<dyn AppListener>,
     ) -> Result<Arc<Self>, AppError> {
         let data_dir = data_dir.map(PathBuf::from).unwrap_or_else(default_data_dir);
-        #[cfg(not(target_os = "android"))]
-        crate::write::ensure(&data_dir)?;
         let secret = net::load_or_create_secret(&data_dir)?;
         let name = std::fs::read_to_string(data_dir.join("name"))
             .map(|n| n.trim().to_string())
@@ -542,8 +535,6 @@ impl RigatonnApp {
             bluetooth,
             current: Mutex::new(None),
             status: Mutex::new(String::new()),
-            ai: Mutex::new(ai::load(&data_dir)),
-            writing: Mutex::default(),
             llm: Arc::new(rigatonn_llm::Client::new("rigatonn-app")),
             listener,
         });
@@ -590,6 +581,7 @@ impl RigatonnApp {
                         time::label(id.secs(), None)
                     )
                 });
+                let dictation = ledger.config().dictation;
                 AppView {
                     ledger: Some(ledger.name()),
                     ledger_id: Some(ledger.id.to_hex()),
@@ -598,6 +590,8 @@ impl RigatonnApp {
                     halted,
                     ui,
                     status: if own.is_empty() { status } else { own },
+                    speech: dictation.as_ref().is_some_and(|d| d.speech.is_some()),
+                    dictation: dictation.is_some(),
                 }
             }
             None => AppView {
@@ -613,6 +607,8 @@ impl RigatonnApp {
                 status: "There's no ledger yet: found one with a ledger's .wasm, or get one \
                          from a peer."
                     .into(),
+                dictation: false,
+                speech: false,
             },
         }
     }
@@ -998,12 +994,14 @@ impl RigatonnApp {
             if said.is_empty() {
                 return Err(failed("Say what to put in first."));
             }
-            let provider = shared
-                .provider_for(rigatonn_llm::Use::Dictation)
-                .ok_or_else(|| failed("Pick a model for dictation in the settings first."))?;
             let (ledger, engine) = shared
                 .current()
                 .ok_or_else(|| failed("There's no ledger."))?;
+            let provider = ledger
+                .config()
+                .dictation
+                .map(|d| rigatonn_llm::pool::provider(&d.chat, &d.chat.model))
+                .ok_or_else(|| failed("This ledger's leader lends no model for dictation."))?;
             Ok((said, provider, engine, ledger.name()))
         })();
         async move {
@@ -1022,7 +1020,7 @@ impl RigatonnApp {
     }
 
     /// What was said in `audio`, a recording in the format `file`'s extension says (e.g.
-    /// `said.wav`), as the model picked for speech hears it.
+    /// `said.wav`), as the model the selected ledger's leader lends for speech hears it.
     pub fn transcribe(
         &self,
         audio: Vec<u8>,
@@ -1030,8 +1028,10 @@ impl RigatonnApp {
     ) -> impl Future<Output = Result<String, AppError>> + use<> {
         let shared = self.shared.clone();
         let provider = shared
-            .provider_for(rigatonn_llm::Use::Speech)
-            .ok_or_else(|| failed("Pick a model for speech first."));
+            .current()
+            .and_then(|(ledger, _)| ledger.config().dictation?.speech)
+            .map(|speech| rigatonn_llm::pool::provider(&speech, &speech.model))
+            .ok_or_else(|| failed("This ledger's leader lends no model for speech."));
         async move {
             let provider = provider?;
             let llm = shared.llm.clone();
@@ -1299,7 +1299,6 @@ impl RigatonnApp {
             offered_to_me: config.offered_to == Some(*me.as_bytes()),
             rule: config.rule.clone(),
             members,
-            ai: config.ai.iter().map(|a| a.id.clone()).collect(),
         }
     }
 
@@ -1397,7 +1396,7 @@ fn handle_node_events(events: mpsc::Receiver<net::Event>, shared: &Arc<Shared>) 
                 peer,
                 source,
                 name,
-                ledgers: ledgers,
+                ledgers,
             } => {
                 let mut book = book();
                 let found = book.nearby.entry(peer).or_default();
@@ -1461,8 +1460,6 @@ fn handle_node_events(events: mpsc::Receiver<net::Event>, shared: &Arc<Shared>) 
         shared.listener.changed();
     }
 }
-
-/// Where the provider dictation uses is kept, in the data directory.
 
 /// Runs `make`'s future on a thread of its own, with a runtime for it (the app's UI has its own
 /// executor, which isn't tokio's).

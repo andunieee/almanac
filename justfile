@@ -39,8 +39,8 @@ views:
   cargo build --release --target {{wasm_target}} $(ls wasm/views | sed 's/^/-p view_/')
   @ls {{target_dir}}/{{wasm_target}}/{{wasm_profile}}/view_*.wasm
 
-# Run the desktop app (its data under DATA_DIR, if set), with the wasm SDK it embeds
-run-app: wasm-sdk
+# Run the desktop app (its data under DATA_DIR, if set)
+run-app:
   cargo run -p rigatonn_app
 
 # ABIs to build the Android library for, comma-separated (x86_64 for emulators)
@@ -132,7 +132,7 @@ server-web:
 
 # Build the SDK servers compile views and state modules with (the ones a model writes): the wasm32
 # rlibs of wasm_shared and its dependencies, the proc-macros they use, the crates modules may
-# name, and the rustc that built them. The app and server embed it, so build this before them.
+# name, and the rustc that built them. The admin app embeds it, so build this before it.
 wasm-sdk out="target/wasm-sdk":
   #!/usr/bin/env bash
   set -euo pipefail

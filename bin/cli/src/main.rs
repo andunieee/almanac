@@ -13,6 +13,7 @@ use rigatonn_node::{Library, net, views};
 use std::io::Write;
 
 mod editable_entry;
+mod text_ui;
 mod ui;
 use crate::editable_entry::EditableEntry;
 

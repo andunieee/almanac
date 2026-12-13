@@ -1,5 +1,6 @@
-//! A peer's accounts with providers, those the leaders of its ledgers share with it, and the model
-//! it uses for each thing models do for it.
+//! A peer's accounts with providers, the models it last used with each, and the model it works
+//! with. The leader of a ledger may lend one with a model to its members for dictation (see
+//! `rigatonn::Dictation`), which they ask through [`provider`].
 
 use crate::{Account, Provider, provider_name};
 use serde::{Deserialize, Serialize};
@@ -8,75 +9,7 @@ use std::collections::BTreeMap;
 /// The most models remembered as last used with an account.
 const RECENT: usize = 6;
 
-/// What models do for a peer, each with a model of its own.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Use {
-    /// put what's said into a ledger's UI, or into its forms
-    Dictation,
-    /// turn what's said into text, for dictation
-    Speech,
-    /// write state modules, for new ledgers or changes to one
-    States,
-    /// write UIs and forms
-    Uis,
-    /// write views: reports, pages and files a ledger's state is served as
-    Views,
-}
-
-impl Use {
-    pub const ALL: [Use; 5] = [
-        Use::Dictation,
-        Use::Speech,
-        Use::States,
-        Use::Uis,
-        Use::Views,
-    ];
-    /// the uses that take a model that chats, which a new account's first model is fit for
-    pub const CHAT: [Use; 4] = [Use::Dictation, Use::States, Use::Uis, Use::Views];
-
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Use::Dictation => "dictation",
-            Use::Speech => "speech",
-            Use::States => "states",
-            Use::Uis => "uis",
-            Use::Views => "views",
-        }
-    }
-
-    pub fn parse(s: &str) -> Option<Use> {
-        Use::ALL.into_iter().find(|u| u.as_str() == s)
-    }
-
-    pub fn label(&self) -> &'static str {
-        match self {
-            Use::Dictation => "Dictation and forms",
-            Use::Speech => "Speech to text",
-            Use::States => "Writing state modules",
-            Use::Uis => "Writing UIs and forms",
-            Use::Views => "Writing views and reports",
-        }
-    }
-
-    pub fn about(&self) -> &'static str {
-        match self {
-            Use::Dictation => "Puts what you say into a ledger's UI, or fills in its forms.",
-            Use::Speech => "Turns what you say into text, for dictation.",
-            Use::States => {
-                "Writes the module that builds a ledger's state, for a new ledger or a change to one."
-            }
-            Use::Uis => {
-                "Writes the UIs that show the state and ask for entries, and the forms that describe them."
-            }
-            Use::Views => {
-                "Writes views: the reports, pages and files a ledger's state is served as."
-            }
-        }
-    }
-}
-
-/// The model a use takes, and of which account.
+/// A model, and the account it's of.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pick {
     /// its id
@@ -84,19 +17,10 @@ pub struct Pick {
     pub model: String,
 }
 
-/// An account a ledger's leader shares, and the ledger's name.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Shared {
-    pub account: Account,
-    pub ledger: String,
-}
-
 /// An account as the settings show it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Listed {
     pub account: Account,
-    /// the ledgers that share it, none if it's the peer's own
-    pub shared_by: Vec<String>,
     /// the models to suggest: those last used, the one its owner suggests, then those it listed
     pub suggestions: Vec<String>,
     /// whether it listed its models when asked; otherwise they're typed
@@ -118,52 +42,32 @@ pub fn label(account: &Account) -> String {
     }
 }
 
-/// A peer's own accounts, and the model it uses for each thing, of these or of those shared with
-/// it. Shared ones aren't kept here, as the ledgers' configs have them.
+/// A peer's accounts, and the model it works with.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Ai {
     #[serde(default)]
     pub accounts: Vec<Account>,
-    /// what each account (of its own, or shared with it) listed the last time it was asked
+    /// what each account listed the last time it was asked
     #[serde(default)]
     pub models: BTreeMap<String, Vec<String>>,
     /// the models last used with each account, the last first
     #[serde(default)]
     pub recent: BTreeMap<String, Vec<String>>,
+    /// the model it works with, if it picked one
     #[serde(default)]
-    pub picks: BTreeMap<Use, Pick>,
+    pub pick: Option<Pick>,
 }
 
 impl Ai {
-    /// Every account it may use: its own, then those `shared` with it that aren't the same as one
-    /// of its own (the same id, or the same key to the same API), each once with the ledgers that
-    /// share it.
-    pub fn pool(&self, shared: &[Shared]) -> Vec<Listed> {
-        let mut pool: Vec<Listed> = self
-            .accounts
+    /// Its accounts, as the settings show them.
+    pub fn pool(&self) -> Vec<Listed> {
+        self.accounts
             .iter()
-            .map(|a| self.listed(a.clone(), Vec::new()))
-            .collect();
-        for shared in shared {
-            let a = &shared.account;
-            let same = |l: &&mut Listed| {
-                l.account.id == a.id
-                    || (l.account.base_url == a.base_url && l.account.api_key == a.api_key)
-            };
-            match pool.iter_mut().find(same) {
-                Some(l) if !l.shared_by.is_empty() => {
-                    if !l.shared_by.contains(&shared.ledger) {
-                        l.shared_by.push(shared.ledger.clone());
-                    }
-                }
-                Some(_) => {}
-                None => pool.push(self.listed(a.clone(), vec![shared.ledger.clone()])),
-            }
-        }
-        pool
+            .map(|a| self.listed(a.clone()))
+            .collect()
     }
 
-    fn listed(&self, account: Account, shared_by: Vec<String>) -> Listed {
+    fn listed(&self, account: Account) -> Listed {
         let listed = self.models.get(&account.id);
         let mut suggestions: Vec<String> = Vec::new();
         let recent = self.recent.get(&account.id).into_iter().flatten();
@@ -178,55 +82,47 @@ impl Ai {
         Listed {
             listed: listed.is_some_and(|m| !m.is_empty()),
             account,
-            shared_by,
             suggestions,
         }
     }
 
-    /// The account `id`, of its own or shared with it.
-    pub fn account(&self, shared: &[Shared], id: &str) -> Option<Account> {
-        self.accounts
-            .iter()
-            .chain(shared.iter().map(|s| &s.account))
-            .find(|a| a.id == id)
-            .cloned()
+    /// Its account `id`.
+    pub fn account(&self, id: &str) -> Option<&Account> {
+        self.accounts.iter().find(|a| a.id == id)
     }
 
-    /// What `what` uses, if it has a model of an account it still has.
-    pub fn provider(&self, shared: &[Shared], what: Use) -> Option<Provider> {
-        let pick = self.picks.get(&what)?;
-        Some(provider(&self.account(shared, &pick.account)?, &pick.model))
-    }
-
-    /// Has `what` use `model` of the account `id`.
-    pub fn pick(
-        &mut self,
-        shared: &[Shared],
-        what: Use,
-        id: &str,
-        model: &str,
-    ) -> Result<(), String> {
+    /// The account `id` with `model` as its model, to lend it.
+    pub fn lent(&self, id: &str, model: &str) -> Result<Account, String> {
         let model = model.trim();
         if model.is_empty() {
             return Err("Which model?".into());
         }
-        if self.account(shared, id).is_none() {
-            return Err("That account is gone.".into());
-        }
-        self.picks.insert(
-            what,
-            Pick {
-                account: id.to_string(),
-                model: model.to_string(),
-            },
-        );
-        self.used(id, model);
-        Ok(())
+        let mut account = self.account(id).ok_or("That account is gone.")?.clone();
+        account.model = model.to_string();
+        Ok(account)
     }
 
-    /// Has `what` use no model.
-    pub fn unpick(&mut self, what: Use) {
-        self.picks.remove(&what);
+    /// What it works with, if it picked a model of an account it still has.
+    pub fn provider(&self) -> Option<Provider> {
+        let pick = self.pick.as_ref()?;
+        Some(provider(self.account(&pick.account)?, &pick.model))
+    }
+
+    /// Works with `model` of the account `id`.
+    pub fn choose(&mut self, id: &str, model: &str) -> Result<(), String> {
+        let model = model.trim();
+        if model.is_empty() {
+            return Err("Which model?".into());
+        }
+        if self.account(id).is_none() {
+            return Err("That account is gone.".into());
+        }
+        self.pick = Some(Pick {
+            account: id.to_string(),
+            model: model.to_string(),
+        });
+        self.used(id, model);
+        Ok(())
     }
 
     /// Remembers `model` as the last used with the account `id`.
@@ -237,15 +133,14 @@ impl Ai {
         recent.truncate(RECENT);
     }
 
-    /// Adds `account` as one of its own, or changes the one with its id (an empty key keeping the
-    /// one it had), with the models it listed if it did. Those of `uses` that take no model yet
-    /// take `model` of it. Returns its id.
+    /// Adds `account`, or changes the one with its id (an empty key keeping the one it had), with
+    /// the models it listed if it did. It works with `model` of it if it has no model yet.
+    /// Returns its id.
     pub fn save(
         &mut self,
         mut account: Account,
         models: Option<Vec<String>>,
         model: &str,
-        uses: &[Use],
     ) -> String {
         if account.id.is_empty() {
             account.id = new_id();
@@ -265,8 +160,8 @@ impl Ai {
         }
         let model = model.trim();
         if !model.is_empty() {
-            for &what in uses {
-                self.picks.entry(what).or_insert_with(|| Pick {
+            if self.provider().is_none() {
+                self.pick = Some(Pick {
                     account: id.clone(),
                     model: model.to_string(),
                 });
@@ -276,12 +171,14 @@ impl Ai {
         id
     }
 
-    /// Forgets its account `id`, and what uses picked of it.
+    /// Forgets its account `id`, and the model of it it works with.
     pub fn remove(&mut self, id: &str) {
         self.accounts.retain(|a| a.id != id);
         self.models.remove(id);
         self.recent.remove(id);
-        self.picks.retain(|_, pick| pick.account != id);
+        if self.pick.as_ref().is_some_and(|p| p.account == id) {
+            self.pick = None;
+        }
     }
 }
 
@@ -328,78 +225,34 @@ mod tests {
             account("", "https://api.ppq.ai/v1", "k1"),
             Some(vec!["m1".into()]),
             "m1",
-            &Use::CHAT,
         );
-        let b = ai.save(
-            account("", "https://api.ppq.ai/v1", "k2"),
-            None,
-            "m2",
-            &Use::CHAT,
-        );
+        let b = ai.save(account("", "https://api.ppq.ai/v1", "k2"), None, "m2");
         assert_ne!(a, b);
         assert_eq!(ai.accounts.len(), 2);
-        // the first one added took every use
-        assert_eq!(ai.provider(&[], Use::Views).unwrap().api_key, "k1");
-        ai.pick(&[], Use::Views, &b, "typed-model").unwrap();
-        let views = ai.provider(&[], Use::Views).unwrap();
+        // the first one added is what it works with
+        assert_eq!(ai.provider().unwrap().api_key, "k1");
+        ai.choose(&b, "typed-model").unwrap();
+        let chosen = ai.provider().unwrap();
         assert_eq!(
-            (views.api_key.as_str(), views.model.as_str()),
+            (chosen.api_key.as_str(), chosen.model.as_str()),
             ("k2", "typed-model")
         );
-        let pool = ai.pool(&[]);
+        let pool = ai.pool();
         assert!(pool[0].listed && !pool[1].listed);
         assert_eq!(pool[1].suggestions, vec!["typed-model", "m2"]);
+        assert_eq!(ai.lent(&a, "m9").unwrap().model, "m9");
 
         // an empty key keeps the one it had
         let mut renamed = ai.accounts[0].clone();
         renamed.name = "work".into();
         renamed.api_key.clear();
-        ai.save(renamed, None, "", &Use::CHAT);
+        ai.save(renamed, None, "");
         assert_eq!(ai.accounts[0].api_key, "k1");
-        assert_eq!(ai.pool(&[])[0].label(), "work");
+        assert_eq!(ai.pool()[0].label(), "work");
 
-        ai.remove(&a);
-        assert!(ai.provider(&[], Use::Dictation).is_none());
-        assert!(ai.provider(&[], Use::Views).is_some());
-    }
-
-    #[test]
-    fn shared_accounts_join_the_pool() {
-        let mut ai = Ai::default();
-        ai.save(
-            account("mine", "https://openrouter.ai/api/v1", "k"),
-            None,
-            "",
-            &Use::CHAT,
-        );
-        let mut lent = account("lent", "https://api.anthropic.com/v1", "s");
-        lent.model = "claude".into();
-        let shared = vec![
-            // the same key as one of its own: not listed twice
-            Shared {
-                account: account("other", "https://openrouter.ai/api/v1", "k"),
-                ledger: "shop".into(),
-            },
-            Shared {
-                account: lent.clone(),
-                ledger: "shop".into(),
-            },
-            Shared {
-                account: lent,
-                ledger: "expenses".into(),
-            },
-        ];
-        let pool = ai.pool(&shared);
-        assert_eq!(pool.len(), 2);
-        assert!(pool[0].shared_by.is_empty());
-        assert_eq!(pool[1].shared_by, vec!["shop", "expenses"]);
-        assert_eq!(pool[1].suggestions, vec!["claude"]);
-
-        ai.pick(&shared, Use::Dictation, "lent", "claude").unwrap();
-        assert_eq!(ai.provider(&shared, Use::Dictation).unwrap().api_key, "s");
-        // once no ledger shares it, the use has no model
-        assert!(ai.provider(&[], Use::Dictation).is_none());
-        assert!(ai.pick(&[], Use::States, "lent", "claude").is_err());
+        ai.remove(&b);
+        assert!(ai.provider().is_none());
+        assert!(ai.lent(&b, "m").is_err());
     }
 
     #[test]

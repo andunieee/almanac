@@ -1,12 +1,12 @@
 //! Dictation: the user says (or types) what to put in, and a model puts it into the ledger's
-//! UI, filling in its form for them to check, or adding it too. The model is the one picked for
-//! dictation in the settings (see [`crate::ai`]), and what's said is turned into text by the one
-//! picked for speech, or else by the system's speech recognition, if it has one.
+//! UI, filling in its form for them to check, or adding it too. The model is the one the ledger's
+//! leader lends for dictation, and what's said is turned into text by the one it lends for
+//! speech, or else by the system's speech recognition, if it has one.
 
 use freya::prelude::*;
 use rigatonn_app_core::DictateMode;
 
-use crate::{model::use_model, platform, theme::use_palette, use_nav, widgets::*};
+use crate::{model::use_model, platform, theme::use_palette, widgets::*};
 
 /// What dictation is doing.
 #[derive(Clone, Copy, PartialEq)]
@@ -18,7 +18,8 @@ enum Busy {
     Working,
 }
 
-/// Above the ledger's UI: what to say, and what the model made of it.
+/// Above the ledger's UI, when its leader lends a model for dictation: what to say, and what the
+/// model made of it.
 #[derive(PartialEq)]
 pub struct DictationBar;
 
@@ -26,35 +27,13 @@ impl Component for DictationBar {
     fn render(&self) -> impl IntoElement {
         let p = use_palette();
         let model = use_model();
-        let nav = use_nav();
         let mut said = use_state(String::new);
         let mut busy = use_state(|| Busy::Idle);
         // what the model said it did, or what went wrong
         let mut outcome = use_state(|| None::<Result<String, String>>);
-        // whether the use `id` has a model of an account there is
-        let picked = |id: &str| {
-            model.read().as_ref().is_some_and(|s| {
-                s.ai.uses.iter().any(|u| {
-                    u.id == id
-                        && u.account
-                            .as_ref()
-                            .is_some_and(|a| s.ai.accounts.iter().any(|b| &b.id == a))
-                })
-            })
-        };
-        let configured = picked("dictation");
         // a model turns what's said into text, or else the system does, if it can
-        let transcribes = picked("speech");
+        let transcribes = model.read().as_ref().is_some_and(|s| s.view.speech);
         let can_speak = transcribes || platform::can_listen();
-        if !configured {
-            return card(&p).child(
-                button_row().child(
-                    Btn::new("Set up dictation")
-                        .text()
-                        .on_press(move |()| nav.open_settings()),
-                ),
-            );
-        }
 
         let run = {
             let model = model.clone();

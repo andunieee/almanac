@@ -173,23 +173,4 @@ fn counts_through_rust() {
     wait_for(&mut test, "Who may write what (CEL)", false);
     snapshot(&mut test, "rule");
     assert!(shows(&test, "New ledger…"));
-
-    // the models: no accounts yet, so no use has one
-    assert!(shows(&test, "Models"));
-    assert!(shows(&test, "Dictation"));
-    assert!(shows(&test, "Speech to text"));
-    assert!(!shows(&test, "Writing views and reports"));
-    assert!(shows(&test, "Add an account first."));
-    click(&mut test, "Add an account");
-    wait_for(&mut test, "What to call it", false);
-    snapshot(&mut test, "models");
-
-    // the leader has a model write a module
-    click(&mut test, "Cancel");
-    click(&mut test, "Write with a model…");
-    wait_for(&mut test, "What it's to do", false);
-    assert!(shows(&test, "The UI's name"));
-    assert!(shows(&test, "It has Counter."));
-    assert!(shows(&test, "Model"));
-    snapshot(&mut test, "write");
 }

@@ -1,10 +1,10 @@
 //! A text renderer for ledgers' UIs: prints their elements and reads what to do from stdin.
 
+use crate::text_ui;
 use anyhow::{anyhow, bail};
 use hypereffect::client::Client;
 use hypereffect::{Map, RendererMessage};
 use rigatonn::{RunEnvironment, Store, UiOutput, UiSession};
-use rigatonn_write::text_ui;
 use std::io::{BufRead, Write};
 
 const HELP: &str = "commands:

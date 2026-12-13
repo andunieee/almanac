@@ -16,8 +16,8 @@ mod store_redb;
 pub use author::{Author, InvalidVersion, verify};
 pub use ids::{LedgerId, ModuleHash, ParseHexError};
 pub use ledger::{
-    CONFIG_FORMAT, Config, DEFAULT_RULE, InvalidConfig, Member, Module, Role, Rule, SignedConfig,
-    extends, take_over, verify_chain,
+    CONFIG_FORMAT, Config, DEFAULT_RULE, Dictation, InvalidConfig, Member, Module, Role, Rule,
+    SignedConfig, Source, extends, take_over, verify_chain,
 };
 pub use run::{
     ApplyReport, DEFAULT_FUEL_PER_ENTRY, DEFAULT_MAX_MEMORY, DEFAULT_MAX_SNAPSHOTS,

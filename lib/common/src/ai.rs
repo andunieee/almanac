@@ -1,5 +1,5 @@
-//! Accounts with providers of models, as a peer keeps them or a ledger's leader shares them with
-//! its members (see `rigatonn_llm` for using them).
+//! Accounts with providers of models, as a peer keeps them or a ledger's leader lends one to its
+//! members for dictation (see `rigatonn_llm` for using them).
 
 use serde::{Deserialize, Serialize};
 
@@ -33,7 +33,7 @@ impl Wire {
 /// told apart by their ids.
 ///
 /// A ledger's config signs these as they are encoded, so a field added here changes what every
-/// config sharing one signs.
+/// config lending one signs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Account {
     /// made up when it's added, and kept: what picks of it name

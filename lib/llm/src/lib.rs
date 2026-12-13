@@ -1,7 +1,7 @@
-//! The models peers use (from nostr-relay's relayd): accounts with providers, which model each
-//! use takes from them ([`Ai`]), and one request with tools. Most providers speak OpenAI's chat
-//! completions, Anthropic speaks its messages API. The server keeps its [`Ai`] in `server.json`,
-//! the app in its data, and ledgers' leaders may share accounts with their members.
+//! The models peers use (from nostr-relay's relayd): accounts with providers, and the model one
+//! works with ([`Ai`]), and one request with tools, or to turn speech into text. Most providers
+//! speak OpenAI's chat completions, Anthropic speaks its messages API. The admin app keeps its
+//! [`Ai`] in its data, and lends a ledger's members a model for dictation in its config.
 
 use std::{sync::Arc, time::Duration};
 
@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 pub mod pool;
 
-pub use pool::{Ai, Listed, Pick, Shared, Use};
+pub use pool::{Ai, Listed, Pick};
 pub use rigatonn_common::ai::{Account, Wire};
 
 /// a model thinking through a long reply with many tools takes a while

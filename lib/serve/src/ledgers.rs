@@ -72,10 +72,6 @@ pub struct LedgerOutput {
     pub offered_to: Option<String>,
     pub members: Vec<MemberOutput>,
     pub rule: String,
-    /// what the accounts with providers of models the leader shares with the members are
-    /// called; their keys stay with the members
-    #[serde(default)]
-    pub ai: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -108,7 +104,6 @@ pub fn ledger_output(ledger: &Ledger<MdbxStore>) -> LedgerOutput {
             })
             .collect(),
         rule: config.rule.clone(),
-        ai: config.ai.iter().map(rigatonn_llm::pool::label).collect(),
     }
 }
 
@@ -233,54 +228,6 @@ impl Peer {
     /// Tells the node the ledgers or their configs changed, for it to tell its peers.
     pub fn changed(&self) {
         self.node.cmd_tx.send(net::Cmd::LedgersChanged).ok();
-    }
-
-    /// The accounts with providers of models the leaders of its ledgers share with it.
-    pub fn shared_accounts(&self) -> Vec<rigatonn_llm::Shared> {
-        self.library
-            .list()
-            .iter()
-            .flat_map(|ledger| {
-                let name = ledger.name();
-                ledger
-                    .config()
-                    .ai
-                    .into_iter()
-                    .map(move |account| rigatonn_llm::Shared {
-                        account,
-                        ledger: name.clone(),
-                    })
-            })
-            .collect()
-    }
-
-    /// Shares `account` with the members of a ledger the server leads (in place of one with its
-    /// id), or stops sharing the one with its id.
-    pub async fn share_account(
-        &self,
-        ledger: &str,
-        account: rigatonn_common::ai::Account,
-        share: bool,
-    ) -> Result<(), ApiError> {
-        let found = self.ledger(ledger)?;
-        let (id, library) = (found.id, self.library.clone());
-        blocking(move || {
-            library
-                .reconfigure(
-                    &id,
-                    |c| {
-                        c.ai.retain(|a| a.id != account.id);
-                        if share {
-                            c.ai.push(account);
-                        }
-                    },
-                    Modules::new(),
-                )
-                .map_err(library_error)
-        })
-        .await?;
-        self.changed();
-        Ok(())
     }
 
     /// Runs blocking work on a ledger's environment off the async runtime.

@@ -6,7 +6,9 @@
 //! module everybody runs (which builds the ledger's state from its entries) and the modules that
 //! show the state and ask for entries (UIs, views and forms), who the members are (only they sync
 //! the ledger) and what they're called, and the rule that says who may write what. Every peer
-//! enforces the rule on every version, so they all reach the same state from the same log.
+//! enforces the rule on every version, so they all reach the same state from the same log. It
+//! also has the Rust the modules were written in, for the members to read, and the models the
+//! apps take dictation with.
 //!
 //! Nobody is made to lead: the leader offers it to a member ([`Config::offered_to`]), who leads
 //! once it takes it, by signing the next version itself. Until then the leader may take the offer
@@ -48,6 +50,28 @@ impl Module {
             module: ModuleHash::of(wasm),
         }
     }
+}
+
+/// The source a module of the ledger was written in, for its members to read. It's only told:
+/// what runs is the module the config names, which may have been built from anything.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Source {
+    /// the module's file, by which the config's modules are told apart (`state.rs`, say)
+    pub file: String,
+    /// what it's written in: `rust`
+    pub language: String,
+    pub text: String,
+}
+
+/// The models the apps take dictation with, which the leader lends the members: their keys go
+/// to every member.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Dictation {
+    /// what puts what's said into a UI, with the account's `model`
+    pub chat: Account,
+    /// what turns what's said into text, with the account's `model`; without one, dictation is
+    /// only typed
+    pub speech: Option<Account>,
 }
 
 /// Which of a config's modules besides its state module: a UI or a view, by name, or its forms.
@@ -94,12 +118,14 @@ pub struct Config {
     /// [`take_over`])
     #[serde(default, with = "serde_bytes")]
     pub offered_to: Option<[u8; 32]>,
-    /// accounts with providers of models the leader lends the members, which join the ones each
-    /// has (see `rigatonn_llm::Ai`). Their keys go to every member, and stay in the configs
-    /// before one that drops them: a key a member shouldn't have anymore is to be revoked with
-    /// its provider.
+    /// the sources of its modules, as they were written, one file each
     #[serde(default)]
-    pub ai: Vec<Account>,
+    pub sources: Vec<Source>,
+    /// the models the apps take dictation with, if they do. The keys stay in the configs before
+    /// one that drops them: a key a member shouldn't have anymore is to be revoked with its
+    /// provider.
+    #[serde(default)]
+    pub dictation: Option<Dictation>,
 }
 
 impl Serialize for Config {
@@ -108,7 +134,9 @@ impl Serialize for Config {
     /// middle would put the next in its place): each is there when it or any after it isn't
     /// empty. A config with none of them is encoded as it was before they were.
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let later = if !self.ai.is_empty() {
+        let later = if self.dictation.is_some() {
+            4
+        } else if !self.sources.is_empty() {
             3
         } else if self.offered_to.is_some() {
             2
@@ -141,8 +169,12 @@ impl Serialize for Config {
             )?,
         }
         match later {
-            3 => s.serialize_field("ai", &self.ai)?,
-            _ => s.skip_field("ai")?,
+            0..=2 => s.skip_field("sources")?,
+            _ => s.serialize_field("sources", &self.sources)?,
+        }
+        match later {
+            4 => s.serialize_field("dictation", &self.dictation)?,
+            _ => s.skip_field("dictation")?,
         }
         s.end()
     }
@@ -167,7 +199,8 @@ impl Config {
             rule: DEFAULT_RULE.into(),
             format: CONFIG_FORMAT,
             offered_to: None,
-            ai: Vec::new(),
+            sources: Vec::new(),
+            dictation: None,
         }
     }
 
@@ -244,12 +277,19 @@ impl Config {
                 }
             }
         }
-        for (i, account) in self.ai.iter().enumerate() {
-            if account.id.trim().is_empty() || account.base_url.trim().is_empty() {
-                return Err("a shared account has no id or no address".into());
+        for (i, source) in self.sources.iter().enumerate() {
+            if source.file.trim().is_empty() {
+                return Err("a source has no file name".into());
             }
-            if self.ai[..i].iter().any(|a| a.id == account.id) {
-                return Err(format!("two shared accounts have the id {}", account.id));
+            if self.sources[..i].iter().any(|s| s.file == source.file) {
+                return Err(format!("there are two sources called {}", source.file));
+            }
+        }
+        if let Some(dictation) = &self.dictation {
+            for account in std::iter::once(&dictation.chat).chain(&dictation.speech) {
+                if account.base_url.trim().is_empty() || account.model.trim().is_empty() {
+                    return Err("a dictation model has no address or no model".into());
+                }
             }
         }
         if let Some(key) = self.offered_to
@@ -571,7 +611,7 @@ mod tests {
         assert_eq!(verify_chain(&given), Err(InvalidConfig::NotTaken(4)));
     }
 
-    /// Configs as they were encoded before they could share accounts.
+    /// Configs as they were encoded before they had sources.
     #[derive(Serialize)]
     struct Before<'a> {
         ledger: LedgerId,
@@ -617,7 +657,7 @@ mod tests {
     }
 
     #[test]
-    fn shared_accounts_keep_older_configs_signed() {
+    fn sources_and_dictation_keep_older_configs_signed() {
         let (a, b) = (Author::from_secret([1; 32]), Author::from_secret([2; 32]));
         let mut configs = chain(&a);
         let mut old = configs[0].config.clone();
@@ -634,22 +674,38 @@ mod tests {
             api_key: "secret".into(),
             model: "claude".into(),
         };
+        let source = Source {
+            file: "state.rs".into(),
+            language: "rust".into(),
+            text: "state_app!(apply);".into(),
+        };
+        let dictation = Dictation {
+            chat: account,
+            speech: None,
+        };
         configs.push(next(&configs, &a, |c| c.members.push(member(&b, "Bea"))));
-        configs.push(next(&configs, &a, |c| c.ai.push(account.clone())));
+        configs.push(next(&configs, &a, |c| {
+            c.dictation = Some(dictation.clone())
+        }));
+        configs.push(next(&configs, &a, |c| c.sources.push(source.clone())));
         configs.push(next(&configs, &a, |c| c.offered_to = Some(b.public())));
-        configs.push(next(&configs, &a, |c| c.ai.clear()));
-        assert_eq!(configs[4].config.signed_bytes(), before(&configs[4].config));
+        configs.push(next(&configs, &a, |c| {
+            c.dictation = None;
+            c.sources.clear();
+        }));
+        assert_eq!(configs[5].config.signed_bytes(), before(&configs[5].config));
         // stored and sent as they're encoded, and read back the same
         let sent: Vec<SignedConfig> =
             rmp_serde::from_slice(&rmp_serde::to_vec(&configs).unwrap()).unwrap();
         assert_eq!(sent, configs);
-        assert_eq!(sent[2].config.ai, vec![account.clone()]);
+        assert_eq!(sent[2].config.dictation, Some(dictation));
+        assert_eq!(sent[3].config.sources, vec![source.clone()]);
         assert_eq!(sent[2].config.offered_to, None);
-        assert!(verify_chain(&sent).unwrap().ai.is_empty());
+        assert!(verify_chain(&sent).unwrap().sources.is_empty());
 
-        let mut twice = configs[2].config.clone();
-        twice.ai.push(account);
-        assert!(twice.check().unwrap_err().contains("two shared accounts"));
+        let mut twice = configs[3].config.clone();
+        twice.sources.push(source);
+        assert!(twice.check().unwrap_err().contains("two sources"));
     }
 
     #[test]

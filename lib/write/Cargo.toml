@@ -2,7 +2,7 @@
 name = "rigatonn_write"
 version.workspace = true
 edition.workspace = true
-description = "Models writing modules for ledgers (state modules, UIs, forms and views) with tools, and compiling one file of Rust into them, in a sandbox"
+description = "Ledgers' modules written as one file of Rust: compiling them in a sandbox, and models writing them with tools"
 
 [features]
 default = []
@@ -11,7 +11,6 @@ default = []
 bundled-sdk = []
 
 [dependencies]
-hypereffect = { workspace = true }
 rand = "0.8"
 rigatonn = { path = "../core", default-features = false }
 rigatonn_common = { path = "../common" }

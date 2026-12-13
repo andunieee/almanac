@@ -6,14 +6,15 @@
 //!   cookies and links that say who may open them;
 //! - [`assets`]: pages built into a server's binary.
 //!
-//! Models writing modules, and compiling them, are `rigatonn_write`'s, re-exported here.
+//! Models writing modules, and compiling them, are `rigatonn_write`'s, re-exported here for the
+//! hosted service.
 
 pub mod assets;
 pub mod error;
 pub mod ledgers;
 pub mod views;
 
-pub use rigatonn_write::{self as write, agent, compile, forms, states, uis, views as writer};
+pub use rigatonn_write::{self as write, agent, compile, states, views as writer};
 
 pub use error::ApiError;
 pub use rigatonn_llm as llm;

@@ -1,25 +1,16 @@
-//! Models writing a ledger's modules, each one file of Rust, with tools to read the ledger, to
-//! compile what they write and to try it on the ledger's data, until it works:
+//! Ledgers' modules written as one file of Rust each: [`compile`] turns one into a wasm module, in
+//! a sandbox, and [`agent`] has a model work with tools until it's done. The hosted service has
+//! models write two kinds with tools to read the ledger, compile what they write and try it on
+//! the ledger's data:
 //!
 //! - [`states`]: state modules, for a new ledger or a change to one's;
-//! - [`uis`]: UIs, which show the state and ask for entries, and [`forms`], which describe the
-//!   entries a state module takes;
 //! - [`views`]: views, which answer HTTP with what the ledger holds (pages, reports, files).
-//!
-//! [`compile`] turns the one file into a wasm module, in a sandbox, and [`agent`] has the model
-//! work with the tools until it's done. [`ledger`] runs the right one for a module of a ledger,
-//! and puts what it wrote in place. Servers and the desktop app run them, each with its own
-//! store of ledgers.
 
 pub mod agent;
 pub mod compile;
-pub mod forms;
-pub mod ledger;
 #[cfg(target_os = "linux")]
 mod sandbox;
 pub mod states;
-pub mod text_ui;
-pub mod uis;
 pub mod views;
 
 pub use rigatonn_llm as llm;
@@ -213,40 +204,4 @@ pub(crate) fn params(value: &Value) -> BTreeMap<String, String> {
             )
         })
         .collect()
-}
-
-#[cfg(test)]
-pub(crate) mod testing {
-    use rigatonn::{Author, MdbxStore};
-    use rigatonn_node::{Ledger, Library};
-    use std::sync::Arc;
-
-    /// A ledger running the example state module `state`, with `entries` (kinds and values as
-    /// JSON) added, and the directory it's kept in.
-    pub fn ledger(
-        state: &str,
-        entries: &[(&str, serde_json::Value)],
-    ) -> (Arc<Ledger<MdbxStore>>, tempfile::TempDir) {
-        let dir = tempfile::tempdir().unwrap();
-        let (library, _) =
-            Library::<MdbxStore>::open(dir.path(), Author::from_secret([7; 32])).unwrap();
-        let ledger = library
-            .found("Try", "", rigatonn_node::testing::state(state))
-            .unwrap();
-        for (kind, values) in entries {
-            let values = values
-                .as_object()
-                .unwrap()
-                .iter()
-                .map(|(k, v)| {
-                    (
-                        k.clone(),
-                        rigatonn_common::rmp_json::json_value_to_rmp_value(v),
-                    )
-                })
-                .collect();
-            ledger.env().add(kind.to_string(), values, None).unwrap();
-        }
-        (ledger, dir)
-    }
 }
