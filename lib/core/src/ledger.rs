@@ -570,7 +570,10 @@ mod tests {
         let given = next(&joined, &a, |c| c.leader = b.public());
         assert_eq!(verify_lineage(&given), Err(InvalidConfig::OtherLedger(3)));
         let signed_by_b = next(&joined, &b, |_| {});
-        assert_eq!(verify_lineage(&signed_by_b), Err(InvalidConfig::NotTheLeader(3)));
+        assert_eq!(
+            verify_lineage(&signed_by_b),
+            Err(InvalidConfig::NotTheLeader(3))
+        );
         // nor can b take what isn't offered to it
         assert!(take_over(&joined.config.config, &b.public()).is_none());
         let mut grabbed = next(&joined, &b, |c| {
