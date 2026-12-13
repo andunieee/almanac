@@ -1,5 +1,6 @@
 //! A model working with tools until it's done: it's given a task, answers with calls to tools,
-//! gets what they said, and so on, until a tool says it's done or it's out of replies.
+//! gets what they said, and so on, until a tool says it's done or it's out of replies. Or, in a
+//! conversation ([`converse`]), until it answers without calling any.
 
 use crate::llm::{Call, Client, Outcome, Provider, Tool, Turn, Usage};
 
@@ -122,6 +123,56 @@ async fn work(
             }
             return Ok(made);
         }
+    }
+    Err(format!("The model didn't finish in {turns} replies."))
+}
+
+/// Goes on with a conversation: the model answers the last of `history` (the user's), using
+/// `tools` as it likes, until it answers without using any, for at most `turns` replies. What it
+/// says and does goes to `history`, for the next message to follow, and to `events` as it
+/// happens. `conversation` is the same for every message of one.
+#[allow(clippy::too_many_arguments)]
+pub async fn converse(
+    client: &Client,
+    provider: &Provider,
+    conversation: &str,
+    system: &str,
+    history: &mut Vec<Turn>,
+    tools: &mut (impl Tools + Send),
+    turns: usize,
+    events: &(impl Fn(Event) + Sync),
+) -> Result<(), String> {
+    let schema = tools.tools();
+    for _ in 0..turns {
+        let reply = client
+            .complete(provider, conversation, system, history, &schema)
+            .await?;
+        events(Event::Used(reply.usage));
+        if !reply.text.trim().is_empty() {
+            events(Event::Said(reply.text.trim().to_string()));
+        }
+        let calls = reply.calls.clone();
+        history.push(Turn::Assistant {
+            text: reply.text,
+            calls: reply.calls,
+        });
+        if calls.is_empty() {
+            return Ok(());
+        }
+        let mut outcomes = Vec::new();
+        for call in calls {
+            let (content, error) = match tools.call(&call).await {
+                Ok(Tooled::Said(content) | Tooled::Done(content)) => (content, false),
+                Err(err) => (err, true),
+            };
+            events(Event::Step(tools.step(&call, &content, error)));
+            outcomes.push(Outcome {
+                id: call.id.clone(),
+                content: cut(&content),
+                error,
+            });
+        }
+        history.push(Turn::Results(outcomes));
     }
     Err(format!("The model didn't finish in {turns} replies."))
 }

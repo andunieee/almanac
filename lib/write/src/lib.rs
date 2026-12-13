@@ -4,10 +4,14 @@
 //! the ledger's data:
 //!
 //! - [`states`]: state modules, for a new ledger or a change to one's;
-//! - [`views`]: views, which answer HTTP with what the ledger holds (pages, reports, files).
+//! - [`reports`]: reports, which answer HTTP with what the ledger holds (pages, files).
+//!
+//! [`programs`] are all of a ledger's programs as files, which its config keeps the sources of,
+//! and which a model edits in a conversation with whoever leads the ledger, in the admin app.
 
 pub mod agent;
 pub mod compile;
+pub mod programs;
 pub mod reports;
 #[cfg(target_os = "linux")]
 mod sandbox;

@@ -132,13 +132,27 @@ impl<S: Store + Send + 'static> Library<S> {
     /// Founds a new ledger, which this peer leads (as a member called `me`), running the
     /// state module `wasm`. Fails if it isn't a valid state module.
     pub fn found(&self, name: &str, me: &str, wasm: Vec<u8>) -> anyhow::Result<Arc<Ledger<S>>> {
+        self.found_with(name, me, wasm, Modules::new(), |_| {})
+    }
+
+    /// Founds a new ledger as [`Self::found`] does, its first config changed by `change` before
+    /// it's signed: to name other modules (whose WASM `modules` has), or keep their sources.
+    pub fn found_with(
+        &self,
+        name: &str,
+        me: &str,
+        wasm: Vec<u8>,
+        mut modules: Modules,
+        change: impl FnOnce(&mut Config),
+    ) -> anyhow::Result<Arc<Ledger<S>>> {
         let founder = Member {
             key: self.author.public(),
             name: me.trim().to_string(),
         };
         let state = ModuleHash::of(&wasm);
-        let modules = Modules::from([(state, wasm)]);
-        let first = Config::first(founder, name, state);
+        modules.insert(state, wasm);
+        let mut first = Config::first(founder, name, state);
+        change(&mut first);
         first.check().map_err(anyhow::Error::msg)?;
         self.join(vec![self.author.sign_config(first)], modules)
     }
