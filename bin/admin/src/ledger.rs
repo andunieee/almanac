@@ -111,7 +111,7 @@ impl Component for About {
     }
 
     fn render_key(&self) -> DiffKey {
-        DiffKey::from(&format!("{}/{}", self.0.id, self.0.version))
+        DiffKey::from(&format!("about/{}/{}", self.0.id, self.0.version))
     }
 }
 
@@ -313,7 +313,7 @@ impl Component for Rule {
     }
 
     fn render_key(&self) -> DiffKey {
-        DiffKey::from(&format!("{}/{}", self.0.id, self.0.version))
+        DiffKey::from(&format!("rule/{}/{}", self.0.id, self.0.version))
     }
 }
 
