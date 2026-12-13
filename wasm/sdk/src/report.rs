@@ -64,7 +64,7 @@ pub unsafe fn take(ptr: *mut u8, len: usize) -> Option<ReportRequest> {
     parsed
 }
 
-/// Exports a function from `&ReportRequest` to `ReportResponse` as the report, with the `init` reports
+/// Exports a function from `&ReportRequest` to `ReportResponse` as the report, with the `init`
 /// export (which sets up the logger).
 #[macro_export]
 macro_rules! report_app {
