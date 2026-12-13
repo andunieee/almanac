@@ -22,7 +22,7 @@ pub use rigatonn_serve::views::ledger_of;
 use rigatonn_serve::views::{self as served, basic_auth, cookie_user, sign_cookie};
 use std::sync::Arc;
 
-pub use rigatonn_serve::views::{MAX_BODY, entries};
+pub use rigatonn_serve::views::MAX_BODY;
 
 const COOKIE: &str = "rigatonn_session";
 
@@ -76,15 +76,7 @@ async fn serve(
     let base = format!("/v/{}", view.id);
     let mut response = match view.kind.clone() {
         ViewKind::Builtin(builtin) => match builtin.as_str() {
-            "query" | "ask" => {
-                let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
-                match parts.as_slice() {
-                    ["api", "ask", rest @ ..] if builtin == "ask" => {
-                        crate::ask::serve(&state, &view, &user, rest, &method, &body).await
-                    }
-                    _ => query_view(&state, &view, &base, &path, uri.query()).await,
-                }
-            }
+            "query" => query_view(&state, &view, &base, &path, uri.query()).await,
             _ => (StatusCode::NOT_FOUND, "No such view").into_response(),
         },
         ViewKind::Wasm(hash) => {

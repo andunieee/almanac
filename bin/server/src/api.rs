@@ -1,23 +1,18 @@
 //! The HTTP API, for what has no UI to go through: every request carries one of the API keys
 //! the dashboard makes as `Authorization: Bearer <key>`, which reaches every ledger or one, and
-//! may only read or write too. It acts as the server's peer does:
-//! entries made through it are the server's, signed with its key, and only the ledgers it leads
-//! can have their configs changed.
+//! may only read or write too. It acts as the server's peer does: entries made through it are the
+//! server's, signed with its key. Ledgers are founded and set up from the admin app, not here.
 
 use crate::settings::{self, ApiKey};
 use axum::{
     Json,
-    body::Bytes,
     extract::{Path, Query, State as AxumState},
     http::{HeaderMap, header::AUTHORIZATION},
 };
 use rigatonn_common::entry::EntryOutput;
 use rigatonn_serve::{
     ApiError,
-    ledgers::{
-        ConfigRequest, ConfigResponse, EntriesParams, EntryRequest, EntryResponse, LedgerOutput,
-        ModuleResponse, Peer, ledger_output,
-    },
+    ledgers::{EntriesParams, EntryRequest, EntryResponse, LedgerOutput, Peer, ledger_output},
 };
 use serde::Deserialize;
 use std::{path::PathBuf, sync::Arc};
@@ -26,10 +21,6 @@ pub(crate) struct AppState {
     pub(crate) data_dir: PathBuf,
     pub(crate) settings: Arc<settings::Store>,
     pub(crate) views: Arc<rigatonn_serve::views::Views>,
-    /// the conversations of the `ask` views
-    pub(crate) asks: crate::ask::Asks,
-    /// talks to the providers of models
-    pub(crate) llm: Arc<crate::ai::llm::Client>,
     /// where the dashboard answers over HTTP, on the same host
     pub(crate) admin_port: u16,
     /// the ledgers it holds, and its node
@@ -80,23 +71,6 @@ pub(crate) async fn ledgers(
 }
 
 #[derive(Deserialize)]
-pub struct FoundQuery {
-    name: Option<String>,
-}
-
-/// Founds a ledger the server leads, running the state module in the body.
-pub(crate) async fn found(
-    AxumState(state): AxumState<Arc<AppState>>,
-    headers: HeaderMap,
-    Query(query): Query<FoundQuery>,
-    wasm: Bytes,
-) -> Result<Json<LedgerOutput>, ApiError> {
-    authorize(&headers, &state, None, true)?;
-    let name = query.name.unwrap_or_default();
-    Ok(Json(state.peer.found(name, wasm.to_vec()).await?))
-}
-
-#[derive(Deserialize)]
 pub struct PeerRequest {
     /// a ticket or a node id
     peer: String,
@@ -136,29 +110,6 @@ pub(crate) async fn join(
     authorize(&headers, &state, None, true)?;
     state.peer.join(&ledger, &request.peer)?;
     Ok(Json(serde_json::json!({})))
-}
-
-/// Changes a ledger's config, which only works if the server leads it, or takes it over.
-pub(crate) async fn configure(
-    AxumState(state): AxumState<Arc<AppState>>,
-    Path(ledger): Path<String>,
-    headers: HeaderMap,
-    Json(request): Json<ConfigRequest>,
-) -> Result<Json<ConfigResponse>, ApiError> {
-    authorize(&headers, &state, Some(&ledger), true)?;
-    Ok(Json(state.peer.configure(&ledger, request).await?))
-}
-
-/// Runs another build of the ledger's state module (the body), which only works if the server leads
-/// it: every member runs it from then on, and its state is rebuilt with it.
-pub(crate) async fn update_state(
-    AxumState(state): AxumState<Arc<AppState>>,
-    Path(ledger): Path<String>,
-    headers: HeaderMap,
-    wasm: Bytes,
-) -> Result<Json<ModuleResponse>, ApiError> {
-    authorize(&headers, &state, Some(&ledger), true)?;
-    Ok(Json(state.peer.update_state(&ledger, wasm.to_vec()).await?))
 }
 
 /// Adds an entry, which the ledger's state module must accept.

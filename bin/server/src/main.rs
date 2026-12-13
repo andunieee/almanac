@@ -1,5 +1,6 @@
-//! A Rigatonn peer that runs as a server: the same as the apps' (it holds ledgers, founds them or
-//! joins them, and syncs them with their other members over iroh), without their UI. On top:
+//! A Rigatonn peer that runs as a server: the same as the apps' (it holds the ledgers it's made a
+//! member of, and syncs them with their other members over iroh), without their UI. Ledgers are
+//! founded and set up from the admin app. On top:
 //!
 //! - an HTTP API (see `api`), for other programs, with the API keys its admins make;
 //! - views (see `views`): pages at `/v/<view>` that publish what the ledgers hold, open to
@@ -10,23 +11,19 @@
 use axum::{
     Router,
     extract::DefaultBodyLimit,
-    routing::{any, get, post, put},
+    routing::{any, get, post},
 };
 use rigatonn::MdbxStore;
 use rigatonn_node::{Library, net};
 use serde::Deserialize;
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
-mod ai;
 mod api;
-mod ask;
 mod assets;
 mod dashboard;
 mod settings;
 mod views;
 mod web;
-
-const MAX_WASM_SIZE: usize = 64 * 1024 * 1024;
 
 #[derive(Deserialize)]
 struct Settings {
@@ -54,10 +51,6 @@ struct Settings {
     /// where the server is reached from outside, for the links it shows
     #[serde(default)]
     public_url: Option<String>,
-    /// what the views models write are compiled with, if not the SDK this binary embeds: what
-    /// `just wasm-sdk` builds
-    #[serde(default)]
-    wasm_sdk: Option<PathBuf>,
 }
 
 fn default_admin_port() -> u16 {
@@ -91,24 +84,10 @@ fn default_name() -> String {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     // reads RIGATONN_DATA_DIR, RIGATONN_HOST, RIGATONN_PORT, RIGATONN_MDNS, RIGATONN_NAME,
-    // RIGATONN_ADMIN_PORT, RIGATONN_ADMIN_IROH, RIGATONN_ADMINS, RIGATONN_PUBLIC_URL and
-    // RIGATONN_WASM_SDK
+    // RIGATONN_ADMIN_PORT, RIGATONN_ADMIN_IROH, RIGATONN_ADMINS and RIGATONN_PUBLIC_URL
     let settings: Settings = envy::prefixed("RIGATONN_").from_env()?;
     let data_dir = settings.data_dir;
     std::fs::create_dir_all(&data_dir)?;
-    // the SDK this binary embeds goes here unless there's one, or RIGATONN_WASM_SDK says where
-    let wasm_sdk = settings
-        .wasm_sdk
-        .clone()
-        .unwrap_or_else(|| data_dir.join("wasm-sdk"));
-    if !rigatonn_serve::compile::available(&wasm_sdk) {
-        anyhow::bail!(
-            "this server needs a wasm SDK to compile views, and there's none in {}: build one \
-             with `just wasm-sdk` and give it its path in RIGATONN_WASM_SDK, or build the server \
-             to embed one",
-            wasm_sdk.display()
-        );
-    }
     let addr: SocketAddr = format!("{}:{}", settings.host, settings.port).parse()?;
 
     let secret = net::load_or_create_secret(&data_dir)?;
@@ -132,8 +111,6 @@ async fn main() -> anyhow::Result<()> {
     let state = Arc::new(api::AppState {
         settings: Arc::new(settings::Store::open(&data_dir)?),
         views: Arc::new(rigatonn_serve::views::Views::new(&data_dir.join("views"))?),
-        asks: ask::Asks::default(),
-        llm: Arc::new(ai::llm::Client::new("rigatonn-server")),
         admin_port: settings.admin_port,
         peer: rigatonn_serve::ledgers::Peer {
             library,
@@ -184,8 +161,6 @@ async fn main() -> anyhow::Result<()> {
             .clone()
             .map(|u| u.trim_end_matches('/').to_string())
             .unwrap_or_else(|| format!("http://{addr}")),
-        llm: state.llm.clone(),
-        sdk: wasm_sdk,
     });
     let listener = std::net::TcpListener::bind(admin_addr)?;
     tokio::spawn(dashboard::serve_http(listener, shared.clone()));
@@ -203,20 +178,10 @@ async fn main() -> anyhow::Result<()> {
         .route("/admin", get(web::admin))
         .route("/admin/", get(web::admin))
         .route("/admin/{*path}", get(web::admin_asset))
-        .route(
-            "/api/ledgers",
-            get(api::ledgers)
-                .post(api::found)
-                .layer(DefaultBodyLimit::max(MAX_WASM_SIZE)),
-        )
+        .route("/api/ledgers", get(api::ledgers))
         .route("/api/node", get(api::node))
         .route("/api/peers", post(api::add_peer))
         .route("/api/{ledger}/join", post(api::join))
-        .route("/api/{ledger}/config", put(api::configure))
-        .route(
-            "/api/{ledger}/modules/state",
-            put(api::update_state).layer(DefaultBodyLimit::max(MAX_WASM_SIZE)),
-        )
         .route("/api/{ledger}/entry", post(api::entry))
         .route("/api/{ledger}/state", get(api::state))
         .route("/api/{ledger}/entries", get(api::entries))
