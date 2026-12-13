@@ -6,8 +6,8 @@
 //!
 //! A report exports `memory`, `malloc`, `init()` and `report(ptr, len)`, which gets the request,
 //! encoded with MessagePack, in a buffer the host allocated with its `malloc` (the report owns
-//! it). It answers by calling `view_respond(ptr, len)` with the response, encoded the same way,
-//! before it returns. It may call `view_entries(ptr, len)` with a query: the host answers with
+//! it). It answers by calling `report_respond(ptr, len)` with the response, encoded the same way,
+//! before it returns. It may call `report_entries(ptr, len)` with a query: the host answers with
 //! `[u32 len][the matching entries, encoded]`, allocated with the report's `malloc`.
 
 use serde::{Deserialize, Serialize};

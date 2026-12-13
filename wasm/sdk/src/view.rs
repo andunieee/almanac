@@ -48,7 +48,7 @@ pub trait View: Default {
 /// back through [`View::entry`].
 pub fn add_entry(request: &EntryRequest) {
     let json = serde_json::to_vec(request).expect("entry requests always serialize");
-    unsafe { crate::ui_add_entry(json.as_ptr(), json.len()) }
+    unsafe { crate::view_add_entry(json.as_ptr(), json.len()) }
 }
 
 /// Sends what a handler wrote to the renderer.
@@ -56,7 +56,7 @@ pub fn add_entry(request: &EntryRequest) {
 pub fn flush(out: &mut Outbox) {
     let lines = out.take();
     if !lines.is_empty() {
-        unsafe { crate::ui_send(lines.as_ptr(), lines.len()) }
+        unsafe { crate::view_send(lines.as_ptr(), lines.len()) }
     }
 }
 
@@ -86,10 +86,10 @@ pub unsafe fn take<T: serde::de::DeserializeOwned>(ptr: *mut u8, len: usize) -> 
 /// Exports a [`View`] as the module's view, with the `init` views export (which sets up the logger).
 /// The host calls:
 ///
-/// - `ui_hello(ptr, len)` with the hello's signals as JSON, which starts a new session;
-/// - `ui_action(ptr, len)` with an [`Action`] as JSON;
-/// - `ui_state_changed()`, batched;
-/// - `ui_entry(ptr, len)` with an [`EntryResult`] as JSON.
+/// - `view_hello(ptr, len)` with the hello's signals as JSON, which starts a new session;
+/// - `view_action(ptr, len)` with an [`Action`] as JSON;
+/// - `view_state_changed()`, batched;
+/// - `view_entry(ptr, len)` with an [`EntryResult`] as JSON.
 ///
 /// The buffers are allocated with the module's `malloc` and freed here. Calls before the first
 /// hello are ignored.
@@ -126,7 +126,7 @@ macro_rules! view_app {
             ///
             /// `ptr` and `len` must be a buffer the host allocated for this call.
             #[unsafe(no_mangle)]
-            pub unsafe extern "C" fn ui_hello(ptr: *mut u8, len: usize) {
+            pub unsafe extern "C" fn view_hello(ptr: *mut u8, len: usize) {
                 let signals = unsafe { take(ptr, len) }.unwrap_or_default();
                 VIEW.set(Some(<$view>::default()));
                 with(|view, out| View::hello(view, out, &signals));
@@ -136,14 +136,14 @@ macro_rules! view_app {
             ///
             /// `ptr` and `len` must be a buffer the host allocated for this call.
             #[unsafe(no_mangle)]
-            pub unsafe extern "C" fn ui_action(ptr: *mut u8, len: usize) {
+            pub unsafe extern "C" fn view_action(ptr: *mut u8, len: usize) {
                 if let Some(action) = unsafe { take(ptr, len) } {
                     with(|view, out| View::action(view, out, &action));
                 }
             }
 
             #[unsafe(no_mangle)]
-            pub extern "C" fn ui_state_changed() {
+            pub extern "C" fn view_state_changed() {
                 with(|view, out| View::state_changed(view, out));
             }
 
@@ -151,7 +151,7 @@ macro_rules! view_app {
             ///
             /// `ptr` and `len` must be a buffer the host allocated for this call.
             #[unsafe(no_mangle)]
-            pub unsafe extern "C" fn ui_entry(ptr: *mut u8, len: usize) {
+            pub unsafe extern "C" fn view_entry(ptr: *mut u8, len: usize) {
                 if let Some(result) = unsafe { take(ptr, len) } {
                     with(|view, out| View::entry(view, out, &result));
                 }

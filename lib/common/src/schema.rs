@@ -3,21 +3,21 @@
 //! config may name a module that describes them, its schema, which exports `memory`, `malloc`,
 //! `init` and:
 //!
-//! - `form_schema()`: answers with a [`EntrySchema`] as JSON;
-//! - `form_suggest(ptr, len)` (optional): called with a [`SuggestRequest`] as JSON, answers with a
+//! - `schema_describe()`: answers with a [`EntrySchema`] as JSON;
+//! - `schema_suggest(ptr, len)` (optional): called with a [`SuggestRequest`] as JSON, answers with a
 //!   list of [`Suggestion`]s as JSON, best first.
 //!
-//! They answer by calling `form_reply(ptr, len)`. Like UI handlers, they can read the state but not
-//! change it, so suggestions can come from it (the names of the items sold so far, say). A schema
-//! only helps people make entries the state module takes: the state module still decides, in
-//! `process`.
+//! They answer by calling `schema_reply(ptr, len)`. Like view handlers, they can read the state
+//! but not change it, so suggestions can come from it (the names of the items sold so far, say).
+//! A schema only helps people make entries the state module takes: the state module still
+//! decides, in `process`.
 
 use crate::view::EntryValues;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub const SCHEMA_EXPORT: &str = "form_schema";
-pub const SUGGEST_EXPORT: &str = "form_suggest";
+pub const SCHEMA_EXPORT: &str = "schema_describe";
+pub const SUGGEST_EXPORT: &str = "schema_suggest";
 
 /// The kinds of entries a state module takes.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

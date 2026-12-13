@@ -15,7 +15,7 @@ use wasmtime::{Caller, Engine, Linker, Module, StoreLimits, StoreLimitsBuilder};
 /// How much a report may compute for one request: ten times what a state module gets for an entry.
 pub const DEFAULT_REPORT_FUEL: u64 = 10_000_000_000;
 
-pub const REPORT_EXPORT: &str = "view";
+pub const REPORT_EXPORT: &str = "report";
 
 /// Where a report reads from.
 pub trait ReportSource: Send + 'static {
@@ -191,7 +191,7 @@ fn linker(engine: &Engine) -> wasmtime::Result<Linker<ReportData>> {
         )?
         .func_wrap(
             "env",
-            "view_entries",
+            "report_entries",
             |mut caller: Caller<'_, ReportData>, ptr: i32, len: i32| -> wasmtime::Result<i32> {
                 let bytes = guest_bytes(&mut caller, ptr, len)?;
                 let query: EntriesQuery = rmp_serde::from_slice(&bytes)
@@ -215,7 +215,7 @@ fn linker(engine: &Engine) -> wasmtime::Result<Linker<ReportData>> {
         )?
         .func_wrap(
             "env",
-            "view_respond",
+            "report_respond",
             |mut caller: Caller<'_, ReportData>, ptr: i32, len: i32| -> wasmtime::Result<()> {
                 let bytes = guest_bytes(&mut caller, ptr, len)?;
                 let data = caller.data_mut();
@@ -246,7 +246,7 @@ fn linker(engine: &Engine) -> wasmtime::Result<Linker<ReportData>> {
             },
         )?;
     // reports built with the state modules' helpers may import the views' functions too
-    for name in ["ui_send", "ui_add_entry", "form_reply"] {
+    for name in ["view_send", "view_add_entry", "schema_reply"] {
         linker.func_wrap(
             "env",
             name,
@@ -281,7 +281,7 @@ mod tests {
         let data: String = response.iter().map(|b| format!("\\{b:02x}")).collect();
         format!(
             r#"(module
-                (import "env" "view_respond" (func $respond (param i32 i32)))
+                (import "env" "report_respond" (func $respond (param i32 i32)))
                 (memory (export "memory") 1)
                 (data (i32.const 1024) "{data}")
                 (global $next (mut i32) (i32.const 4096))
@@ -291,7 +291,7 @@ mod tests {
                     (global.set $next (i32.add (global.get $next) (local.get $len)))
                     (local.get $at))
                 (func (export "init"))
-                (func (export "view") (param i32 i32) {body}))"#
+                (func (export "report") (param i32 i32) {body}))"#
         )
         .into_bytes()
     }

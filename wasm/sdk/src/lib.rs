@@ -54,9 +54,9 @@ unsafe extern "C" {
         value_len: usize,
         opcode: i32,
     ) -> i32;
-    pub fn ui_send(ptr: *const u8, len: usize);
-    pub fn ui_add_entry(ptr: *const u8, len: usize);
-    pub fn form_reply(ptr: *const u8, len: usize);
+    pub fn view_send(ptr: *const u8, len: usize);
+    pub fn view_add_entry(ptr: *const u8, len: usize);
+    pub fn schema_reply(ptr: *const u8, len: usize);
 }
 
 pub fn external_println(str: String) {

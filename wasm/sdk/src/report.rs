@@ -19,14 +19,14 @@ use std::alloc::{Layout, dealloc};
 
 #[link(wasm_import_module = "env")]
 unsafe extern "C" {
-    fn view_entries(ptr: *const u8, len: usize) -> *const u8;
-    fn view_respond(ptr: *const u8, len: usize);
+    fn report_entries(ptr: *const u8, len: usize) -> *const u8;
+    fn report_respond(ptr: *const u8, len: usize);
 }
 
 /// The live entries `query` matches, in the order they're applied in.
 pub fn entries(query: &EntriesQuery) -> Result<Vec<Entry>, String> {
     let encoded = rmp_serde::to_vec_named(query).map_err(|e| e.to_string())?;
-    let ptr = unsafe { view_entries(encoded.as_ptr(), encoded.len()) };
+    let ptr = unsafe { report_entries(encoded.as_ptr(), encoded.len()) };
     if (ptr as isize) <= 0 {
         return Err("the host couldn't read the entries".into());
     }
@@ -47,7 +47,7 @@ pub fn entries(query: &EntriesQuery) -> Result<Vec<Entry>, String> {
 #[doc(hidden)]
 pub fn respond(response: &ReportResponse) {
     let encoded = rmp_serde::to_vec_named(response).unwrap_or_default();
-    unsafe { view_respond(encoded.as_ptr(), encoded.len()) }
+    unsafe { report_respond(encoded.as_ptr(), encoded.len()) }
 }
 
 #[doc(hidden)]
@@ -84,7 +84,7 @@ macro_rules! report_app {
             ///
             /// `ptr` and `len` must be a buffer the host allocated for this call.
             #[unsafe(no_mangle)]
-            pub unsafe extern "C" fn view(ptr: *mut u8, len: usize) {
+            pub unsafe extern "C" fn report(ptr: *mut u8, len: usize) {
                 let response = match unsafe { $crate::report::take(ptr, len) } {
                     Some(request) => $handler(&request),
                     None => $crate::report::ReportResponse::text("Bad request").status(400),

@@ -295,10 +295,9 @@ Item: ⟨⟩ (#item)
 2. A view runs in a long-lived instance of its own, so it can keep what the user is doing (a
    cart, a selected tab) in memory. A ledger can have several, to show the same state different
    ways; `view <name>` picks one, and the app switches between them.
-3. `view_app!` exports `init` and the handlers: `ui_hello` (a renderer connected), `ui_action`
-   (the user did something), `ui_state_changed` (entries came in) and `ui_entry` (what became of
-   an entry the view asked for). They keep the names they had when views were called UIs, so
-   modules built then still run.
+3. `view_app!` exports `init` and the handlers: `view_hello` (a renderer connected),
+   `view_action` (the user did something), `view_state_changed` (entries came in) and
+   `view_entry` (what became of an entry the view asked for).
 4. Handlers can read the state but not change it. `add_entry` asks the host for an entry, which
    it adds once the handler returns, through `process` like any other.
 5. `cel(...)` expressions, `bind` and `Handler::patch` run in the renderer, with no round trip to

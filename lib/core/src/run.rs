@@ -471,7 +471,7 @@ fn build_linker<S: Store + 'static>(engine: &Engine) -> Result<Linker<WasmData<S
         .map_err(RunError::Linking)?
         .func_wrap(
             "env",
-            "ui_send",
+            "view_send",
             |_: Caller<'_, WasmData<S>>, _: i32, _: i32| -> wasmtime::Result<()> {
                 // the state must only depend on entries, and processing is replayed at will
                 Err(wasmtime::Error::msg(
@@ -482,7 +482,7 @@ fn build_linker<S: Store + 'static>(engine: &Engine) -> Result<Linker<WasmData<S
         .map_err(RunError::Linking)?
         .func_wrap(
             "env",
-            "ui_add_entry",
+            "view_add_entry",
             |_: Caller<'_, WasmData<S>>, _: i32, _: i32| -> wasmtime::Result<()> {
                 Err(wasmtime::Error::msg(
                     "entries can only be asked for from the view handlers, not from process",
@@ -492,7 +492,7 @@ fn build_linker<S: Store + 'static>(engine: &Engine) -> Result<Linker<WasmData<S
         .map_err(RunError::Linking)?
         .func_wrap(
             "env",
-            "form_reply",
+            "schema_reply",
             |_: Caller<'_, WasmData<S>>, _: i32, _: i32| -> wasmtime::Result<()> {
                 Err(wasmtime::Error::msg(
                     "schemas can only be answered from the schema handlers, not from process",

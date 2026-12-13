@@ -36,11 +36,11 @@ pub trait Schema {
 #[doc(hidden)]
 pub fn reply(value: &impl serde::Serialize) {
     let json = serde_json::to_vec(value).expect("schema answers always serialize");
-    unsafe { crate::form_reply(json.as_ptr(), json.len()) }
+    unsafe { crate::schema_reply(json.as_ptr(), json.len()) }
 }
 
 /// Exports a [`Schema`] as the module's schema, with the `init` export (which sets up the
-/// logger). The host calls `form_schema()`, and `form_suggest(ptr, len)` with a
+/// logger). The host calls `schema_describe()`, and `schema_suggest(ptr, len)` with a
 /// [`SuggestRequest`] as JSON, allocated with the module's `malloc` and freed here.
 #[macro_export]
 macro_rules! schema_app {
@@ -58,7 +58,7 @@ macro_rules! schema_app {
             }
 
             #[unsafe(no_mangle)]
-            pub extern "C" fn form_schema() {
+            pub extern "C" fn schema_describe() {
                 reply(&<$schema as Schema>::schema());
             }
 
@@ -66,7 +66,7 @@ macro_rules! schema_app {
             ///
             /// `ptr` and `len` must be a buffer the host allocated for this call.
             #[unsafe(no_mangle)]
-            pub unsafe extern "C" fn form_suggest(ptr: *mut u8, len: usize) {
+            pub unsafe extern "C" fn schema_suggest(ptr: *mut u8, len: usize) {
                 if let Some(request) = unsafe { $crate::view::take(ptr, len) } {
                     reply(&<$schema as Schema>::suggest(&request));
                 }

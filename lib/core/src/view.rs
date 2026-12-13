@@ -4,17 +4,17 @@
 //!
 //! A view exports `memory`, `malloc`, `init` and these handlers:
 //!
-//! - `ui_hello(ptr, len)`, called with the renderer's hello signals as JSON when a session
+//! - `view_hello(ptr, len)`, called with the renderer's hello signals as JSON when a session
 //!   starts: the view sends its signals and elements then;
-//! - `ui_action(ptr, len)`, called with a hypereffect [`Action`] as JSON when the user does
+//! - `view_action(ptr, len)`, called with a hypereffect [`Action`] as JSON when the user does
 //!   something with an action handler;
-//! - `ui_state_changed()`, called whenever the state may have changed, batched;
-//! - `ui_entry(ptr, len)`, called with an [`EntryResult`] as JSON to report what became of an
+//! - `view_state_changed()`, called whenever the state may have changed, batched;
+//! - `view_entry(ptr, len)`, called with an [`EntryResult`] as JSON to report what became of an
 //!   entry the view asked for.
 //!
 //! The view owns the buffers, which the host allocated with its `malloc`. The handlers answer by
-//! calling `ui_send(ptr, len)` with hypereffect server messages, as lines, and
-//! `ui_add_entry(ptr, len)` with an [`EntryRequest`] as JSON, as many times as they like. They
+//! calling `view_send(ptr, len)` with hypereffect server messages, as lines, and
+//! `view_add_entry(ptr, len)` with an [`EntryRequest`] as JSON, as many times as they like. They
 //! can read the state, but not change it: only entries do that, and those are added (if the
 //! state module takes them) once the handler returns. A session is one long-lived instance, so the
 //! view can keep view state (a cart, the selected tab) in its memory between calls.
@@ -31,14 +31,14 @@ use rigatonn_common::view::{EntryOutcome, EntryRequest, EntryResult, EntryValues
 use std::sync::Arc;
 use wasmtime::{Caller, Instance, Linker, StoreLimits, StoreLimitsBuilder};
 
-pub const HELLO_EXPORT: &str = "ui_hello";
+pub const HELLO_EXPORT: &str = "view_hello";
 /// What a view exports, besides its other handlers.
 pub(crate) const VIEW_EXPORTS: &[&str] = &["memory", "malloc", "init", HELLO_EXPORT];
-/// What a schema exports, besides `form_suggest`.
+/// What a schema exports, besides `schema_suggest`.
 pub(crate) const SCHEMA_EXPORTS: &[&str] = &["memory", "malloc", "init", schema::SCHEMA_EXPORT];
-pub const ACTION_EXPORT: &str = "ui_action";
-pub const STATE_CHANGED_EXPORT: &str = "ui_state_changed";
-pub const ENTRY_EXPORT: &str = "ui_entry";
+pub const ACTION_EXPORT: &str = "view_action";
+pub const STATE_CHANGED_EXPORT: &str = "view_state_changed";
+pub const ENTRY_EXPORT: &str = "view_entry";
 
 /// A running instance of a view's handlers, or the schema's.
 pub struct ViewSession<S: Store + 'static> {
@@ -67,7 +67,7 @@ pub struct ViewOutput {
     /// what the module reported with `return_err` (or `return_skip`), and what it sent that
     /// wasn't valid
     pub errors: Vec<String>,
-    /// what schema handlers answered with `form_reply`
+    /// what schema handlers answered with `schema_reply`
     pub replies: Vec<Vec<u8>>,
 }
 
@@ -434,7 +434,7 @@ fn view_linker<S: Store + 'static>(
         .map_err(RunError::Linking)?
         .func_wrap(
             "env",
-            "ui_send",
+            "view_send",
             |mut caller: Caller<'_, ViewData<S>>, ptr: i32, len: i32| -> wasmtime::Result<()> {
                 let mut bytes = guest_bytes(&mut caller, ptr, len)?;
                 // a last line without its line feed is still a whole message
@@ -454,7 +454,7 @@ fn view_linker<S: Store + 'static>(
         .map_err(RunError::Linking)?
         .func_wrap(
             "env",
-            "form_reply",
+            "schema_reply",
             |mut caller: Caller<'_, ViewData<S>>, ptr: i32, len: i32| -> wasmtime::Result<()> {
                 let bytes = guest_bytes(&mut caller, ptr, len)?;
                 caller.data_mut().output.replies.push(bytes);
@@ -464,7 +464,7 @@ fn view_linker<S: Store + 'static>(
         .map_err(RunError::Linking)?
         .func_wrap(
             "env",
-            "ui_add_entry",
+            "view_add_entry",
             |mut caller: Caller<'_, ViewData<S>>, ptr: i32, len: i32| -> wasmtime::Result<()> {
                 let bytes = guest_bytes(&mut caller, ptr, len)?;
                 let output = &mut caller.data_mut().output;
@@ -494,8 +494,8 @@ mod tests {
     const VIEW_WAT: &str = r#"
 (module
   (import "env" "state_modify_internal" (func $modify (param i32 i32 i32 i32 i32) (result i32)))
-  (import "env" "ui_send" (func $send (param i32 i32)))
-  (import "env" "ui_add_entry" (func $add (param i32 i32)))
+  (import "env" "view_send" (func $send (param i32 i32)))
+  (import "env" "view_add_entry" (func $add (param i32 i32)))
   (import "env" "return_err" (func $err (param i32 i32)))
   (memory (export "memory") 2)
   (global $heap (mut i32) (i32.const 4096))
@@ -512,13 +512,13 @@ mod tests {
   (func (export "init"))
   (func (export "process") (param $ptr i32) (param $len i32)
     (call $send (i32.const 0) (i32.const 18)))
-  (func (export "ui_hello") (param $ptr i32) (param $len i32)
+  (func (export "view_hello") (param $ptr i32) (param $len i32)
     (call $add (i32.const 160) (i32.const 12)))
-  (func (export "ui_state_changed")
+  (func (export "view_state_changed")
     (call $send (i32.const 0) (i32.const 18)))
-  (func (export "ui_entry") (param $ptr i32) (param $len i32)
+  (func (export "view_entry") (param $ptr i32) (param $len i32)
     (call $send (local.get $ptr) (local.get $len)))
-  (func (export "ui_action") (param $ptr i32) (param $len i32)
+  (func (export "view_action") (param $ptr i32) (param $len i32)
     (call $send (local.get $ptr) (local.get $len))
     (call $err (i32.const 128) (i32.const 4))
     (if (i32.gt_u (local.get $len) (i32.const 300))
@@ -650,7 +650,7 @@ mod tests {
     /// 1. It's a state module too, whose `process` takes everything.
     const SCHEMA_WAT: &str = r#"
 (module
-  (import "env" "form_reply" (func $reply (param i32 i32)))
+  (import "env" "schema_reply" (func $reply (param i32 i32)))
   (memory (export "memory") 2)
   (global $heap (mut i32) (i32.const 4096))
   (data (i32.const 0) "{\"kinds\":[{\"name\":\"k\",\"keys\":[{\"name\":\"a\",\"choices\":[1,2]}]}]}")
@@ -662,9 +662,9 @@ mod tests {
     (local.get $p))
   (func (export "init"))
   (func (export "process") (param $ptr i32) (param $len i32))
-  (func (export "form_schema")
+  (func (export "schema_describe")
     (call $reply (i32.const 0) (i32.const 62)))
-  (func (export "form_suggest") (param $ptr i32) (param $len i32)
+  (func (export "schema_suggest") (param $ptr i32) (param $len i32)
     (call $reply (i32.const 128) (i32.const 27))))
 "#;
 
