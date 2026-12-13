@@ -83,8 +83,9 @@ macro_rules! report_app {
             /// # Safety
             ///
             /// `ptr` and `len` must be a buffer the host allocated for this call.
-            #[unsafe(no_mangle)]
-            pub unsafe extern "C" fn report(ptr: *mut u8, len: usize) {
+            // exported as `report`, which the handler may be called too
+            #[unsafe(export_name = "report")]
+            pub unsafe extern "C" fn __report(ptr: *mut u8, len: usize) {
                 let response = match unsafe { $crate::report::take(ptr, len) } {
                     Some(request) => $handler(&request),
                     None => $crate::report::ReportResponse::text("Bad request").status(400),
