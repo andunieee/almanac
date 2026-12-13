@@ -1,12 +1,12 @@
 //! Two apps on this machine, through the interface the UI uses: one adds the other by its
 //! ticket, the leader of a ledger makes the other a member, which joins it, entries and their
-//! versions sync both ways, and the member follows the leader's state module and rule; the members
+//! versions sync both ways, and the member follows the leader's state module; the members
 //! a leader adds, by the names it gives them, reach every member; and they find each other on
 //! the local network (`just test-views`).
 
 use rigatonn_app_core::{
     AppListener, Input, LedgerView, RigatonnApp, Role, Widget,
-    testing::{state, view},
+    testing::{self, state, view},
 };
 use std::{
     sync::Arc,
@@ -24,13 +24,14 @@ fn open(dir: &std::path::Path, name: &str) -> Arc<RigatonnApp> {
     RigatonnApp::open(dir, name.into(), false, Arc::new(Quiet)).unwrap()
 }
 
-/// Founds a ledger, Score, running the counter example with its view, which `app` leads.
-fn found_counter(app: &RigatonnApp) -> LedgerView {
-    let id = app.found_ledger("Score".into(), state("counter")).unwrap();
-    let role = Role::View("Counter".into());
-    app.set_module(id.clone(), role, Some(view("counter")))
-        .unwrap();
-    ledger(app, &id).unwrap()
+/// Opens an app called `name` in `dir`, which leads a ledger, Score, running the counter example
+/// with its view: founded in its data before it opens, as apps don't found ledgers.
+fn open_leading(dir: &std::path::Path, name: &str) -> (Arc<RigatonnApp>, LedgerView) {
+    let views = vec![("Counter", view("counter"))];
+    testing::found(dir, "Score", state("counter"), views);
+    let app = open(dir, name);
+    let counter = app.ledgers().remove(0);
+    (app, counter)
 }
 
 fn ledger(app: &RigatonnApp, id: &str) -> Option<LedgerView> {
@@ -73,20 +74,14 @@ fn press(app: &RigatonnApp, label: &str) {
 #[test]
 fn two_devices_sync() {
     let (dir_a, dir_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let (a, b) = (
-        open(dir_a.path(), "Al's laptop"),
-        open(dir_b.path(), "phone"),
-    );
-    // there's nothing to run until a ledger is founded, or joined
-    assert!(a.ledgers().is_empty() && a.view().ledger.is_none());
-    assert!(a.found_ledger("Bad".into(), b"not wasm".to_vec()).is_err());
-    // each founds a ledger of its own, as its only member, and its view runs
-    let counter = found_counter(&a);
+    // each leads a ledger of its own, as its only member, and its view runs
+    let (a, counter) = open_leading(dir_a.path(), "Al's laptop");
+    let (b, b_counter) = open_leading(dir_b.path(), "phone");
     assert!(counter.leads && counter.name == "Score" && counter.selected);
     assert_eq!(counter.views, ["Counter"]);
     assert_eq!(counter.leader, "Al's laptop");
     assert_eq!(counter.members.len(), 1);
-    assert_ne!(counter.id, found_counter(&b).id);
+    assert_ne!(counter.id, b_counter.id);
     let shown = a.view();
     assert_eq!(shown.ledger.as_deref(), Some("Score"));
     assert_eq!(shown.view_name.as_deref(), Some("Counter"));
@@ -227,21 +222,9 @@ fn two_devices_sync() {
     });
     assert_eq!(b.entries(10).unwrap().len(), 1);
 
-    // and its rule: only the leader writes now
-    a.set_rule(counter.id.clone(), "author.leader".into())
-        .unwrap();
-    assert!(a.set_rule(counter.id.clone(), "author.".into()).is_err());
-    wait_for("b to follow the rule", || {
-        ledger(&b, &counter.id).unwrap().rule == "author.leader"
-    });
     let entry = &b.entries(10).unwrap()[0];
-    assert!(b.delete_entry(entry.id.clone()).is_err());
 
     // a offers it to b, which leads it once it takes it; a stays a member
-    assert!(
-        a.remove_member(counter.id.clone(), a.peers().node_id)
-            .is_err()
-    );
     a.hand_over(counter.id.clone(), b_id).unwrap();
     wait_for("b to be offered it", || {
         ledger(&b, &counter.id).unwrap().offered_to_me
@@ -262,12 +245,9 @@ fn two_devices_sync() {
 #[test]
 fn members_reach_every_member() {
     let dirs: Vec<_> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
-    let (a, b, c) = (
-        open(dirs[0].path(), "a"),
-        open(dirs[1].path(), "b"),
-        open(dirs[2].path(), "c"),
-    );
-    let counter = found_counter(&a).id;
+    let (a, counter) = open_leading(dirs[0].path(), "a");
+    let (b, c) = (open(dirs[1].path(), "b"), open(dirs[2].path(), "c"));
+    let counter = counter.id;
     let id = |app: &RigatonnApp| app.peers().node_id;
     a.add_member(counter.clone(), id(&b), "".into()).unwrap();
     b.add_peer(ticket(&a)).unwrap();
@@ -295,9 +275,9 @@ fn members_reach_every_member() {
 #[test]
 fn finds_devices_on_the_local_network() {
     let (dir_a, dir_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let (a, b) = (open(dir_a.path(), "a"), open(dir_b.path(), "b"));
+    let (a, _) = open_leading(dir_a.path(), "a");
+    let b = open(dir_b.path(), "b");
     let a_id = a.peers().node_id;
-    found_counter(&a);
 
     // b is told about a, and what a has (as it changes), without being given anything
     wait_for("b to find a, with its ledger", || {

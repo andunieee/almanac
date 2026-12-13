@@ -347,8 +347,9 @@ modules that are.
 cargo run -p rigatonn_app
 ```
 
-In the settings, pick the state module's `.wasm` file to found a ledger running it, then add the
-view's in its Modules. The app renders the view (with buttons to switch, if there are several) and
+The app doesn't found ledgers: make it a member of this one (`member <its node id>`, as in the
+next step, its node id in its Peers), and it joins it. Its leader adds views in the app's
+settings, in the ledger's Modules. The app renders the view (with buttons to switch, if there are several) and
 lists the entries with their times ("around 9h"). When the ledger's leader lends a model for
 dictation (see below), the app puts what's said into the view with it.
 
@@ -385,8 +386,10 @@ just run-admin    # its data under DATA_DIR, or rigatonn-admin in the platform's
 ```
 
 `run-admin` and `build-admin` build the wasm SDK it compiles programs with first, which it
-embeds. The admin app is a peer like the others, without entries or states to show: it founds ledgers
-(given only a name) and leads them. A new ledger starts with four files of Rust, from templates:
+embeds. The admin app is a peer like the others, without entries or states to show: it founds
+ledgers (given only a name) and leads them. Only it founds ledgers, takes members out and
+changes rules: the app and the server don't. A new ledger starts with four files of Rust, from
+templates:
 
 - `state.rs`, its state module, which runs from the start (it counts entries by kind);
 - `schema.rs`, its schema;

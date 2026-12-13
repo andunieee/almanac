@@ -122,11 +122,6 @@ impl Model {
         self.attempt(|a| a.select_ledger(id.into()))
     }
 
-    /// Founds a ledger, `name`, running the state module `wasm`, and opens it.
-    pub fn found_ledger(&self, name: String, wasm: Vec<u8>) -> Option<String> {
-        self.attempt(|a| a.found_ledger(name, wasm).map(|_| ()))
-    }
-
     /// Fails if the new build rejects entries, saying how many.
     pub fn update_state(&self, id: &str, wasm: Vec<u8>) -> Option<String> {
         self.attempt(|a| rejected(a.update_state(id.into(), wasm)?, "Updated"))
@@ -141,17 +136,8 @@ impl Model {
         self.attempt(|a| a.set_module(id.into(), role, wasm))
     }
 
-    /// Fails if entries aren't in effect under the new rule, saying how many.
-    pub fn set_rule(&self, id: &str, rule: &str) -> Option<String> {
-        self.attempt(|a| rejected(a.set_rule(id.into(), rule.into())?, "Changed"))
-    }
-
     pub fn add_member(&self, id: &str, peer: &str, name: &str) -> Option<String> {
         self.attempt(|a| a.add_member(id.into(), peer.into(), name.into()))
-    }
-
-    pub fn remove_member(&self, id: &str, peer: &str) -> Option<String> {
-        self.attempt(|a| a.remove_member(id.into(), peer.into()))
     }
 
     pub fn hand_over(&self, id: &str, peer: &str) -> Option<String> {

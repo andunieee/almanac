@@ -1,8 +1,9 @@
 //! The ledgers this device holds, which their members share. Each has its own entries, synced
-//! with its other members, and a leader who picks the state module everybody runs over them (which
-//! builds its state) and the modules that show it (views, reports, its schema), who the members are (and
-//! what they're called), and the rule that says who may write what. Only the leader changes
-//! those; everyone else follows.
+//! with its other members, and a leader who picks the state module everybody runs over them
+//! (which builds its state) and the modules that show it (views, reports, its schema), who the
+//! members are (and what they're called), and the rule that says who may write what. Only the
+//! leader changes those; everyone else follows. Ledgers are founded in the admin app, which also
+//! takes members out and changes rules.
 
 use freya::prelude::*;
 use rigatonn_app_core::{LedgerView, PeerView, Role};
@@ -14,60 +15,12 @@ pub struct LedgersScreen;
 
 impl Component for LedgersScreen {
     fn render(&self) -> impl IntoElement {
-        let p = use_palette();
         let model = use_model();
-        let nav = use_nav();
-        let mut problem = use_state(|| None::<String>);
-        // the state module picked for a new ledger, which is named before it's founded
-        let mut picked = use_state(|| None::<Vec<u8>>);
-        let mut name = use_state(String::new);
         let (ledgers, peers) = model
             .read()
             .as_ref()
             .map(|s| (s.ledgers.clone(), s.peers.known.clone()))
             .unwrap_or_default();
-        let pick = move |()| {
-            spawn(async move {
-                if let Some((file, wasm)) = platform::pick_module().await {
-                    name.set(program_name(&file));
-                    picked.set(Some(wasm));
-                    problem.set(None);
-                }
-            });
-        };
-        let found = move |()| {
-            let Some(wasm) = picked.peek().clone() else {
-                return;
-            };
-            let failed = model.found_ledger(name.peek().clone(), wasm);
-            if failed.is_none() {
-                picked.set(None);
-                nav.show_view();
-            }
-            problem.set(failed);
-        };
-
-        let new_ledger: Element = if picked.read().is_some() {
-            card(&p)
-                .child(title("New ledger"))
-                .child(Field::new(name).label("Ledger".to_string()))
-                .maybe_child(failure(&p, problem.read().clone()))
-                .child(button_row().child(Btn::new("Start").on_press(found)).child(
-                    Btn::new("Cancel").text().on_press(move |()| {
-                        picked.set(None);
-                        problem.set(None);
-                    }),
-                ))
-                .into()
-        } else {
-            rect()
-                .width(Size::fill())
-                .spacing(12.)
-                .child(button_row().child(Btn::new("New ledger…").on_press(pick)))
-                .maybe_child(failure(&p, problem.read().clone()))
-                .into()
-        };
-
         rect()
             .width(Size::fill())
             .spacing(12.)
@@ -76,8 +29,11 @@ impl Component for LedgersScreen {
                     .iter()
                     .map(|ledger| LedgerCard(ledger.clone(), peers.clone()).into_element()),
             )
-            .maybe(ledgers.is_empty(), |el| el.child(text("No ledgers yet.")))
-            .child(new_ledger)
+            .maybe(ledgers.is_empty(), |el| {
+                el.child(text(
+                    "No ledgers yet: get one from a peer, or found one in the admin app.",
+                ))
+            })
     }
 }
 
@@ -96,7 +52,6 @@ fn program_name(file: &str) -> String {
 enum Editing {
     Nothing,
     Name,
-    Rule,
     Members,
     Modules,
     Removing,
@@ -113,7 +68,6 @@ impl Component for LedgerCard {
         let ledger = &self.0;
         let mut editing = use_state(|| Editing::Nothing);
         let mut name = use_state(|| ledger.name.clone());
-        let mut rule = use_state(|| ledger.rule.clone());
         let mut problem = use_state(|| None::<String>);
         let id = ledger.id.clone();
         let close = move |()| editing.set(Editing::Nothing);
@@ -124,18 +78,6 @@ impl Component for LedgerCard {
                 button_row()
                     .child(Btn::new("Save").text().on_press(move |()| {
                         let failed = model.rename_ledger(&id, &name.peek());
-                        if failed.is_none() {
-                            editing.set(Editing::Nothing);
-                        }
-                        problem.set(failed);
-                    }))
-                    .child(Btn::new("Cancel").text().on_press(close))
-            }
-            Editing::Rule => {
-                let (model, id) = (model.clone(), id.clone());
-                button_row()
-                    .child(Btn::new("Save").text().on_press(move |()| {
-                        let failed = model.set_rule(&id, &rule.peek());
                         if failed.is_none() {
                             editing.set(Editing::Nothing);
                         }
@@ -157,7 +99,7 @@ impl Component for LedgerCard {
                     .child(Btn::new("Keep").text().on_press(close))
             }
             Editing::Nothing => {
-                let current = (ledger.name.clone(), ledger.rule.clone());
+                let current = ledger.name.clone();
                 let update = {
                     let (model, id) = (model.clone(), id.clone());
                     move |()| {
@@ -178,14 +120,10 @@ impl Component for LedgerCard {
                         }))
                     })
                     .maybe(ledger.leads, |el| {
-                        let (current_name, current_rule) = current.clone();
+                        let current = current.clone();
                         el.child(Btn::new("Rename").text().on_press(move |()| {
-                            name.set(current_name.clone());
+                            name.set(current.clone());
                             editing.set(Editing::Name);
-                        }))
-                        .child(Btn::new("Rule").text().on_press(move |()| {
-                            rule.set(current_rule.clone());
-                            editing.set(Editing::Rule);
                         }))
                         .child(
                             Btn::new("Members")
@@ -307,9 +245,6 @@ impl Component for LedgerCard {
             ))
             .maybe(editing() == Editing::Name, |el| {
                 el.child(Field::new(name).label("Name".to_string()))
-            })
-            .maybe(editing() == Editing::Rule, |el| {
-                el.child(Field::new(rule).label("Who may write what (CEL)".to_string()))
             })
             .maybe(editing() == Editing::Members, |el| {
                 el.child(Members(ledger.clone(), self.1.clone()))
@@ -462,8 +397,8 @@ fn label_text(p: &crate::theme::Palette, text: String) -> impl IntoElement {
     label().font_size(12.).color(p.text).text(text)
 }
 
-/// A ledger's members, as its leader sees them: they can be taken out or offered to lead, and
-/// the known peers that aren't members yet added.
+/// A ledger's members, as its leader sees them: they can be offered to lead, and the known peers
+/// that aren't members yet added. Only the admin app takes them out.
 #[derive(PartialEq)]
 struct Members(LedgerView, Vec<PeerView>);
 
@@ -484,8 +419,8 @@ impl Component for Members {
             .width(Size::fill())
             .spacing(6.)
             .children(ledger.members.iter().filter(|m| !m.leader).map(|member| {
-                let (model, id, peer) = (model.clone(), ledger.id.clone(), member.id.clone());
-                let (lead_model, lead_id) = (model.clone(), id.clone());
+                let (lead_model, lead_id, peer) =
+                    (model.clone(), ledger.id.clone(), member.id.clone());
                 // offering it again takes the offer back
                 let (lead_peer, lead_label) = match member.offered {
                     true => (String::new(), "Take back the offer"),
@@ -501,11 +436,6 @@ impl Component for Members {
                             } else {
                                 format!("{} ({})", member.name, member.short)
                             }),
-                    )
-                    .child(
-                        Btn::new("Take out")
-                            .text()
-                            .on_press(move |()| problem.set(model.remove_member(&id, &peer))),
                     )
                     .child(Btn::new(lead_label).text().on_press(move |()| {
                         problem.set(lead_model.hand_over(&lead_id, &lead_peer))

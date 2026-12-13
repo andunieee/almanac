@@ -1,10 +1,10 @@
 //! Everything the Rigatonn app does, behind the interface its UI calls. It holds any number of
-//! ledgers (logs their members share, which the state module each one runs builds its state from):
-//! founded here with a state module from a file, or joined from a member, which brings the WASM of
-//! the modules it names along. It runs one of the selected ledger's views, resolving the
-//! hypereffect elements it sends into widgets for the app to draw,
-//! keeps every ledger in sync with its other members, and changes the configs of those this
-//! device leads. The UI draws [`AppView`]s and the other views, and reports what the user does
+//! ledgers (logs their members share, which the state module each one runs builds its state from),
+//! joined from a member, which brings the WASM of the modules it names along: they're founded in
+//! the admin app. It runs one of the selected ledger's views, resolving the hypereffect elements
+//! it sends into widgets for the app to draw, keeps every ledger in sync with its other members,
+//! and changes some of the configs of those this device leads: their names, modules, members
+//! added, and who's offered to lead. The admin app changes the rest. The UI draws [`AppView`]s and the other views, and reports what the user does
 //! with [`RigatonnApp::input`] and the rest. What the user says can be put into the state module's
 //! view by a model, with [`RigatonnApp::dictate`], when the ledger's leader lends one for it.
 
@@ -25,9 +25,7 @@ pub use view::{Input, ViewTree, Widget};
 
 use iroh::PublicKey;
 use peers::{PeerBook, SourceKind};
-use rigatonn::{
-    LedgerId, Member, Modules, Query, RedbStore, Rule, RunError, entry_values, now_secs,
-};
+use rigatonn::{LedgerId, Member, Modules, Query, RedbStore, RunError, entry_values, now_secs};
 use rigatonn_common::entry::{EntryId, PeerPrefix, StoredEntry};
 use rigatonn_common::{rmp_json, view::EntryValues};
 use rigatonn_node::{
@@ -411,14 +409,6 @@ impl Shared {
 
     /// Founds a ledger, `name`, running the state module `wasm`, which this device leads, and
     /// opens it.
-    fn found(self: &Arc<Self>, name: &str, wasm: Vec<u8>) -> Result<Arc<Ledger>, AppError> {
-        let me = lock(&self.name).clone();
-        let ledger = self.library.found(name, &me, wasm)?;
-        self.cmd(net::Cmd::LedgersChanged).ok();
-        self.select(Some(ledger.clone()), None);
-        Ok(ledger)
-    }
-
     /// Changes the config of a ledger this device leads (`modules` has the WASM of the modules
     /// it names that aren't here), and tells the peers. Returns how many entries are rejected
     /// under it.
@@ -608,8 +598,8 @@ impl RigatonnApp {
                     root: Vec::new(),
                     elements: Default::default(),
                 },
-                status: "There's no ledger yet: found one with a ledger's .wasm, or get one \
-                         from a peer."
+                status: "There's no ledger yet: get one from a peer, or found one in the admin \
+                         app."
                     .into(),
                 dictation: false,
                 speech: false,
@@ -649,20 +639,6 @@ impl RigatonnApp {
         }
         self.shared.select(Some(ledger), Some(view));
         Ok(())
-    }
-
-    /// Founds a ledger, `name`, running a state module from its WASM (e.g. a file the user picked),
-    /// which this device leads, and opens it. Returns its id.
-    pub fn found_ledger(&self, name: String, wasm: Vec<u8>) -> Result<String, AppError> {
-        let name = name.trim();
-        if name.is_empty() {
-            return Err(failed("The ledger needs a name."));
-        }
-        let ledger = self
-            .shared
-            .found(name, wasm)
-            .map_err(|e| failed(format!("That isn't a ledger that runs here: {e}")))?;
-        Ok(ledger.id.to_hex())
     }
 
     /// Runs another build of a ledger's state module (e.g. a file the user picked), as its leader:
@@ -711,16 +687,6 @@ impl RigatonnApp {
         Ok(())
     }
 
-    /// Changes the CEL expression that says who may write what in a ledger, as its leader.
-    /// Returns how many entries are rejected under it.
-    pub fn set_rule(&self, id: String, rule: String) -> Result<u32, AppError> {
-        Rule::check(&rule).map_err(|e| failed(format!("That rule doesn't compile: {e}")))?;
-        let rejected =
-            self.shared
-                .reconfigure(&parse_ledger(&id)?, |c| c.rule = rule, Modules::new())?;
-        Ok(rejected as u32)
-    }
-
     /// Makes a peer a member of a ledger, as its leader: it syncs it from then on. It's known
     /// by `name`, or else by what it calls itself, to rules and every member.
     pub fn add_member(&self, id: String, peer: String, name: String) -> Result<(), AppError> {
@@ -740,28 +706,6 @@ impl RigatonnApp {
         self.shared.reconfigure(
             &ledger,
             |c| c.members.push(Member { key, name }),
-            Modules::new(),
-        )?;
-        Ok(())
-    }
-
-    /// Takes a member out of a ledger, as its leader: it doesn't sync it anymore.
-    pub fn remove_member(&self, id: String, peer: String) -> Result<(), AppError> {
-        let key = *parse_peer(&peer)?.as_bytes();
-        if self.ledger(&id)?.config().leader == key {
-            return Err(failed(
-                "The leader can't be taken out: make another member leader first.",
-            ));
-        }
-        self.shared.reconfigure(
-            &parse_ledger(&id)?,
-            |c| {
-                c.members.retain(|m| m.key != key);
-                // nor is it offered to lead anymore
-                if c.offered_to == Some(key) {
-                    c.offered_to = None;
-                }
-            },
             Modules::new(),
         )?;
         Ok(())

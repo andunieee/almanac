@@ -161,9 +161,6 @@ fn counts_through_rust() {
     assert!(shows(&test, "Update state module…"));
     assert!(shows(&test, "This device (Big desk) leads it."));
     assert!(shows(&test, "No other members."));
-    // the leader edits the rule
-    click(&mut test, "Rule");
-    wait_for(&mut test, "Who may write what (CEL)", false);
-    snapshot(&mut test, "rule");
-    assert!(shows(&test, "New ledger…"));
+    // the rule, members taken out and new ledgers are the admin app's
+    assert!(!shows(&test, "Rule") && !shows(&test, "New ledger…"));
 }
