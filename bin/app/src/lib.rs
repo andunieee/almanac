@@ -10,8 +10,8 @@ mod ledgers;
 pub mod model;
 mod peers;
 pub mod platform;
-mod query;
 mod scan;
+mod state;
 pub mod theme;
 pub mod widgets;
 
@@ -26,7 +26,7 @@ use crate::{
     model::{Model, Snapshot, use_model},
     peers::PeersScreen,
     platform::use_insets,
-    query::QueryScreen,
+    state::StateScreen,
     theme::{use_init_palette, use_palette},
     widgets::*,
 };
@@ -101,7 +101,7 @@ pub fn app() -> impl IntoElement {
 enum Section {
     Views,
     Entries,
-    Query,
+    State,
     Ask,
     Peers,
 }
@@ -110,7 +110,7 @@ impl Section {
     const ALL: [Section; 5] = [
         Section::Views,
         Section::Entries,
-        Section::Query,
+        Section::State,
         Section::Ask,
         Section::Peers,
     ];
@@ -119,7 +119,7 @@ impl Section {
         match self {
             Section::Views => "Views",
             Section::Entries => "Entries",
-            Section::Query => "Query",
+            Section::State => "State",
             Section::Ask => "Ask",
             Section::Peers => "Peers",
         }
@@ -204,7 +204,7 @@ impl Component for Shell {
             let content: Element = match shown {
                 Section::Views => ViewScreen.into(),
                 Section::Entries => EntriesScreen.into(),
-                Section::Query => QueryScreen.into(),
+                Section::State => StateScreen.into(),
                 Section::Ask => AskScreen.into(),
                 Section::Peers => PeersScreen.into(),
             };

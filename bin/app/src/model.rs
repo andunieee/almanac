@@ -6,12 +6,9 @@ use freya::prelude::*;
 use futures_channel::mpsc;
 use futures_util::StreamExt;
 use rigatonn_app_core::{
-    AppError, AppView, AskView, DictateMode, EntryView, FoundEntry, LedgerView, PeersView,
-    RigatonnApp, Role, VersionView, hypereffect::Value,
+    AppError, AppView, AskView, DictateMode, FoundEntry, LedgerView, PeersView, RigatonnApp, Role,
+    hypereffect::Value,
 };
-
-/// Entries the raw log shows, the newest ones.
-const ENTRY_LIMIT: u32 = 300;
 
 /// The views, all fetched at once.
 #[derive(Clone, PartialEq)]
@@ -19,9 +16,8 @@ pub struct Snapshot {
     pub view: AppView,
     pub ledgers: Vec<LedgerView>,
     pub peers: PeersView,
-    pub entries: Vec<EntryView>,
     pub ask: AskView,
-    /// bumped on every refresh, so what's fetched on demand (histories) is fetched again
+    /// bumped on every refresh, so what's fetched on demand (queries) is fetched again
     pub generation: u64,
 }
 
@@ -84,7 +80,6 @@ impl Model {
             view: app.view(),
             ledgers: app.ledgers(),
             peers: app.peers(),
-            entries: app.entries(ENTRY_LIMIT).unwrap_or_default(),
             ask: app.ask_view(),
             generation,
         };
@@ -102,22 +97,6 @@ impl Model {
         let result = f(&self.app);
         self.refresh();
         result.err().map(|e| e.to_string())
-    }
-
-    pub fn history(&self, id: &str) -> Vec<VersionView> {
-        self.app.history(id.to_string()).unwrap_or_default()
-    }
-
-    pub fn edit_entry(&self, id: &str, kind: &str, values: &str) -> Option<String> {
-        self.attempt(|a| a.edit_entry(id.into(), kind.into(), values.into()))
-    }
-
-    pub fn delete_entry(&self, id: &str) -> Option<String> {
-        self.attempt(|a| a.delete_entry(id.into()))
-    }
-
-    pub fn revert_entry(&self, id: &str, version: &str) -> Option<String> {
-        self.attempt(|a| a.revert_entry(id.into(), version.into()))
     }
 
     pub fn select_ledger(&self, id: &str) -> Option<String> {

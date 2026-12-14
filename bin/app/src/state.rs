@@ -1,23 +1,19 @@
-//! Queries of the selected ledger, as the server's query view has them: its state at a path, or
-//! its entries, filtered by kind and time, each shown as a tree to unfold.
+//! The selected ledger's state at a path, as the server's query view has it, shown as a tree
+//! to unfold.
 
 use freya::prelude::*;
-use rigatonn_app_core::{FoundEntry, hypereffect::Value};
+use rigatonn_app_core::hypereffect::Value;
 
-use crate::{
-    model::use_model,
-    theme::{Palette, use_palette},
-    widgets::*,
-};
+use crate::{model::use_model, theme::use_palette, widgets::*};
 
+/// The state at a dotted path, which a key in it can focus on.
 #[derive(PartialEq)]
-pub struct QueryScreen;
+pub struct StateScreen;
 
-impl Component for QueryScreen {
+impl Component for StateScreen {
     fn render(&self) -> impl IntoElement {
         let p = use_palette();
         let model = use_model();
-        let mut tab = use_state(|| 0usize);
         if model
             .read()
             .as_ref()
@@ -25,27 +21,6 @@ impl Component for QueryScreen {
         {
             return rect().child(text("There's no ledger."));
         }
-        let labels = ["State".to_string(), "Entries".to_string()];
-        rect()
-            .width(Size::fill())
-            .spacing(12.)
-            .child(tab_bar(&p, &labels, tab(), move |i| tab.set(i)))
-            .child(if tab() == 0 {
-                StateQuery.into_element()
-            } else {
-                EntriesQuery.into_element()
-            })
-    }
-}
-
-/// The state at a dotted path, which a key in it can focus on.
-#[derive(PartialEq)]
-struct StateQuery;
-
-impl Component for StateQuery {
-    fn render(&self) -> impl IntoElement {
-        let p = use_palette();
-        let model = use_model();
         let mut path = use_state(String::new);
         // what was read, and at which path
         let mut result = use_state(|| None::<(String, Result<Value, String>)>);
@@ -97,120 +72,17 @@ impl Component for StateQuery {
     }
 }
 
-/// The entries, oldest first, filtered by kind and time.
-#[derive(PartialEq)]
-struct EntriesQuery;
-
-impl Component for EntriesQuery {
-    fn render(&self) -> impl IntoElement {
-        let p = use_palette();
-        let model = use_model();
-        let kinds = use_state(String::new);
-        let from = use_state(String::new);
-        let to = use_state(String::new);
-        let limit = use_state(|| "50".to_string());
-        let mut result = use_state(|| None::<Result<Vec<FoundEntry>, String>>);
-        let generation = model.read().as_ref().map_or(0, |s| s.generation);
-        let find = {
-            let model = model.clone();
-            move || {
-                let found = match limit.peek().trim().parse::<u32>() {
-                    Ok(limit) => model.find_entries(&kinds.peek(), &from.peek(), &to.peek(), limit),
-                    Err(_) => Err("At most how many? Give a number.".into()),
-                };
-                result.set(Some(found));
-            }
-        };
-        let mut find_again = find.clone();
-        use_side_effect_with_deps(&generation, move |_| find_again());
-        let mut on_press = find;
-
-        let found: Element = match &*result.read() {
-            None => small("Reading…", p.text_muted).into_element(),
-            Some(Err(err)) => small(err.clone(), p.error).into_element(),
-            Some(Ok(entries)) if entries.is_empty() => {
-                small("No entries match.", p.text_muted).into_element()
-            }
-            Some(Ok(entries)) => rect()
-                .width(Size::fill())
-                .spacing(12.)
-                .child(small(
-                    match entries.len() {
-                        1 => "1 entry".into(),
-                        n => format!("{n} entries, oldest first"),
-                    },
-                    p.text_muted,
-                ))
-                .children(
-                    entries
-                        .iter()
-                        .map(|entry| entry_card(&p, entry).into_element()),
-                )
-                .into_element(),
-        };
-        rect()
-            .width(Size::fill())
-            .spacing(12.)
-            .child(
-                Field::new(kinds)
-                    .label("Kinds".to_string())
-                    .placeholder("any, or e.g. expense, refund".to_string()),
-            )
-            .child(
-                rect()
-                    .horizontal()
-                    .width(Size::fill())
-                    .spacing(8.)
-                    .content(Content::flex())
-                    .child(
-                        rect().width(Size::flex(1.)).child(
-                            Field::new(from)
-                                .label("From".to_string())
-                                .placeholder("yyyy-mm-dd".to_string()),
-                        ),
-                    )
-                    .child(
-                        rect().width(Size::flex(1.)).child(
-                            Field::new(to)
-                                .label("To".to_string())
-                                .placeholder("yyyy-mm-dd".to_string()),
-                        ),
-                    ),
-            )
-            .child(Field::new(limit).label("At most".to_string()))
-            .child(button_row().child(Btn::new("Find").on_press(move |()| on_press())))
-            .child(found)
-    }
-}
-
-fn entry_card(p: &Palette, entry: &FoundEntry) -> Rect {
-    card(p)
-        .child(title(entry.kind.clone()))
-        .child(small(
-            format!("{} · by {}", entry.when_text, entry.author),
-            p.text_muted,
-        ))
-        .child(Tree {
-            value: entry.values.clone(),
-            name: None,
-            at: entry.id.clone(),
-            depth: 1,
-            path: None,
-            on_focus: None,
-        })
-}
-
 /// A JSON value, its objects and arrays folded past the first levels.
 #[derive(PartialEq)]
-struct Tree {
-    value: Value,
-    name: Option<String>,
+pub struct Tree {
+    pub value: Value,
+    pub name: Option<String>,
     /// where it is, which keys it apart from its siblings
-    at: String,
-    depth: usize,
+    pub at: String,
+    pub depth: usize,
     /// its dotted path in the state, to focus on it by pressing its key, if it's in the state
-    path: Option<String>,
-    on_focus: Option<EventHandler<String>>,
+    pub path: Option<String>,
+    pub on_focus: Option<EventHandler<String>>,
 }
 
 /// How wide the arrow that folds a tree is, which a leaf leaves blank to line up with it.
