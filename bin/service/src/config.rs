@@ -80,7 +80,7 @@ fn default_port() -> u16 {
 }
 
 fn default_name() -> String {
-    gethostname::gethostname().to_string_lossy().into_owned()
+    rigatonn_common::default_name(&gethostname::gethostname().to_string_lossy(), "service")
 }
 
 fn default_sdk() -> PathBuf {

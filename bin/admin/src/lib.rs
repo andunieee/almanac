@@ -64,7 +64,10 @@ pub fn app() -> impl IntoElement {
     let mut failed = use_state(|| None::<String>);
     use_hook(move || {
         spawn(async move {
-            let name = gethostname::gethostname().to_string_lossy().into_owned();
+            let name = rigatonn_common::default_name(
+                &gethostname::gethostname().to_string_lossy(),
+                "admin",
+            );
             match model::open(data_dir(), name) {
                 Ok((admin, changes)) => {
                     let opened = Model::new(admin, snapshot, selected);

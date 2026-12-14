@@ -13,6 +13,17 @@ pub const ROW_COUNT_BYTES: usize = 4;
 pub const KEY_LEN_BYTES: usize = 2;
 pub const VAL_LEN_BYTES: usize = 4;
 
+/// The name a peer goes by when it isn't given one: the host it runs on and the app it runs, so
+/// that the apps on one machine don't go by the same name ("bob (admin)", "bob (app)").
+pub fn default_name(host: &str, app: &str) -> String {
+    let host = host.trim();
+    if host.is_empty() {
+        app.to_string()
+    } else {
+        format!("{host} ({app})")
+    }
+}
+
 #[derive(Debug, num_enum::IntoPrimitive, num_enum::FromPrimitive)]
 #[repr(i32)]
 pub enum Opcode {

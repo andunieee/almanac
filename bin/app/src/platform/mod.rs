@@ -59,7 +59,7 @@ pub fn data_dir() -> Option<String> {
 }
 
 /// What the device is called, which it goes by among peers until it's renamed: its name in the
-/// system's settings on Android, the host's name elsewhere.
+/// system's settings on Android, the host's name and the app on it elsewhere ("bob (app)").
 pub async fn device_name() -> String {
     #[cfg(target_os = "android")]
     {
@@ -70,7 +70,7 @@ pub async fn device_name() -> String {
     }
     #[cfg(not(target_os = "android"))]
     {
-        gethostname::gethostname().to_string_lossy().into_owned()
+        rigatonn_common::default_name(&gethostname::gethostname().to_string_lossy(), "app")
     }
 }
 

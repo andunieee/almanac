@@ -78,7 +78,7 @@ fn default_mdns() -> bool {
 }
 
 fn default_name() -> String {
-    gethostname::gethostname().to_string_lossy().into_owned()
+    rigatonn_common::default_name(&gethostname::gethostname().to_string_lossy(), "server")
 }
 
 #[tokio::main]

@@ -14,9 +14,8 @@ fn main() -> anyhow::Result<()> {
     let mut dir = dirs::data_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("rigatonn-entries");
-    let mut name = std::fs::read_to_string("/etc/hostname")
-        .map(|n| n.trim().to_string())
-        .unwrap_or_else(|_| "entries".into());
+    let host = std::fs::read_to_string("/etc/hostname").unwrap_or_default();
+    let mut name = rigatonn_common::default_name(&host, "entries");
     let (mut ledger, mut peers) = (None, Vec::new());
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {

@@ -7704,6 +7704,7 @@ dependencies = [
  "qrcode",
  "rfd 0.15.4",
  "rigatonn_app_core",
+ "rigatonn_common",
  "rqrr",
  "tempfile",
  "winit 0.31.0-beta.4",

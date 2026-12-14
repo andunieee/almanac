@@ -48,9 +48,9 @@ struct Cli {
 
 impl Cli {
     fn name(&self) -> String {
-        self.name
-            .clone()
-            .unwrap_or_else(|| gethostname::gethostname().to_string_lossy().into_owned())
+        self.name.clone().unwrap_or_else(|| {
+            rigatonn_common::default_name(&gethostname::gethostname().to_string_lossy(), "cli")
+        })
     }
 }
 
