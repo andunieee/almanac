@@ -6,7 +6,8 @@ use rigatonn_app_core::hypereffect::Value;
 
 use crate::{model::use_model, theme::use_palette, widgets::*};
 
-/// The state at a dotted path, which a key in it can focus on.
+/// The state at a dotted path, which a key in it can focus on, browsed like files: back to the
+/// paths read before, or up from the one read.
 #[derive(PartialEq)]
 pub struct StateScreen;
 
@@ -14,6 +15,31 @@ impl Component for StateScreen {
     fn render(&self) -> impl IntoElement {
         let p = use_palette();
         let model = use_model();
+        let mut path = use_state(String::new);
+        // what was read, and at which path
+        let mut result = use_state(|| None::<(String, Result<Value, String>)>);
+        // the paths read before it, the latest last
+        let mut back = use_state(Vec::<String>::new);
+        let generation = model.read().as_ref().map_or(0, |s| s.generation);
+        // reads at a path, remembering the one read before unless it's going back to it
+        let read_at = {
+            let model = model.clone();
+            move |at: String, remember: bool| {
+                let before = result.peek().as_ref().map(|(before, _)| before.clone());
+                if remember && let Some(before) = before.filter(|before| *before != at) {
+                    back.write().push(before);
+                }
+                let read = model.state_at(&at);
+                path.set(at.clone());
+                result.set(Some((at, read)));
+            }
+        };
+        // read the whole state at first, and what's shown again whenever anything changed
+        let mut read_again = read_at.clone();
+        use_side_effect_with_deps(&generation, move |_| {
+            let at = result.peek().as_ref().map(|(at, _)| at.clone());
+            read_again(at.unwrap_or_default(), false)
+        });
         if model
             .read()
             .as_ref()
@@ -21,26 +47,31 @@ impl Component for StateScreen {
         {
             return rect().child(text("There's no ledger."));
         }
-        let mut path = use_state(String::new);
-        // what was read, and at which path
-        let mut result = use_state(|| None::<(String, Result<Value, String>)>);
-        let generation = model.read().as_ref().map_or(0, |s| s.generation);
-        let read = {
-            let model = model.clone();
-            move || {
-                let at = path.peek().trim().to_string();
-                let read = model.state_at(&at);
-                result.set(Some((at, read)));
-            }
+        let read_typed = {
+            let mut read_at = read_at.clone();
+            move || read_at(path.peek().trim().to_string(), true)
         };
-        // read the whole state at first, and again whenever anything changed
-        let mut read_again = read.clone();
-        use_side_effect_with_deps(&generation, move |_| read_again());
-        let (mut on_submit, mut on_press) = (read.clone(), read.clone());
-        let mut focus = read;
-        let on_focus = EventHandler::new(move |at: String| {
-            path.set(at);
-            focus();
+        let (mut on_submit, mut on_press) = (read_typed.clone(), read_typed);
+        let mut go_back = read_at.clone();
+        let mut go_up = read_at.clone();
+        let mut focus = read_at;
+        let on_focus = EventHandler::new(move |at: String| focus(at, true));
+        let can_go_back = !back.read().is_empty();
+        let shown = result.read();
+        let at = shown.as_ref().map_or("", |(at, _)| at.as_str());
+        let up = (!at.is_empty()).then(|| {
+            let parent = at
+                .rsplit_once('.')
+                .map_or("", |(parent, _)| parent)
+                .to_string();
+            rect()
+                .horizontal()
+                .width(Size::fill())
+                .spacing(8.)
+                .cursor(CursorIcon::Pointer)
+                .on_press(move |_| go_up(parent.clone(), true))
+                .child(label().width(Size::px(ARROW)).color(p.text_muted).text("↑"))
+                .child(label().font_family(MONO).text(".."))
         });
 
         rect()
@@ -52,20 +83,42 @@ impl Component for StateScreen {
                     .placeholder("the whole state, or e.g. months.2026-12".to_string())
                     .on_submit(move |_| on_submit()),
             )
-            .child(button_row().child(Btn::new("Read").on_press(move |()| on_press())))
-            .child(match &*result.read() {
+            .child(
+                button_row()
+                    .child(Btn::new("Read").on_press(move |()| on_press()))
+                    .child(
+                        Btn::new("‹ Back")
+                            .outline()
+                            .enabled(can_go_back)
+                            .on_press(move |()| {
+                                let before = back.write().pop();
+                                if let Some(before) = before {
+                                    go_back(before, false);
+                                }
+                            }),
+                    ),
+            )
+            .child(match &*shown {
                 None => small("Reading…", p.text_muted).into_element(),
-                Some((_, Err(err))) => small(err.clone(), p.error).into_element(),
-                Some((_, Ok(Value::Null))) => small("Nothing there.", p.text_muted).into_element(),
-                Some((at, Ok(value))) => card(&p)
-                    .child(small("Click a key to focus on it.", p.text_muted))
-                    .child(Tree {
-                        value: value.clone(),
-                        name: None,
-                        at: format!("state/{at}"),
-                        depth: 0,
-                        path: Some(at.clone()),
-                        on_focus: Some(on_focus),
+                Some((_, result)) => card(&p)
+                    .spacing(2.)
+                    .maybe_child(up)
+                    .child(match result {
+                        Err(err) => small(err.clone(), p.error).into_element(),
+                        Ok(Value::Null) => small("Nothing there.", p.text_muted).into_element(),
+                        Ok(value) => rect()
+                            .width(Size::fill())
+                            .spacing(8.)
+                            .child(small("Click a key to focus on it.", p.text_muted))
+                            .child(Tree {
+                                value: value.clone(),
+                                name: None,
+                                at: format!("state/{at}"),
+                                depth: 0,
+                                path: Some(at.to_string()),
+                                on_focus: Some(on_focus),
+                            })
+                            .into_element(),
                     })
                     .into_element(),
             })

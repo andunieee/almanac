@@ -19,13 +19,6 @@ impl Component for EntriesScreen {
     fn render(&self) -> impl IntoElement {
         let p = use_palette();
         let model = use_model();
-        if model
-            .read()
-            .as_ref()
-            .is_none_or(|s| s.view.ledger.is_none())
-        {
-            return rect().child(text("There's no ledger."));
-        }
         let kinds = use_state(String::new);
         let from = use_state(String::new);
         let to = use_state(String::new);
@@ -45,6 +38,13 @@ impl Component for EntriesScreen {
         let mut find_again = find.clone();
         use_side_effect_with_deps(&generation, move |_| find_again());
         let mut on_press = find;
+        if model
+            .read()
+            .as_ref()
+            .is_none_or(|s| s.view.ledger.is_none())
+        {
+            return rect().child(text("There's no ledger."));
+        }
 
         let found: Element = match &*result.read() {
             None => small("Reading…", p.text_muted).into_element(),
