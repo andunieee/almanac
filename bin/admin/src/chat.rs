@@ -1,11 +1,12 @@
 //! The conversation with the model about a ledger's programs: what's said, what the model says
-//! and does (it edits the files as it goes, for the editor to show), and saying more.
+//! and does (it edits the files as it goes, for the editor to show), saying more, and which
+//! model it is.
 
 use freya::prelude::*;
 use rigatonn_app::{theme::use_palette, widgets::*};
 
 use crate::{
-    admin::{LedgerView, LineKind},
+    admin::{AiView, LedgerView, LineKind},
     model::use_model,
 };
 
@@ -20,7 +21,12 @@ impl Component for Chat {
         let mut problem = use_state(|| None::<String>);
         let ledger = &self.0;
         let chat = &ledger.chat;
-        let has_model = model.read().as_ref().is_some_and(|s| s.ai.agent.is_some());
+        let ai = model
+            .read()
+            .as_ref()
+            .map(|s| s.ai.clone())
+            .unwrap_or_default();
+        let has_model = ai.agent.is_some();
 
         let send = {
             let (model, id) = (model.clone(), ledger.id.clone());
@@ -41,7 +47,7 @@ impl Component for Chat {
                 LineKind::User => tinted_card(p.accent, p.on_accent)
                     .child(text(line.text.clone()))
                     .into(),
-                LineKind::Model => text(line.text.clone()).into(),
+                LineKind::Model => said_by_model(line.text.clone()).into(),
                 LineKind::Step => small(line.text.clone(), p.text_muted).into(),
                 LineKind::Error => small(line.text.clone(), p.error).into(),
             };
@@ -61,7 +67,7 @@ impl Component for Chat {
                             "It reads and edits the ledger's files, and compiles them; you \
                              publish them."
                         } else {
-                            "Pick a model for it in Models first."
+                            "Pick a model for it below."
                         },
                         p.text_muted,
                     )),
@@ -86,6 +92,10 @@ impl Component for Chat {
                     .width(Size::fill())
                     .padding(12.)
                     .spacing(6.)
+                    .child(AgentPick {
+                        ai,
+                        enabled: !chat.busy,
+                    })
                     .child(
                         Field::new(said)
                             .placeholder(Some(
@@ -113,5 +123,114 @@ impl Component for Chat {
                             }),
                     ),
             )
+    }
+}
+
+/// What the model says, in the markdown it writes.
+fn said_by_model(said: String) -> MarkdownViewer {
+    MarkdownViewer::new(said)
+        .width(Size::fill())
+        .code_editor_font_family(MONO)
+        .heading_h1(18.)
+        .heading_h2(16.)
+        .heading_h3(15.)
+        .heading_h4(14.)
+        .heading_h5(14.)
+        .heading_h6(14.)
+        .paragraph_size(14.)
+        .code_font_size(13.)
+        .table_font_size(13.)
+}
+
+/// The account and model the agent works with: a model is used once it's picked, or typed for an
+/// account that doesn't list its models.
+#[derive(PartialEq)]
+struct AgentPick {
+    ai: AiView,
+    enabled: bool,
+}
+
+impl Component for AgentPick {
+    fn render(&self) -> impl IntoElement {
+        let p = use_palette();
+        let model = use_model();
+        let (using, chosen) = self.ai.agent.clone().unwrap_or_default();
+        let mut account = use_state(|| using.clone());
+        let typed = use_state(|| chosen.clone());
+        let mut problem = use_state(|| None::<String>);
+        if self.ai.accounts.is_empty() {
+            return rect().child(small(
+                "Add an account in Models to pick its model.",
+                p.text_muted,
+            ));
+        }
+        let picked = self.ai.accounts.iter().find(|a| a.id == *account.read());
+        let choose = EventHandler::new(move |chosen: String| {
+            let account = account.peek().clone();
+            problem.set(model.attempt(|a| a.choose_model(&account, &chosen)));
+        });
+        let models: Element = match picked {
+            None => small("Pick an account", p.text_muted).into(),
+            Some(a) if a.suggestions.is_empty() => {
+                let choose = choose.clone();
+                rect()
+                    .width(Size::fill())
+                    .spacing(6.)
+                    .child(
+                        Field::new(typed)
+                            .placeholder(Some("Its model, as the provider calls it".to_string()))
+                            .enabled(self.enabled),
+                    )
+                    .maybe(a.id != using || *typed.read() != chosen, |el| {
+                        el.child(
+                            button_row().child(
+                                Btn::new("Use it")
+                                    .enabled(self.enabled)
+                                    .on_press(move |()| choose.call(typed.peek().clone())),
+                            ),
+                        )
+                    })
+                    .into()
+            }
+            Some(a) => Select::new()
+                .cursor(CursorIcon::Pointer)
+                .selected_item(if a.id == using {
+                    chosen.clone()
+                } else {
+                    "Pick a model".to_string()
+                })
+                .children(a.suggestions.iter().map(|m| {
+                    let (choose, picked) = (choose.clone(), m.clone());
+                    MenuItem::new()
+                        .selected(a.id == using && *m == chosen)
+                        .on_press(move |_| choose.call(picked.clone()))
+                        .child(m.clone())
+                        .into_element()
+                }))
+                .into(),
+        };
+        rect()
+            .width(Size::fill())
+            .spacing(6.)
+            .child(
+                button_row()
+                    .child(
+                        Select::new()
+                            .cursor(CursorIcon::Pointer)
+                            .selected_item(
+                                picked.map_or("Pick an account".to_string(), |a| a.label.clone()),
+                            )
+                            .children(self.ai.accounts.iter().map(|a| {
+                                let id = a.id.clone();
+                                MenuItem::new()
+                                    .selected(a.id == *account.read())
+                                    .on_press(move |_| account.set(id.clone()))
+                                    .child(a.label.clone())
+                                    .into_element()
+                            })),
+                    )
+                    .child(models),
+            )
+            .maybe_child(failure(&p, problem.read().clone()))
     }
 }

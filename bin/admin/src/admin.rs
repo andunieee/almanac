@@ -883,7 +883,7 @@ impl Admin {
         }
         let provider = lock(&self.ai)
             .provider()
-            .ok_or("Pick a model for the agent in Models first.")?;
+            .ok_or("Pick a model for the agent first.")?;
         let ledger = self.ledger(id)?;
         let work = self.workspace(&ledger);
         let (mut history, conversation) = {

@@ -13,7 +13,7 @@ anyhow = { workspace = true }
 dirs = "6"
 env_logger = "0.11"
 # the version the app is drawn with, whose look this shares
-freya = { version = "=0.6.0-alpha.4", features = ["engine", "code-editor"] }
+freya = { version = "=0.6.0-alpha.4", features = ["engine", "code-editor", "markdown"] }
 futures-channel = "0.3"
 futures-util = "0.3"
 gethostname = "1"

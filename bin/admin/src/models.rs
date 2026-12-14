@@ -1,5 +1,6 @@
-//! The accounts with providers of models, and the model the agent works with. A ledger lends one
-//! of them to its members for dictation (see [`crate::ledger`]), with [`ModelPick`] too.
+//! The accounts with providers of models. The agent works with a model of one of them (see
+//! [`crate::chat`]), and a ledger lends one to its members for dictation (see [`crate::ledger`]),
+//! with [`ModelPick`].
 
 use freya::prelude::*;
 use rigatonn_app::{theme::use_palette, widgets::*};
@@ -7,20 +8,18 @@ use rigatonn_llm as llm;
 
 use crate::{admin::AccountView, model::use_model};
 
-/// Every account, a form to add one, and the model the agent works with.
+/// Every account, and a form to add one.
 #[derive(PartialEq)]
 pub struct ModelsScreen;
 
 impl Component for ModelsScreen {
     fn render(&self) -> impl IntoElement {
-        let p = use_palette();
         let model = use_model();
         let ai = model.read().as_ref().map(|s| s.ai.clone());
         let mut adding = use_state(|| false);
         let Some(ai) = ai else {
             return rect();
         };
-        let (account, chosen) = ai.agent.clone().unwrap_or_default();
         rect()
             .width(Size::fill())
             .spacing(12.)
@@ -45,25 +44,6 @@ impl Component for ModelsScreen {
                     )
                     .into_element()
             })
-            .child(
-                card(&p)
-                    .child(title("The agent"))
-                    .child(small(
-                        "The model that writes ledgers' programs with you.",
-                        p.text_muted,
-                    ))
-                    .child(ModelPick {
-                        key: "agent".into(),
-                        account,
-                        model: chosen,
-                        accounts: ai.accounts.clone(),
-                        label: "Model",
-                        optional: false,
-                        on_pick: EventHandler::new(move |(account, chosen): (String, String)| {
-                            model.attempt(|a| a.choose_model(&account, &chosen));
-                        }),
-                    }),
-            )
     }
 }
 
