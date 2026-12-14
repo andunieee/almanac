@@ -96,12 +96,40 @@ pub fn app() -> impl IntoElement {
         .child(rect().expanded().offset_y(-pan).child(body))
 }
 
-const SECTIONS: [&str; 5] = ["Ledger", "Entries", "Query", "Ask", "Peers"];
+/// A tab of the selected ledger.
+#[derive(Clone, Copy, PartialEq)]
+enum Section {
+    Views,
+    Entries,
+    Query,
+    Ask,
+    Peers,
+}
+
+impl Section {
+    const ALL: [Section; 5] = [
+        Section::Views,
+        Section::Entries,
+        Section::Query,
+        Section::Ask,
+        Section::Peers,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Section::Views => "Views",
+            Section::Entries => "Entries",
+            Section::Query => "Query",
+            Section::Ask => "Ask",
+            Section::Peers => "Peers",
+        }
+    }
+}
 
 /// Where the user is: a tab of the selected ledger, or the settings, over them.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Nav {
-    section: State<usize>,
+    section: State<Section>,
     settings: State<bool>,
 }
 
@@ -109,7 +137,7 @@ impl Nav {
     /// Shows the selected ledger's state module, leaving the settings.
     pub fn show_view(mut self) {
         self.settings.set(false);
-        self.section.set(0);
+        self.section.set(Section::Views);
     }
 
     pub fn open_settings(mut self) {
@@ -128,15 +156,15 @@ impl Component for Shell {
     fn render(&self) -> impl IntoElement {
         use_provide_context(|| self.0.clone());
         let p = use_palette();
-        let mut section = use_state(|| 0usize);
+        let mut section = use_state(|| Section::Views);
         let mut settings = use_state(|| false);
         let nav = use_provide_context(|| Nav { section, settings });
         let on_key = move |e: Event<KeyboardEventData>| {
             if platform::is_back(&e.key) {
                 if settings() {
                     settings.set(false);
-                } else if section() != 0 {
-                    section.set(0);
+                } else if section() != Section::Views {
+                    section.set(Section::Views);
                 } else {
                     platform::leave();
                 }
@@ -162,13 +190,23 @@ impl Component for Shell {
                 );
             (header.into(), None, SettingsScreen.into())
         } else {
-            let labels: Vec<String> = SECTIONS.iter().map(|s| s.to_string()).collect();
-            let content: Element = match section() {
-                0 => ViewScreen.into(),
-                1 => EntriesScreen.into(),
-                2 => QueryScreen.into(),
-                3 => AskScreen.into(),
-                _ => PeersScreen.into(),
+            // asking needs the model the ledger's leader lends
+            let can_ask = self.0.read().as_ref().is_some_and(|s| s.ask.model);
+            let sections: Vec<Section> = Section::ALL
+                .into_iter()
+                .filter(|s| *s != Section::Ask || can_ask)
+                .collect();
+            let shown = Some(section())
+                .filter(|s| sections.contains(s))
+                .unwrap_or(Section::Views);
+            let labels: Vec<String> = sections.iter().map(|s| s.name().to_string()).collect();
+            let selected = sections.iter().position(|s| *s == shown).unwrap_or(0);
+            let content: Element = match shown {
+                Section::Views => ViewScreen.into(),
+                Section::Entries => EntriesScreen.into(),
+                Section::Query => QueryScreen.into(),
+                Section::Ask => AskScreen.into(),
+                Section::Peers => PeersScreen.into(),
             };
             let header = rect()
                 .horizontal()
@@ -177,7 +215,7 @@ impl Component for Shell {
                 .cross_align(Alignment::center())
                 .content(Content::flex())
                 .child(rect().width(Size::flex(1.)).child(LedgerPicker {
-                    on_picked: EventHandler::new(move |()| section.set(0)),
+                    on_picked: EventHandler::new(move |()| section.set(Section::Views)),
                 }))
                 .child(
                     Btn::new("Settings")
@@ -186,7 +224,9 @@ impl Component for Shell {
                 );
             (
                 header.into(),
-                Some(tab_bar(&p, &labels, section(), move |i| section.set(i))),
+                Some(tab_bar(&p, &labels, selected, move |i| {
+                    section.set(sections[i])
+                })),
                 content,
             )
         };
