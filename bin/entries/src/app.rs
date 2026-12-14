@@ -37,10 +37,14 @@ struct Cursor {
     slot: Slot,
 }
 
-/// A new entry being composed, shown after the others, or after the one it's inserted after.
-/// It isn't checked as a whole until it's added with Ctrl+Enter, so fields can be filled in
-/// any order.
+/// An entry being added, or changed, that isn't saved yet: there may be any number of them.
+/// A new one shows after the others, or after the one it's inserted after. Neither is checked
+/// as a whole until it's saved with Ctrl+Enter, so fields can be filled in any order.
 struct Draft {
+    /// what tells it apart, as rows come and go
+    key: u64,
+    /// the entry it changes, or none if it's a new one
+    of: Option<EntryId>,
     entry: Entry,
     /// when it happened, if not as it's added, or right after `after`
     time: Option<Time>,
@@ -52,8 +56,17 @@ struct Draft {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RowRef {
+    /// one of `rows`, with its changes if it has any
     Entry(usize),
-    Draft,
+    /// the new entry of this key
+    Draft(u64),
+}
+
+/// What a row shows, which stays the same as rows come and go.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Entry(EntryId),
+    Draft(u64),
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -96,6 +109,8 @@ struct Edit {
 /// A change that breaks other entries, waiting for the user to say whether to make it anyway.
 struct Confirm {
     change: Change,
+    /// the draft it saves, if it does
+    from: Option<u64>,
     consequences: Vec<String>,
 }
 
@@ -147,6 +162,7 @@ struct Palette {
     cursor_bg: Color32,
     selected_bg: Color32,
     draft_bg: Color32,
+    edited_bg: Color32,
     match_bg: Color32,
     current_match_bg: Color32,
     error: Color32,
@@ -167,6 +183,7 @@ impl Palette {
                 cursor_bg: Color32::from_rgb(0x26, 0x4f, 0x78),
                 selected_bg: Color32::from_rgb(0x22, 0x2c, 0x3a),
                 draft_bg: Color32::from_rgb(0x1f, 0x2a, 0x1f),
+                edited_bg: Color32::from_rgb(0x2e, 0x29, 0x18),
                 match_bg: Color32::from_rgb(0x5a, 0x4a, 0x10),
                 current_match_bg: Color32::from_rgb(0x9a, 0x7a, 0x10),
                 error: Color32::from_rgb(0xff, 0x7b, 0x72),
@@ -184,6 +201,7 @@ impl Palette {
                 cursor_bg: Color32::from_rgb(0xc8, 0xe1, 0xff),
                 selected_bg: Color32::from_rgb(0xe8, 0xf0, 0xfa),
                 draft_bg: Color32::from_rgb(0xe9, 0xf7, 0xe6),
+                edited_bg: Color32::from_rgb(0xfb, 0xf2, 0xd9),
                 match_bg: Color32::from_rgb(0xff, 0xec, 0x99),
                 current_match_bg: Color32::from_rgb(0xff, 0xc8, 0x3d),
                 error: Color32::from_rgb(0xcf, 0x22, 0x2e),
@@ -202,7 +220,12 @@ pub struct App {
     /// Which of `rows` are shown, in order: those the filter lets through.
     shown: Vec<usize>,
     filter: FilterBox,
-    draft: Option<Draft>,
+    drafts: Vec<Draft>,
+    /// the key the next draft gets
+    next_key: u64,
+    /// What each row shows: the entries shown, each followed by the new ones inserted after
+    /// it, then the other new ones.
+    display: Vec<RowRef>,
     cursor: Cursor,
     /// Other end of a row selection made with Shift+Up/Down.
     anchor: Option<usize>,
@@ -353,7 +376,9 @@ impl App {
             rows: Vec::new(),
             shown: Vec::new(),
             filter: FilterBox::default(),
-            draft: None,
+            drafts: Vec::new(),
+            next_key: 0,
+            display: Vec::new(),
             cursor: Cursor {
                 row: 0,
                 slot: Slot::Kind,
@@ -384,31 +409,43 @@ impl App {
 
     /// Reads the entries again, keeping the cursor on the same one.
     fn reload(&mut self) {
-        let at = self.cursor_id();
-        let on_draft = self.row_ref(self.cursor.row) == RowRef::Draft;
+        let at = self.cursor_place();
         let Some(book) = &mut self.book else { return };
         book.refresh();
         match book.rows() {
             Ok(rows) => self.rows = rows,
             Err(err) => self.set_status(format!("couldn't read the entries: {err:#}"), true),
         }
-        self.show_matching(at, on_draft);
+        // the changes to an entry deleted elsewhere have nothing to change
+        let (rows, before) = (&self.rows, self.drafts.len());
+        self.drafts
+            .retain(|d| d.of.is_none_or(|id| rows.iter().any(|r| r.id == id)));
+        if self.drafts.len() < before {
+            self.set_status(
+                "an entry being changed was deleted elsewhere, and its changes with it",
+                true,
+            );
+        }
+        self.show_matching(at);
     }
 
-    /// Shows the entries the filter lets through, keeping the cursor on the entry `at`, or
-    /// on the draft.
-    fn show_matching(&mut self, at: Option<EntryId>, on_draft: bool) {
+    /// Shows the entries the filter lets through, keeping the cursor where it was.
+    fn show_matching(&mut self, at: Option<Place>) {
         let unselected = !self.has_cursor();
         let (filter, kept) = (&self.filter.parsed, self.filter.kept);
         self.shown = (self.rows.iter().enumerate())
             .filter(|(_, r)| Some(r.id) == kept || filter.matches(&r.entry))
             .map(|(i, _)| i)
             .collect();
+        self.arrange();
         self.search.dirty = true;
-        if on_draft {
-            self.cursor.row = self.draft_row().unwrap_or(self.shown.len());
-        } else if let Some(id) = at {
-            match self.display_row(id) {
+        match at {
+            Some(Place::Draft(key)) => {
+                if let Some(row) = self.draft_row(key) {
+                    self.cursor.row = row;
+                }
+            }
+            Some(Place::Entry(id)) => match self.display_row(id) {
                 Some(row) => self.cursor.row = row,
                 None => {
                     let deleted = !self.rows.iter().any(|r| r.id == id);
@@ -416,7 +453,8 @@ impl App {
                         self.set_status("the entry was deleted elsewhere", true);
                     }
                 }
-            }
+            },
+            None => {}
         }
         self.cursor.row = if unselected {
             self.row_count()
@@ -441,67 +479,94 @@ impl App {
     }
 
     fn set_filter(&mut self) {
-        let at = self.cursor_id();
-        let on_draft = self.row_ref(self.cursor.row) == RowRef::Draft;
+        let at = self.cursor_place();
         self.filter.parsed = Filter::parse(&self.filter.query);
         self.filter.kept = None;
         self.anchor = None;
-        self.show_matching(at, on_draft);
-        // an edit is of the row under the cursor, which is another entry now
-        if !on_draft && self.cursor_id() != at {
+        self.show_matching(at);
+        // an edit is of the row under the cursor, which is another one now
+        if self.cursor_place() != at {
             self.edit = None;
         }
         self.scroll_to = Some(self.cursor.row);
     }
 
-    fn cursor_id(&self) -> Option<EntryId> {
+    fn cursor_place(&self) -> Option<Place> {
         match self.row_ref(self.cursor.row) {
-            RowRef::Entry(i) => self.rows.get(i).map(|r| r.id),
-            RowRef::Draft => None,
+            RowRef::Entry(i) => self.rows.get(i).map(|r| Place::Entry(r.id)),
+            RowRef::Draft(key) => Some(Place::Draft(key)),
         }
     }
 
     // ---- rows ----
 
     fn row_count(&self) -> usize {
-        self.shown.len() + usize::from(self.draft.is_some())
+        self.display.len()
     }
 
     fn row_ref(&self, row: usize) -> RowRef {
-        let shown = match self.draft_row() {
-            Some(draft) if row == draft => return RowRef::Draft,
-            Some(draft) if row > draft => row - 1,
-            _ => row,
-        };
-        match self.shown.get(shown) {
-            Some(&i) => RowRef::Entry(i),
-            None => RowRef::Entry(self.rows.len()),
+        (self.display.get(row).copied()).unwrap_or(RowRef::Entry(self.rows.len()))
+    }
+
+    /// Lays out the rows again, after the entries shown or the new ones changed.
+    fn arrange(&mut self) {
+        let new = || self.drafts.iter().filter(|d| d.of.is_none());
+        let mut display = Vec::with_capacity(self.shown.len() + self.drafts.len());
+        for &i in &self.shown {
+            display.push(RowRef::Entry(i));
+            let id = Some(self.rows[i].id);
+            display.extend(
+                new()
+                    .filter(|d| d.after == id)
+                    .map(|d| RowRef::Draft(d.key)),
+            );
+        }
+        // at the end: those inserted after an entry that isn't shown, too
+        for d in new() {
+            if !display.contains(&RowRef::Draft(d.key)) {
+                display.push(RowRef::Draft(d.key));
+            }
+        }
+        self.display = display;
+    }
+
+    fn draft(&self, key: u64) -> Option<&Draft> {
+        self.drafts.iter().find(|d| d.key == key)
+    }
+
+    fn draft_mut(&mut self, key: u64) -> Option<&mut Draft> {
+        self.drafts.iter_mut().find(|d| d.key == key)
+    }
+
+    /// The draft a row shows: the new entry it is, or the changes to its entry.
+    fn row_draft(&self, row: usize) -> Option<u64> {
+        match self.row_ref(row) {
+            RowRef::Draft(key) => Some(key),
+            RowRef::Entry(i) => {
+                let id = self.rows.get(i)?.id;
+                self.drafts.iter().find(|d| d.of == Some(id)).map(|d| d.key)
+            }
         }
     }
 
-    /// Where the draft shows: after the entry it's inserted after, or else after them all.
-    fn draft_row(&self) -> Option<usize> {
-        let d = self.draft.as_ref()?;
-        let after = d.after.and_then(|id| self.shown_pos(id));
-        Some(after.map_or(self.shown.len(), |pos| pos + 1))
-    }
-
-    /// Where an entry is among those shown, the draft aside.
-    fn shown_pos(&self, id: EntryId) -> Option<usize> {
-        self.shown.iter().position(|&i| self.rows[i].id == id)
+    /// Where a draft shows.
+    fn draft_row(&self, key: u64) -> Option<usize> {
+        match self.draft(key)?.of {
+            Some(id) => self.display_row(id),
+            None => self.display.iter().position(|r| *r == RowRef::Draft(key)),
+        }
     }
 
     /// Where an entry shows, if it does.
     fn display_row(&self, id: EntryId) -> Option<usize> {
-        let pos = self.shown_pos(id)?;
-        Some(pos + usize::from(self.draft_row().is_some_and(|d| d <= pos)))
+        (self.display.iter()).position(|r| matches!(r, RowRef::Entry(i) if self.rows[*i].id == id))
     }
 
-    /// When a row's entry happened, which a draft may not say yet.
+    /// When a row's entry happened, which a new one may not say yet.
     fn row_time(&self, row: usize) -> Option<Time> {
         match self.row_ref(row) {
-            RowRef::Draft => {
-                let d = self.draft.as_ref()?;
+            RowRef::Draft(key) => {
+                let d = self.draft(key)?;
                 d.time.or_else(|| self.entry_time(d.after?))
             }
             RowRef::Entry(i) => self.rows.get(i).map(|r| Time {
@@ -519,22 +584,29 @@ impl App {
         })
     }
 
-    /// Adding the draft: at its time, or right after the entry it's inserted after.
-    fn draft_change(&self) -> Option<Change> {
-        let d = self.draft.as_ref()?;
-        Some(match (d.time, d.after) {
-            (None, Some(after)) => {
+    /// Saving a draft: the changes to its entry, or adding it at its time, or right after the
+    /// entry it's inserted after.
+    fn draft_change(&self, key: u64) -> Option<Change> {
+        let d = self.draft(key)?;
+        Some(match (d.of, d.time, d.after) {
+            (Some(id), ..) => Change::Edit(id, d.entry.clone()),
+            (None, None, Some(after)) => {
                 let until = self.entry_time(after).and_then(|t| t.until);
                 Change::Insert(d.entry.clone(), after, until)
             }
-            (time, _) => Change::Add(d.entry.clone(), time),
+            (None, time, _) => Change::Add(d.entry.clone(), time),
         })
     }
 
+    /// What a row's entry says, with its changes if it has any.
     fn row_entry(&self, row: usize) -> Option<&Entry> {
         match self.row_ref(row) {
-            RowRef::Draft => self.draft.as_ref().map(|d| &d.entry),
-            RowRef::Entry(i) => self.rows.get(i).map(|r| &r.entry),
+            RowRef::Draft(key) => self.draft(key).map(|d| &d.entry),
+            RowRef::Entry(i) => {
+                let r = self.rows.get(i)?;
+                let changed = self.drafts.iter().find(|d| d.of == Some(r.id));
+                Some(changed.map_or(&r.entry, |d| &d.entry))
+            }
         }
     }
 
@@ -585,24 +657,24 @@ impl App {
         a.min(self.cursor.row)..=a.max(self.cursor.row)
     }
 
-    fn lint_draft(&mut self) {
-        let (Some(book), Some(change)) = (&self.book, self.draft_change()) else {
+    fn lint_draft(&mut self, key: u64) {
+        let (Some(book), Some(change)) = (&self.book, self.draft_change(key)) else {
             return;
         };
         let errors = match book.check(&change) {
             Ok(impact) => describe(&self.rows, &impact, self.settings.show_time),
             Err(why) => vec![why],
         };
-        if let Some(d) = &mut self.draft {
+        if let Some(d) = self.draft_mut(key) {
             d.errors = errors;
         }
     }
 
     // ---- changes, all checked by the ledger's state module ----
 
-    /// Makes a change if it breaks nothing, or asks first if it does. Returns whether it was
-    /// made or is waiting for the user.
-    fn propose(&mut self, change: Change) -> bool {
+    /// Makes a change if it breaks nothing, or asks first if it does; `from` is the draft it
+    /// saves, if it does. Returns whether it was made or is waiting for the user.
+    fn propose(&mut self, change: Change, from: Option<u64>) -> bool {
         let Some(book) = &self.book else { return false };
         match book.check(&change) {
             Err(why) => {
@@ -610,13 +682,14 @@ impl App {
                 false
             }
             Ok(impact) if impact.is_empty() => {
-                self.apply(change);
+                self.apply(change, from);
                 true
             }
             Ok(impact) => {
                 let consequences = describe(&self.rows, &impact, self.settings.show_time);
                 self.confirm = Some(Confirm {
                     change,
+                    from,
                     consequences,
                 });
                 true
@@ -624,7 +697,7 @@ impl App {
         }
     }
 
-    fn apply(&mut self, change: Change) {
+    fn apply(&mut self, change: Change, from: Option<u64>) {
         let Some(book) = &self.book else { return };
         match book.apply(&change) {
             Ok(id) => {
@@ -635,14 +708,27 @@ impl App {
                 self.filter.kept = Some(id);
                 let (row, slot) = (self.cursor.row, self.cursor.slot);
                 let what = match &change {
-                    Change::Add(..) | Change::Insert(..) => {
-                        self.draft = None;
-                        "added the entry".into()
-                    }
+                    Change::Add(..) | Change::Insert(..) => "added the entry".into(),
                     Change::Edit(..) => "saved".into(),
-                    Change::Retime(_, t) => format!("moved the entry to {}", time_text(*t)),
+                    Change::Retime(old, t) => {
+                        // its changes, and what's inserted after it, go with it
+                        for d in &mut self.drafts {
+                            if d.of == Some(*old) {
+                                d.of = Some(id);
+                            }
+                            if d.after == Some(*old) {
+                                d.after = Some(id);
+                            }
+                        }
+                        format!("moved the entry to {}", time_text(*t))
+                    }
                     Change::Delete(_) => "deleted the entry".into(),
                 };
+                // what's saved now, and the changes to what's gone
+                self.drafts.retain(|d| {
+                    Some(d.key) != from
+                        && !matches!(&change, Change::Delete(gone) if d.of == Some(*gone))
+                });
                 self.reload();
                 let row = self.display_row(id).unwrap_or(row);
                 self.move_to(row, slot);
@@ -653,43 +739,103 @@ impl App {
         }
     }
 
-    fn remove_field(&mut self, row: usize, field: usize) {
-        match self.row_ref(row) {
-            RowRef::Draft => {
-                let d = self.draft.as_mut().unwrap();
-                d.entry.fields.remove(field);
-                self.lint_draft();
-                self.move_to(row, Slot::Field(field));
+    /// Changes what a row's entry says, without saving it yet: a change to an entry that
+    /// undoes its others leaves it as it's saved.
+    fn set_row_entry(&mut self, row: usize, entry: Entry) {
+        let key = match (self.row_ref(row), self.row_draft(row)) {
+            (_, Some(key)) => {
+                let saved = match self.row_ref(row) {
+                    RowRef::Entry(i) => self.rows.get(i).map(|r| &r.entry),
+                    RowRef::Draft(_) => None,
+                };
+                if saved == Some(&entry) {
+                    self.drafts.retain(|d| d.key != key);
+                    self.set_status("no changes left to save", false);
+                    return;
+                }
+                if let Some(d) = self.draft_mut(key) {
+                    d.entry = entry;
+                }
+                key
             }
-            RowRef::Entry(i) => {
-                let mut after = self.rows[i].entry.clone();
-                after.fields.remove(field);
-                self.propose(Change::Edit(self.rows[i].id, after));
+            (RowRef::Entry(i), None) => {
+                let Some(r) = self.rows.get(i) else { return };
+                if r.entry == entry {
+                    return;
+                }
+                self.push_draft(Some(r.id), None, entry)
             }
+            (RowRef::Draft(_), None) => return,
+        };
+        self.lint_draft(key);
+    }
+
+    fn push_draft(&mut self, of: Option<EntryId>, after: Option<EntryId>, entry: Entry) -> u64 {
+        let key = self.next_key;
+        self.next_key += 1;
+        self.drafts.push(Draft {
+            key,
+            of,
+            entry,
+            time: None,
+            after,
+            errors: Vec::new(),
+        });
+        if of.is_none() {
+            self.arrange();
         }
+        key
+    }
+
+    fn remove_field(&mut self, row: usize, field: usize) {
+        let Some(mut entry) = self.row_entry(row).cloned() else {
+            return;
+        };
+        entry.fields.remove(field);
+        self.set_row_entry(row, entry);
+        self.move_to(row, Slot::Field(field));
     }
 
     fn delete_row(&mut self, row: usize) {
         match self.row_ref(row) {
-            RowRef::Draft => {
-                let after = self.draft.take().and_then(|d| d.after);
-                self.edit = None;
-                self.set_status("discarded the new entry", false);
-                match after.and_then(|id| self.display_row(id)) {
-                    Some(row) => self.move_to(row, Slot::Kind),
-                    // it was at the end, with nothing selected
-                    None => self.unselect(),
+            RowRef::Draft(key) => self.discard(key),
+            RowRef::Entry(i) => {
+                if let Some(r) = self.rows.get(i) {
+                    self.propose(Change::Delete(r.id), None);
                 }
             }
-            RowRef::Entry(i) => {
-                self.propose(Change::Delete(self.rows[i].id));
+        }
+    }
+
+    /// Drops a new entry, or the changes to an entry, without saving them.
+    fn discard(&mut self, key: u64) {
+        let row = self.draft_row(key);
+        let Some(k) = self.drafts.iter().position(|d| d.key == key) else {
+            return;
+        };
+        let d = self.drafts.remove(k);
+        if row == Some(self.cursor.row) {
+            self.edit = None;
+        }
+        self.arrange();
+        if let Some(id) = d.of {
+            self.set_status("discarded the changes", false);
+            if let Some(row) = self.display_row(id) {
+                self.move_to(row, self.cursor.slot);
             }
+            return;
+        }
+        self.set_status("discarded the new entry", false);
+        match d.after.and_then(|id| self.display_row(id)) {
+            Some(row) => self.move_to(row, Slot::Kind),
+            // it was at the end, with nothing selected
+            None => self.unselect(),
         }
     }
 
     /// Starts a new entry, which happens as it's added.
     fn new_draft(&mut self) {
-        self.start_draft(None, None);
+        self.start_draft(None);
     }
 
     /// Starts a new entry right after the one at `row`, in the same second unless it's given
@@ -697,38 +843,32 @@ impl App {
     fn insert_draft(&mut self, row: usize) {
         let prev = match self.row_ref(row) {
             RowRef::Entry(i) => self.rows.get(i).map(|r| r.id),
-            RowRef::Draft => None,
+            RowRef::Draft(_) => None,
         };
-        match prev {
-            Some(prev) => self.start_draft(Some(prev), None),
-            None => self.new_draft(),
-        }
+        self.start_draft(prev);
     }
 
-    fn start_draft(&mut self, after: Option<EntryId>, time: Option<Time>) {
+    fn start_draft(&mut self, after: Option<EntryId>) {
         if self.book.is_none() {
             return;
         }
-        self.draft = Some(Draft {
-            entry: Entry {
-                kind: String::new(),
-                fields: Vec::new(),
-            },
-            time,
-            after,
-            errors: Vec::new(),
-        });
+        let entry = Entry {
+            kind: String::new(),
+            fields: Vec::new(),
+        };
+        let key = self.push_draft(None, after, entry);
+        self.edit = None;
         self.anchor = None;
-        let row = self.draft_row().unwrap_or(self.shown.len());
+        let row = self.draft_row(key).unwrap_or(0);
         self.move_to(row, Slot::Kind);
         self.start_edit(Target::Kind, Some(String::new()));
     }
 
-    fn commit_draft(&mut self) {
-        let Some(change) = self.draft_change() else {
+    fn commit_draft(&mut self, key: u64) {
+        let Some(change) = self.draft_change(key) else {
             return;
         };
-        self.propose(change);
+        self.propose(change, Some(key));
     }
 
     /// Pasted lines become entries, each checked as it's added.
@@ -807,7 +947,7 @@ impl App {
     }
 
     fn start_edit_at_cursor(&mut self, initial: Option<String>) {
-        let draft = self.row_ref(self.cursor.row) == RowRef::Draft;
+        let draft = matches!(self.row_ref(self.cursor.row), RowRef::Draft(_));
         let Some(entry) = self.row_entry(self.cursor.row) else {
             return;
         };
@@ -1017,8 +1157,8 @@ impl App {
                 };
                 Change::Edit(self.rows[i].id, after)
             }
-            // drafts are checked as a whole, once they're done
-            (RowRef::Draft, _) => {
+            // new ones are checked as a whole, once they're done
+            (RowRef::Draft(_), _) => {
                 self.edit.as_mut().unwrap().check_at = None;
                 return;
             }
@@ -1060,20 +1200,26 @@ impl App {
                 };
                 match (self.row_ref(row), time) {
                     (_, None) => self.edit = None,
-                    (RowRef::Draft, Some(time)) => {
-                        self.draft.as_mut().unwrap().time = Some(time);
+                    (RowRef::Draft(key), Some(time)) => {
+                        if let Some(d) = self.draft_mut(key) {
+                            d.time = Some(time);
+                        }
                         self.edit = None;
-                        self.lint_draft();
+                        self.lint_draft(key);
                         self.set_status(format!("it happened {}", time_text(time)), false);
                     }
+                    // moving an entry makes another entry of it: that's done right away
                     (RowRef::Entry(i), Some(time)) => {
-                        self.propose(Change::Retime(self.rows[i].id, time));
+                        self.propose(Change::Retime(self.rows[i].id, time), None);
                     }
                 }
             }
             Target::Kind => {
+                let RowRef::Draft(key) = self.row_ref(row) else {
+                    return;
+                };
                 let schema = self.book.as_ref().map(|b| b.schema.clone());
-                let d = self.draft.as_mut().unwrap();
+                let Some(d) = self.draft_mut(key) else { return };
                 d.entry.kind = text;
                 if d.entry.fields.is_empty() {
                     let required = schema
@@ -1090,7 +1236,7 @@ impl App {
                         .collect();
                 }
                 self.edit = None;
-                self.lint_draft();
+                self.lint_draft(key);
                 self.advance_in_draft(row, None);
             }
             Target::Key => {
@@ -1108,46 +1254,53 @@ impl App {
             }
             Target::Value { field, key } => {
                 let value = parse_input(&text);
-                match self.row_ref(row) {
-                    RowRef::Draft => {
-                        let d = self.draft.as_mut().unwrap();
-                        let idx = match field {
-                            Some(i) => {
-                                d.entry.fields[i].value = value;
-                                i
-                            }
-                            None => {
-                                d.entry.fields.push(Field { key, value });
-                                d.entry.fields.len() - 1
-                            }
-                        };
-                        self.edit = None;
-                        self.lint_draft();
-                        self.advance_in_draft(row, Some(idx));
+                let Some(mut after) = self.row_entry(row).cloned() else {
+                    return;
+                };
+                let idx = match field {
+                    Some(f) => {
+                        after.fields[f].value = value;
+                        f
                     }
-                    RowRef::Entry(i) => {
-                        let mut after = self.rows[i].entry.clone();
-                        let idx = match field {
-                            Some(f) => {
-                                after.fields[f].value = value;
-                                f
-                            }
-                            None => {
-                                after.fields.push(Field { key, value });
-                                after.fields.len() - 1
-                            }
-                        };
-                        self.cursor.slot = Slot::Field(idx);
-                        self.propose(Change::Edit(self.rows[i].id, after));
+                    None => {
+                        after.fields.push(Field { key, value });
+                        after.fields.len() - 1
+                    }
+                };
+                self.edit = None;
+                self.set_row_entry(row, after);
+                match self.row_ref(row) {
+                    RowRef::Draft(_) => self.advance_in_draft(row, Some(idx)),
+                    RowRef::Entry(_) => {
+                        self.move_to(row, Slot::Field(idx));
+                        self.say_draft(row);
                     }
                 }
             }
         }
     }
 
-    /// In a draft, jumps to the next field without a value, so it reads like a form.
+    /// What's to be done with a row's changes, or what's wrong with them.
+    fn say_draft(&mut self, row: usize) {
+        let Some(d) = self.row_draft(row).and_then(|key| self.draft(key)) else {
+            return;
+        };
+        let errors = d.errors.join("; ");
+        if errors.is_empty() {
+            self.set_status(
+                "Ctrl+Enter saves the entry · Esc discards its changes",
+                false,
+            );
+        } else {
+            self.set_status(errors, true);
+        }
+    }
+
+    /// In a new entry, jumps to the next field without a value, so it reads like a form.
     fn advance_in_draft(&mut self, row: usize, after: Option<usize>) {
-        let Some(d) = &self.draft else { return };
+        let Some(d) = self.row_draft(row).and_then(|key| self.draft(key)) else {
+            return;
+        };
         let start = after.map_or(0, |i| i + 1);
         let next = d.entry.fields[start..]
             .iter()
@@ -1261,7 +1414,7 @@ impl App {
             return;
         };
         if apply {
-            self.apply(confirm.change);
+            self.apply(confirm.change, confirm.from);
         } else {
             self.set_status("left as it was", false);
             if let Some(edit) = &mut self.edit {
@@ -1391,13 +1544,10 @@ impl App {
                 Key::ArrowLeft => self.step_slot(-1),
                 Key::ArrowRight => self.step_slot(1),
                 Key::Tab => self.step_slot(if mods.shift { -1 } else { 1 }),
-                Key::Enter if mods.command => {
-                    if self.draft.is_some() {
-                        self.commit_draft();
-                    } else {
-                        self.insert_draft(row);
-                    }
-                }
+                Key::Enter if mods.command => match self.row_draft(row) {
+                    Some(key) => self.commit_draft(key),
+                    None => self.insert_draft(row),
+                },
                 Key::Enter | Key::F2 => self.start_edit_at_cursor(None),
                 Key::K if mods.command && mods.shift => self.delete_row(row),
                 Key::Delete if mods.shift => self.delete_row(row),
@@ -1407,8 +1557,8 @@ impl App {
                     }
                 }
                 Key::Escape => {
-                    if self.row_ref(row) == RowRef::Draft {
-                        self.delete_row(row);
+                    if let Some(key) = self.row_draft(row) {
+                        self.discard(key);
                     }
                     self.anchor = None;
                 }
@@ -1425,7 +1575,7 @@ impl App {
                 // like a spreadsheet.
                 Event::Text(t) if !t.trim().is_empty() && self.edit.is_none() => {
                     if self.cursor.slot != Slot::Kind
-                        || self.row_ref(self.cursor.row) == RowRef::Draft
+                        || matches!(self.row_ref(self.cursor.row), RowRef::Draft(_))
                     {
                         self.start_edit_at_cursor(Some(t));
                     }
@@ -1559,11 +1709,14 @@ impl App {
         let Some(entry) = self.row_entry(row).cloned() else {
             return;
         };
-        let is_draft = self.row_ref(row) == RowRef::Draft;
+        let is_draft = matches!(self.row_ref(row), RowRef::Draft(_));
         let record = match self.row_ref(row) {
             RowRef::Entry(i) => self.rows.get(i).cloned(),
-            RowRef::Draft => None,
+            RowRef::Draft(_) => None,
         };
+        // what's wrong with it, if it's new or changed
+        let draft_errors =
+            (self.row_draft(row).and_then(|key| self.draft(key))).map(|d| d.errors.clone());
         let layout = model::layout(&entry);
         let chars: Vec<char> = layout.text.chars().collect();
         let width = ui
@@ -1583,6 +1736,8 @@ impl App {
         // Backgrounds.
         if is_draft {
             painter.rect_filled(rect, 0.0, p.draft_bg);
+        } else if draft_errors.is_some() {
+            painter.rect_filled(rect, 0.0, p.edited_bg);
         } else if self.anchor.is_some() && self.selected_rows().contains(&row) {
             painter.rect_filled(rect, 0.0, p.selected_bg);
         }
@@ -1664,10 +1819,10 @@ impl App {
                 );
                 tail += hint.len() + 1;
             }
-            let note = match (&rejected, &self.draft) {
+            let note = match (&rejected, &draft_errors) {
                 (Some(why), _) => Some(format!("! rejected: {why}")),
-                (None, Some(d)) if is_draft && !entry.kind.is_empty() && !d.errors.is_empty() => {
-                    Some(format!("! {}", d.errors.join("; ")))
+                (None, Some(errors)) if !entry.kind.is_empty() && !errors.is_empty() => {
+                    Some(format!("! {}", errors.join("; ")))
                 }
                 _ => None,
             };
@@ -1993,43 +2148,56 @@ impl App {
         }
     }
 
-    /// Starts a new entry, or adds or discards the one being composed, as Ctrl+Enter and Esc do.
+    /// Starts a new entry, and saves or discards the selected one if it's new or changed, as
+    /// Ctrl+Enter and Esc do.
     fn show_draft_buttons(&mut self, ui: &mut egui::Ui) {
-        if self.draft.is_none() {
-            let on_entry =
-                matches!(self.row_ref(self.cursor.row), RowRef::Entry(i) if i < self.rows.len());
-            let (label, hint) = if on_entry {
-                (
-                    "+ Insert entry after this",
-                    "Ctrl+Enter: a new entry right after the selected one, in the same second",
-                )
-            } else {
-                ("+ New entry", "Ctrl+Enter")
-            };
-            if ui.button(label).on_hover_text(hint).clicked() {
-                self.insert_draft(self.cursor.row);
-            }
-            return;
+        let row = self.cursor.row;
+        let selected = self.row_draft(row);
+        let on_entry = matches!(self.row_ref(row), RowRef::Entry(i) if i < self.rows.len());
+        let (label, hint) = if on_entry {
+            (
+                "+ Insert entry after this",
+                "a new entry right after the selected one, in the same second",
+            )
+        } else {
+            (
+                "+ New entry",
+                "a new entry at the end, happening as it's added",
+            )
+        };
+        // Ctrl+Enter saves the selected entry instead, when it's new or changed
+        let shortcut = if selected.is_none() {
+            "Ctrl+Enter: "
+        } else {
+            ""
+        };
+        if ui
+            .button(label)
+            .on_hover_text(format!("{shortcut}{hint}"))
+            .clicked()
+        {
+            self.insert_draft(row);
         }
-        if ui.button("Add entry").on_hover_text("Ctrl+Enter").clicked() {
+        let Some(key) = selected else { return };
+        let new = self.draft(key).is_some_and(|d| d.of.is_none());
+        let save = if new { "Add entry" } else { "Save entry" };
+        if ui.button(save).on_hover_text("Ctrl+Enter").clicked() {
             // what's being typed goes in first
             if self.edit.is_some() {
                 self.commit_edit();
             }
             if self.edit.is_none() {
-                self.commit_draft();
+                self.commit_draft(key);
             }
         }
-        if ui.button("Discard").on_hover_text("Esc").clicked()
-            && let Some(row) = self.draft_row()
-        {
-            self.delete_row(row);
+        if ui.button("Discard").on_hover_text("Esc").clicked() {
+            self.discard(key);
         }
     }
 
     fn open_book(&mut self, book: Book) {
         self.book = Some(book);
-        self.draft = None;
+        self.drafts.clear();
         self.edit = None;
         self.anchor = None;
         self.rows.clear();
@@ -2176,7 +2344,7 @@ impl App {
         ui.weak(format!(
             "{count} · Up/Down rows · Left/Right/Tab fields and time · Enter edit · type to replace · \
              Del remove field · Shift+Del delete entry · \
-             Ctrl+Enter new entry after this one/add it · \
+             Ctrl+Enter new entry after this one, or save it · Esc discard its changes · \
              Ctrl+C/V copy/paste rows · Ctrl+L filter",
         ));
     }
@@ -2321,7 +2489,7 @@ impl eframe::App for App {
                                 >= n as f32 * self.row_h
                     })
             });
-            if below_rows && self.draft.is_none() && self.confirm.is_none() {
+            if below_rows && self.confirm.is_none() {
                 self.unselect();
             }
             if n == 0 && self.rows.is_empty() {

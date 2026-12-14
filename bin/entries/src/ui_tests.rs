@@ -224,10 +224,12 @@ fn entries_of_a_ledger() {
     assert_eq!(h.state().shown(), [r#"item / name="Penne" price=390"#]);
     shot(&mut h, "6-filtered");
 
-    // what's changed while filtered stays in sight
+    // what's changed while filtered stays in sight, once it's saved
     keys(&mut h, &[Key::Enter, Key::ArrowRight, Key::ArrowRight]);
     type_text(&mut h, "400");
     keys(&mut h, &[Key::Enter]);
+    assert_eq!(h.state().shown(), [r#"item / name="Penne" price=390"#]);
+    ctrl(&mut h, Key::Enter);
     assert_eq!(h.state().shown(), [r#"item / name="Penne" price=400"#]);
 }
 
@@ -253,6 +255,56 @@ fn inserts_after_an_entry() {
     assert_eq!(rows[1].entry.get("name"), Some(&json!("Penne")));
     assert_eq!(rows[1].when, rows[0].when);
     assert!(rows[0].id < rows[1].id);
+}
+
+#[test]
+fn several_entries_pending_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(dir.path());
+    h.run();
+    add_item(&mut h, "Rigatoni", "827");
+
+    // a change to an entry waits to be saved
+    keys(&mut h, &[Key::Home, Key::ArrowRight, Key::ArrowRight]);
+    type_text(&mut h, "900");
+    keys(&mut h, &[Key::Enter]);
+    assert_eq!(h.state().rows()[0].entry.get("price"), Some(&json!(827)));
+    assert!(h.query_by_label("Discard").is_some());
+
+    // while a new one is started after it
+    h.get_by_label("+ Insert entry after this").click();
+    h.run();
+    type_text(&mut h, "it");
+    keys(&mut h, &[Key::Enter]);
+    type_text(&mut h, "Penne");
+    keys(&mut h, &[Key::Enter]);
+    type_text(&mut h, "390");
+    keys(&mut h, &[Key::Enter]);
+    assert_eq!(h.state().rows().len(), 1);
+
+    // each is saved on its own
+    keys(&mut h, &[Key::ArrowUp]);
+    ctrl(&mut h, Key::Enter);
+    let rows = h.state().rows();
+    assert_eq!(rows.len(), 1, "{}", h.state().status());
+    assert_eq!(rows[0].entry.get("price"), Some(&json!(900)));
+    assert!(h.query_by_label("Discard").is_none());
+    keys(&mut h, &[Key::ArrowDown]);
+    assert!(h.query_by_label("Discard").is_some());
+    ctrl(&mut h, Key::Enter);
+    assert_eq!(h.state().rows().len(), 2, "{}", h.state().status());
+
+    // and discarded on its own
+    keys(
+        &mut h,
+        &[Key::ArrowUp, Key::Home, Key::ArrowRight, Key::ArrowRight],
+    );
+    type_text(&mut h, "1000");
+    keys(&mut h, &[Key::Enter]);
+    h.get_by_label("Discard").click();
+    h.run();
+    assert!(h.query_by_label("Discard").is_none());
+    assert_eq!(h.state().rows()[0].entry.get("price"), Some(&json!(900)));
 }
 
 /// Waits up to 30 seconds for `done`.
