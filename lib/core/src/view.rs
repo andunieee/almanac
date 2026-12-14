@@ -26,7 +26,7 @@ use crate::run::{Compiled, RunEnvironment, RunError, give_rows, guest_bytes, sto
 use crate::store::Store;
 use hypereffect::{Action, LineBuffer, Map, ServerMessage, Value};
 use rigatonn_common::rmp_json;
-use rigatonn_common::schema::{self, EntrySchema, SuggestRequest, Suggestion};
+use rigatonn_common::schema::{self, EntrySchema, LabelRequest, SuggestRequest, Suggestion};
 use rigatonn_common::view::{EntryOutcome, EntryRequest, EntryResult, EntryValues};
 use std::sync::Arc;
 use wasmtime::{Caller, Instance, Linker, StoreLimits, StoreLimitsBuilder};
@@ -237,6 +237,25 @@ impl<S: Store + 'static> ViewSession<S> {
             return Ok(Vec::new());
         }
         reply(self.call_with_json(schema::SUGGEST_EXPORT, request)?)
+    }
+
+    /// What to call each value, as the schema names them (see
+    /// [`rigatonn_common::schema::LabelRequest`]): none for those it doesn't, or for all if it
+    /// names none.
+    pub fn labels(&mut self, requests: &[LabelRequest]) -> Result<Vec<Option<String>>, ViewError> {
+        let none = vec![None; requests.len()];
+        if requests.is_empty()
+            || (self.instance)
+                .get_export(&mut self.store, schema::LABEL_EXPORT)
+                .is_none()
+        {
+            return Ok(none);
+        }
+        let mut labels: Vec<Option<String>> =
+            reply(self.call_with_json(schema::LABEL_EXPORT, &requests)?)?;
+        // one for each, whatever the module answered
+        labels.resize(requests.len(), None);
+        Ok(labels)
     }
 
     /// Plays out what a handler produced: messages go to `apply`, errors to `on_error`, and

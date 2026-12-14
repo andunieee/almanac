@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use rigatonn::{Impact, Query, RedbStore, RunError, ViewSession};
 use rigatonn_common::entry::EntryId;
-use rigatonn_common::schema::{EntrySchema, SuggestRequest, Suggestion};
+use rigatonn_common::schema::{EntrySchema, LabelRequest, SuggestRequest, Suggestion};
 
 use crate::model::Entry;
 
@@ -163,6 +163,22 @@ impl Book {
             Change::Delete(id) => env.delete(*id).map(|_| *id),
         }
         .map_err(why)
+    }
+
+    /// What the schema calls each value, if it names it.
+    pub fn labels(&mut self, requests: &[LabelRequest]) -> Vec<Option<String>> {
+        let none = vec![None; requests.len()];
+        let Some(form) = &mut self.form else {
+            return none;
+        };
+        match form.labels(requests) {
+            Ok(labels) => labels,
+            Err(_) => {
+                // a crashed session stays dead: start another one next time
+                self.version = u64::MAX;
+                none
+            }
+        }
     }
 
     /// What the state module suggests for `key` of `entry`, being typed as `prefix`.

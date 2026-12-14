@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
@@ -6,6 +7,7 @@ use eframe::egui::{
 };
 use rigatonn::Impact;
 use rigatonn_common::entry::EntryId;
+use rigatonn_common::schema::LabelRequest;
 
 use crate::book::{Book, Change, Row, Time};
 use crate::model::{self, Entry, Field, Filter, edit_text, parse_input, valid_key};
@@ -235,6 +237,11 @@ pub struct App {
     status: Status,
     forms: Forms,
     settings: Settings,
+    /// What the schema calls the values of entries' references, by the entries' lines: as of
+    /// the state now, so they're asked again when it changes.
+    names: HashMap<String, Vec<Option<String>>>,
+    /// Entries shown without their names yet, by their lines, asked about all at once.
+    unnamed: Vec<(String, Entry)>,
     scroll_to: Option<usize>,
     view_offset: f32,
     view_height: f32,
@@ -395,6 +402,8 @@ impl App {
             },
             forms: Forms::default(),
             settings,
+            names: HashMap::new(),
+            unnamed: Vec::new(),
             scroll_to: None,
             view_offset: 0.0,
             view_height: 0.0,
@@ -409,6 +418,7 @@ impl App {
 
     /// Reads the entries again, keeping the cursor on the same one.
     fn reload(&mut self) {
+        self.names.clear();
         let at = self.cursor_place();
         let Some(book) = &mut self.book else { return };
         book.refresh();
@@ -1636,12 +1646,77 @@ impl App {
         });
     }
 
+    /// What the schema calls the values of an entry's references, if it's said yet: until then,
+    /// it's asked about with the other entries shown, once they're drawn.
+    fn names(&mut self, entry: &Entry) -> Vec<Option<String>> {
+        let line = model::layout(entry).text;
+        if let Some(names) = self.names.get(&line) {
+            return names.clone();
+        }
+        if !self.unnamed.iter().any(|(l, _)| *l == line) {
+            self.unnamed.push((line, entry.clone()));
+        }
+        Vec::new()
+    }
+
+    /// Asks the schema what to call the references of the entries shown without names, all at
+    /// once.
+    fn name_unnamed(&mut self, ctx: &egui::Context) {
+        let Some(book) = &mut self.book else { return };
+        if self.unnamed.is_empty() {
+            return;
+        }
+        let unnamed = std::mem::take(&mut self.unnamed);
+        // which values are references, by the schema
+        let refs: Vec<Vec<bool>> = (unnamed.iter())
+            .map(|(_, e)| {
+                (e.fields.iter())
+                    .map(|f| {
+                        !f.value.is_null()
+                            && book
+                                .schema
+                                .key(&e.kind, &f.key)
+                                .is_some_and(|k| k.reference)
+                    })
+                    .collect()
+            })
+            .collect();
+        let requests: Vec<LabelRequest> = (unnamed.iter().zip(&refs))
+            .flat_map(|((_, e), refs)| {
+                (e.fields.iter().zip(refs))
+                    .filter(|(_, is_ref)| **is_ref)
+                    .map(|(f, _)| LabelRequest {
+                        kind: e.kind.clone(),
+                        key: f.key.clone(),
+                        value: f.value.clone(),
+                        values: e.json_values(),
+                    })
+            })
+            .collect();
+        let mut labels = book.labels(&requests).into_iter();
+        for ((line, _), refs) in unnamed.into_iter().zip(refs) {
+            let names = (refs.into_iter())
+                .map(|is_ref| {
+                    if is_ref {
+                        labels.next().flatten()
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            self.names.insert(line, names);
+        }
+        if !requests.is_empty() {
+            ctx.request_repaint();
+        }
+    }
+
     fn token_colors(&self, entry: &Entry, layout: &model::Layout, p: &Palette) -> Vec<Color32> {
         let len = layout.text.chars().count();
         let mut colors = vec![p.punct; len];
         colors[layout.kind.0..layout.kind.1].fill(p.kind);
         let spec = self.book.as_ref().and_then(|b| b.schema.kind(&entry.kind));
-        for (f, &(start, key_end, value_end)) in entry.fields.iter().zip(&layout.fields) {
+        for (f, &(start, key_end, value_end, end)) in entry.fields.iter().zip(&layout.fields) {
             let known = spec.is_none_or(|s| s.keys.iter().any(|k| k.name == f.key));
             colors[start..key_end].fill(if known { p.key } else { p.unknown_key });
             let color = if f.value.is_string() {
@@ -1650,6 +1725,8 @@ impl App {
                 p.number
             };
             colors[key_end + 1..value_end].fill(color);
+            // what it refers to
+            colors[value_end..end].fill(p.gutter);
         }
         colors
     }
@@ -1659,7 +1736,7 @@ impl App {
             // in the gutter, not the line
             Slot::Time => (0, 0),
             Slot::Kind => layout.kind,
-            Slot::Field(i) => layout.fields.get(i).map_or((0, 0), |&(s, _, e)| (s, e)),
+            Slot::Field(i) => layout.fields.get(i).map_or((0, 0), |&(s, _, _, e)| (s, e)),
             Slot::End => {
                 let n = layout.text.chars().count();
                 (n + 1, n + 2)
@@ -1676,7 +1753,7 @@ impl App {
         if col < layout.kind.1 + 2 {
             return Slot::Kind;
         }
-        for (i, &(_, _, end)) in layout.fields.iter().enumerate() {
+        for (i, &(_, _, _, end)) in layout.fields.iter().enumerate() {
             if col < end + 1 {
                 return Slot::Field(i);
             }
@@ -1717,7 +1794,8 @@ impl App {
         // what's wrong with it, if it's new or changed
         let draft_errors =
             (self.row_draft(row).and_then(|key| self.draft(key))).map(|d| d.errors.clone());
-        let layout = model::layout(&entry);
+        let names = self.names(&entry);
+        let layout = model::layout_named(&entry, &names);
         let chars: Vec<char> = layout.text.chars().collect();
         let width = ui
             .available_width()
@@ -1899,7 +1977,7 @@ impl App {
             Target::Key => (n, n, " ".into()),
             Target::Value { field: None, key } => (n, n, format!(" {key}=")),
             Target::Value { field: Some(i), .. } => {
-                let (_, key_end, value_end) = layout.fields[*i];
+                let (_, key_end, value_end, _) = layout.fields[*i];
                 (key_end + 1, value_end, String::new())
             }
         };
@@ -2412,6 +2490,13 @@ impl App {
             .collect()
     }
 
+    /// What the references of the entry on a row are called, once the schema's been asked.
+    pub fn row_names(&self, row: usize) -> Vec<Option<String>> {
+        let line = self.row_entry(row).map(|e| model::layout(e).text);
+        line.and_then(|line| self.names.get(&line).cloned())
+            .unwrap_or_default()
+    }
+
     pub fn search_matches(&self) -> usize {
         self.search.matches.len()
     }
@@ -2480,6 +2565,7 @@ impl eframe::App for App {
             });
             self.view_offset = out.state.clamped_offset().y;
             self.view_height = out.inner_rect.height();
+            self.name_unnamed(ui.ctx());
             // a click below the rows selects none of them
             let below_rows = ui.input(|i| {
                 i.pointer.primary_clicked()

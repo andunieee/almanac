@@ -162,6 +162,10 @@ fn entries_of_a_ledger() {
     assert_eq!(h.state().rows().len(), 3, "{}", h.state().status());
     assert!(h.state().rows().iter().all(|r| r.failure.is_none()));
 
+    // the item it sold shows by its name, which the schema says
+    h.run();
+    assert_eq!(h.state().row_names(2), [Some("Penne".to_string()), None]);
+
     // the state module rejects a bad value while it's typed
     keys(&mut h, &[Key::End, Key::ArrowLeft]);
     type_text(&mut h, "x");

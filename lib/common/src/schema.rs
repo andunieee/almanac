@@ -5,10 +5,14 @@
 //!
 //! - `schema_describe()`: answers with a [`EntrySchema`] as JSON;
 //! - `schema_suggest(ptr, len)` (optional): called with a [`SuggestRequest`] as JSON, answers with a
-//!   list of [`Suggestion`]s as JSON, best first.
+//!   list of [`Suggestion`]s as JSON, best first;
+//! - `schema_label(ptr, len)` (optional): called with a list of [`LabelRequest`]s as JSON, answers
+//!   with a list as long, of what to call each value (a string), or null if it has no name.
 //!
 //! They answer by calling `schema_reply(ptr, len)`. Like view handlers, they can read the state
-//! but not change it, so suggestions can come from it (the names of the items sold so far, say).
+//! but not change it, so suggestions and names can come from it (the names of the items sold so
+//! far, say). Names come from the state as it is now, which may not be what a value referred to
+//! when its entry was made: references that are never reused name the same thing always.
 //! A schema only helps people make entries the state module takes: the state module still
 //! decides, in `process`.
 
@@ -18,6 +22,7 @@ use serde_json::Value;
 
 pub const SCHEMA_EXPORT: &str = "schema_describe";
 pub const SUGGEST_EXPORT: &str = "schema_suggest";
+pub const LABEL_EXPORT: &str = "schema_label";
 
 /// The kinds of entries a state module takes.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -45,6 +50,10 @@ pub struct KeySchema {
     /// the values it may have, if it may have only these
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub choices: Option<Vec<Value>>,
+    /// its values refer to something (an item, a person) the schema can name (see
+    /// [`LabelRequest`])
+    #[serde(default)]
+    pub reference: bool,
 }
 
 impl EntrySchema {
@@ -89,6 +98,11 @@ impl KeySchema {
         self
     }
 
+    pub fn reference(mut self) -> Self {
+        self.reference = true;
+        self
+    }
+
     pub fn choices(mut self, choices: impl IntoIterator<Item = impl Into<Value>>) -> Self {
         self.choices = Some(choices.into_iter().map(Into::into).collect());
         self
@@ -128,4 +142,15 @@ impl Suggestion {
         self.label = Some(label.into());
         self
     }
+}
+
+/// What to call `value`, of `key` of an entry of `kind`, which has `values` besides: the name of
+/// what it refers to, say, for an id.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct LabelRequest {
+    pub kind: String,
+    pub key: String,
+    pub value: Value,
+    #[serde(default)]
+    pub values: EntryValues,
 }

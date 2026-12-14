@@ -1,10 +1,12 @@
 //! The shop example's schema, for apps that edit entries themselves: items by name and price,
-//! and sales of items by their id, which the suggestions name.
+//! and sales of items by their id, which the suggestions and labels name.
 
 use rigatonn_common::{key::KeyPart, key_path, value};
 use rigatonn_wasm_shared::{
     StateError,
-    schema::{EntrySchema, KeySchema, KindSchema, Schema, SuggestRequest, Suggestion},
+    schema::{
+        EntrySchema, KeySchema, KindSchema, LabelRequest, Schema, SuggestRequest, Suggestion,
+    },
     schema_app, state_get,
 };
 use serde_json::json;
@@ -46,7 +48,7 @@ impl Schema for ShopSchema {
                     .key(KeySchema::new("name").required())
                     .key(KeySchema::new("price").required()),
                 KindSchema::new("sale")
-                    .key(KeySchema::new("item").required())
+                    .key(KeySchema::new("item").required().reference())
                     .key(KeySchema::new("actual_paid").required()),
             ],
         }
@@ -85,6 +87,17 @@ impl Schema for ShopSchema {
                 vec![Suggestion::new(total).label(format!("the total, {}", money(total)))]
             }
             _ => Vec::new(),
+        }
+    }
+
+    /// A sale's items by their name.
+    fn label(request: &LabelRequest) -> Option<String> {
+        match (request.kind.as_str(), request.key.as_str()) {
+            ("sale", "item") => {
+                let id = request.value["id"].as_u64()? as usize;
+                items().get(id).map(|item| item.name.clone())
+            }
+            _ => None,
         }
     }
 }

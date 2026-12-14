@@ -18,7 +18,9 @@
 //!
 //! Like view handlers, these can read the state but not change it.
 
-pub use rigatonn_common::schema::{EntrySchema, KeySchema, KindSchema, SuggestRequest, Suggestion};
+pub use rigatonn_common::schema::{
+    EntrySchema, KeySchema, KindSchema, LabelRequest, SuggestRequest, Suggestion,
+};
 pub use serde_json::Value;
 
 /// What entries a ledger's state module takes, for apps that make and edit them themselves.
@@ -30,6 +32,12 @@ pub trait Schema {
     fn suggest(_request: &SuggestRequest) -> Vec<Suggestion> {
         Vec::new()
     }
+
+    /// What to call a value, if it has a name: what it refers to, for the values of keys that
+    /// are [references](KeySchema::reference).
+    fn label(_request: &LabelRequest) -> Option<String> {
+        None
+    }
 }
 
 /// Answers the host's call.
@@ -40,8 +48,9 @@ pub fn reply(value: &impl serde::Serialize) {
 }
 
 /// Exports a [`Schema`] as the module's schema, with the `init` export (which sets up the
-/// logger). The host calls `schema_describe()`, and `schema_suggest(ptr, len)` with a
-/// [`SuggestRequest`] as JSON, allocated with the module's `malloc` and freed here.
+/// logger). The host calls `schema_describe()`, `schema_suggest(ptr, len)` with a
+/// [`SuggestRequest`] as JSON, and `schema_label(ptr, len)` with a list of [`LabelRequest`]s,
+/// allocated with the module's `malloc` and freed here.
 #[macro_export]
 macro_rules! schema_app {
     ($schema:ty) => {
@@ -69,6 +78,19 @@ macro_rules! schema_app {
             pub unsafe extern "C" fn schema_suggest(ptr: *mut u8, len: usize) {
                 if let Some(request) = unsafe { $crate::view::take(ptr, len) } {
                     reply(&<$schema as Schema>::suggest(&request));
+                }
+            }
+
+            /// # Safety
+            ///
+            /// `ptr` and `len` must be a buffer the host allocated for this call.
+            #[unsafe(no_mangle)]
+            pub unsafe extern "C" fn schema_label(ptr: *mut u8, len: usize) {
+                if let Some(requests) =
+                    unsafe { $crate::view::take::<Vec<$crate::schema::LabelRequest>>(ptr, len) }
+                {
+                    let labels: Vec<_> = requests.iter().map(<$schema as Schema>::label).collect();
+                    reply(&labels);
                 }
             }
         }
