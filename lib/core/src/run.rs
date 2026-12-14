@@ -306,6 +306,16 @@ pub(crate) fn stored_state(txn: &impl ReadTxn, prefix: &[u8]) -> anyhow::Result<
     txn.scan(Table::State, prefix)
 }
 
+/// Whether any state row is under `prefix`.
+fn has_state(txn: &impl ReadTxn, prefix: &[u8]) -> anyhow::Result<bool> {
+    let mut found = false;
+    txn.visit(Table::State, prefix, &mut |k, _| {
+        found = k.starts_with(prefix);
+        ControlFlow::Break(())
+    })?;
+    Ok(found)
+}
+
 /// State rows under `prefix`, with keys relative to it, as the state module currently sees them.
 fn scan_relative<S: Store>(data: &WasmData<S>, prefix: &[u8]) -> anyhow::Result<Vec<Row>> {
     let mut rows = data.pending.scan(prefix, || {
@@ -1174,10 +1184,20 @@ impl<S: Store + 'static> RunEnvironment<S> {
     }
 
     /// Reads the state under a dotted path (like `"items.3"`) as JSON. Missing paths are
-    /// `null`.
+    /// `null`. A number in it is an index where there's an array, and a map's key elsewhere.
     pub fn state_json(&self, path: &str) -> anyhow::Result<serde_json::Value> {
-        let prefix = key::to_bytes(&key::parse(path)?);
-        let rows: Vec<Row> = stored_state(&self.db().read()?, &prefix)?
+        let txn = self.db().read()?;
+        let mut prefix = Vec::new();
+        for (part, written) in key::parse(path)?.into_iter().zip(path.split('.')) {
+            let mut at = prefix.clone();
+            at.extend(key::to_bytes(&[part.clone()]));
+            if matches!(part, KeyPart::Index(_)) && !has_state(&txn, &at)? {
+                at.truncate(prefix.len());
+                at.extend(key::to_bytes(&[KeyPart::Field(written)]));
+            }
+            prefix = at;
+        }
+        let rows: Vec<Row> = stored_state(&txn, &prefix)?
             .into_iter()
             .map(|(k, v)| (k[prefix.len()..].to_vec(), v))
             .collect();
