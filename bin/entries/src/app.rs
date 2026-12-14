@@ -362,8 +362,8 @@ impl App {
             row_h: 18.0,
         };
         app.reload();
-        let last = app.row_count().saturating_sub(1);
-        app.move_to(last, Slot::Kind);
+        app.unselect();
+        app.scroll_to = app.row_count().checked_sub(1);
         app
     }
 
@@ -1986,7 +1986,8 @@ impl App {
         self.shown.clear();
         self.filter.kept = None;
         self.reload();
-        self.move_to(self.shown.len().saturating_sub(1), Slot::Kind);
+        self.unselect();
+        self.scroll_to = self.row_count().checked_sub(1);
     }
 
     fn show_peers(&mut self, ctx: &egui::Context) {
