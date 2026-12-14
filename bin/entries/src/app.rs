@@ -10,6 +10,7 @@ use rigatonn_common::entry::EntryId;
 use crate::book::{Book, Change, Row, Time};
 use crate::model::{self, Entry, Field, Filter, edit_text, parse_input, valid_key};
 use crate::node::Node;
+use crate::settings::Settings;
 
 const FONT_SIZE: f32 = 14.0;
 const MAX_SUGGESTIONS: usize = 8;
@@ -17,6 +18,8 @@ const MAX_SUGGESTIONS: usize = 8;
 const CHECK_DELAY: Duration = Duration::from_millis(250);
 /// chars of the time in the gutter: "2026-12-11 14:03"
 const TIME_COLS: usize = 16;
+/// chars of the day in the gutter, when the time isn't shown: "~2026-12-11"
+const DAY_COLS: usize = 11;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Slot {
@@ -129,6 +132,7 @@ struct Status {
 #[derive(Default)]
 struct Forms {
     peers_open: bool,
+    settings_open: bool,
     peer: String,
 }
 
@@ -207,6 +211,7 @@ pub struct App {
     search: Search,
     status: Status,
     forms: Forms,
+    settings: Settings,
     scroll_to: Option<usize>,
     view_offset: f32,
     view_height: f32,
@@ -259,12 +264,20 @@ fn filter_id() -> egui::Id {
     egui::Id::unique("filter")
 }
 
-/// When an entry happened, as the gutter shows it.
-fn time_label(when: u64, until: Option<u64>) -> String {
-    use chrono::{Local, TimeZone};
-    let Some(time) = Local.timestamp_opt(when as i64, 0).single() else {
+/// When an entry happened, as the gutter shows it: the minute, or only the day unless
+/// `show_time`.
+fn time_label(when: u64, until: Option<u64>, show_time: bool) -> String {
+    let Some(time) = local(when) else {
         return String::new();
     };
+    if !show_time {
+        let day = time.format("%Y-%m-%d").to_string();
+        // approximate only if it may have happened on a later day
+        let later = until
+            .and_then(|until| local(until.saturating_sub(1)))
+            .is_some_and(|until| until.date_naive() != time.date_naive());
+        return if later { format!("~{day}") } else { day };
+    }
     let label = time.format("%Y-%m-%d %H:%M").to_string();
     match until {
         // sometime from `when`: say it as approximate
@@ -333,7 +346,7 @@ fn parse_time(text: &str) -> Result<Time, String> {
 }
 
 impl App {
-    pub fn new(node: Option<Node>, book: Option<Book>) -> Self {
+    pub fn new(node: Option<Node>, book: Option<Book>, settings: Settings) -> Self {
         let mut app = Self {
             node,
             book,
@@ -356,6 +369,7 @@ impl App {
                 error: false,
             },
             forms: Forms::default(),
+            settings,
             scroll_to: None,
             view_offset: 0.0,
             view_height: 0.0,
@@ -576,7 +590,7 @@ impl App {
             return;
         };
         let errors = match book.check(&change) {
-            Ok(impact) => describe(&self.rows, &impact),
+            Ok(impact) => describe(&self.rows, &impact, self.settings.show_time),
             Err(why) => vec![why],
         };
         if let Some(d) = &mut self.draft {
@@ -600,7 +614,7 @@ impl App {
                 true
             }
             Ok(impact) => {
-                let consequences = describe(&self.rows, &impact);
+                let consequences = describe(&self.rows, &impact, self.settings.show_time);
                 self.confirm = Some(Confirm {
                     change,
                     consequences,
@@ -1011,7 +1025,10 @@ impl App {
         };
         let book = self.book.as_ref().unwrap();
         let (errors, warnings) = match book.check(&change) {
-            Ok(impact) => (Vec::new(), describe(&self.rows, &impact)),
+            Ok(impact) => (
+                Vec::new(),
+                describe(&self.rows, &impact, self.settings.show_time),
+            ),
             Err(why) => (vec![why], Vec::new()),
         };
         let edit = self.edit.as_mut().unwrap();
@@ -1589,7 +1606,7 @@ impl App {
         }
         // where the time shows in the gutter, right-aligned
         let time_rect = Rect::from_x_y_ranges(
-            text_x - (TIME_COLS + 2) as f32 * self.char_w..=text_x - 2.0 * self.char_w,
+            text_x - (self.time_cols() + 2) as f32 * self.char_w..=text_x - 2.0 * self.char_w,
             rect.y_range(),
         );
         let on_cursor = self.cursor.row == row;
@@ -1609,7 +1626,7 @@ impl App {
         // Gutter: when it happened, and whether the state module rejects it.
         let rejected = record.as_ref().and_then(|r| r.failure.clone());
         let time = match self.row_time(row) {
-            Some(t) => time_label(t.when, t.until),
+            Some(t) => time_label(t.when, t.until, self.settings.show_time),
             None => "new".into(),
         };
         let gutter_color = if rejected.is_some() {
@@ -1668,7 +1685,10 @@ impl App {
             let cols = self.edit.as_ref().unwrap().text.chars().count() + 1;
             let editor_rect = Rect::from_min_size(
                 Pos2::new(rect.left() + 2.0, origin.y - 1.0),
-                Vec2::new(cols.max(TIME_COLS) as f32 * self.char_w + 4.0, self.row_h),
+                Vec2::new(
+                    cols.max(self.time_cols()) as f32 * self.char_w + 4.0,
+                    self.row_h,
+                ),
             );
             // it may run over the line, when it's longer than the gutter
             painter.rect_filled(editor_rect, 2.0, ui.visuals().extreme_bg_color);
@@ -1953,14 +1973,20 @@ impl App {
                 ui.separator();
                 self.show_draft_buttons(ui);
             }
-            if let Some(node) = &self.node {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .selectable_label(self.forms.settings_open, "Settings")
+                    .clicked()
+                {
+                    self.forms.settings_open = !self.forms.settings_open;
+                }
+                if let Some(node) = &self.node {
                     let peers = format!("Peers ({} connected)", node.connected());
                     if ui.selectable_label(self.forms.peers_open, peers).clicked() {
                         self.forms.peers_open = !self.forms.peers_open;
                     }
-                });
-            }
+                }
+            });
         });
         if let Some(ledger) = pick {
             self.open_book(Book::open(ledger));
@@ -2012,6 +2038,35 @@ impl App {
         self.reload();
         self.unselect();
         self.scroll_to = self.row_count().checked_sub(1);
+    }
+
+    /// Chars of the gutter's time.
+    fn time_cols(&self) -> usize {
+        if self.settings.show_time {
+            TIME_COLS
+        } else {
+            DAY_COLS
+        }
+    }
+
+    fn show_settings(&mut self, ctx: &egui::Context) {
+        let mut open = self.forms.settings_open;
+        let mut changed = false;
+        let settings = &mut self.settings;
+        egui::Window::new("Settings")
+            .open(&mut open)
+            .show(ctx, |ui| {
+                changed |= ui
+                    .checkbox(
+                        &mut settings.show_time,
+                        "Show the time entries happened, not only the day",
+                    )
+                    .changed();
+            });
+        self.forms.settings_open = open;
+        if changed && let Err(err) = self.settings.save() {
+            self.set_status(format!("couldn't save the settings: {err:#}"), true);
+        }
     }
 
     fn show_peers(&mut self, ctx: &egui::Context) {
@@ -2128,14 +2183,14 @@ impl App {
 }
 
 /// Says what a change would break, by the entries' lines.
-fn describe(rows: &[Row], impact: &Impact) -> Vec<String> {
+fn describe(rows: &[Row], impact: &Impact, show_time: bool) -> Vec<String> {
     let line = |id: EntryId| {
         rows.iter().find(|r| r.id == id).map_or_else(
             || "this entry".to_string(),
             |r| {
                 format!(
                     "{}  {}",
-                    time_label(r.when, r.until),
+                    time_label(r.when, r.until, show_time),
                     model::layout(&r.entry).text
                 )
             },
@@ -2229,6 +2284,7 @@ impl eframe::App for App {
             self.search.has_focus = false;
         }
         self.show_peers(&ctx);
+        self.show_settings(&ctx);
         self.show_confirm(&ctx, &p);
 
         egui::CentralPanel::default().show(ui, |ui| {
@@ -2238,7 +2294,7 @@ impl eframe::App for App {
             }
             ui.spacing_mut().item_spacing.y = 0.0;
             let n = self.row_count();
-            let gutter = (TIME_COLS + 3) as f32 * self.char_w;
+            let gutter = (self.time_cols() + 3) as f32 * self.char_w;
             let mut area = egui::ScrollArea::both().auto_shrink(false);
             if let Some(row) = self.scroll_to.take() {
                 let top = row as f32 * self.row_h;

@@ -81,7 +81,7 @@ fn harness(dir: &std::path::Path) -> Harness<'static, App> {
     Harness::builder()
         .with_size((1100.0, 420.0))
         .with_accessibility_check(false)
-        .build_eframe(move |_| App::new(None, Some(book)))
+        .build_eframe(move |_| App::new(None, Some(book), Default::default()))
 }
 
 fn keys(h: &mut Harness<'_, App>, keys: &[Key]) {
@@ -324,7 +324,7 @@ fn without_a_ledger_it_waits_to_join_one() {
     let mut h = Harness::builder()
         .with_size((900.0, 300.0))
         .with_accessibility_check(false)
-        .build_eframe(move |_| App::new(Some(node), None));
+        .build_eframe(move |_| App::new(Some(node), None, Default::default()));
     h.run();
     h.get_by_label(&id);
     assert!(h.query_by_label("Found").is_none());

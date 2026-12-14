@@ -2,6 +2,7 @@ mod app;
 mod book;
 mod model;
 mod node;
+mod settings;
 #[cfg(test)]
 mod ui_tests;
 
@@ -44,6 +45,7 @@ fn main() -> anyhow::Result<()> {
         None => ledgers.into_iter().next(),
     };
     let book = ledger.map(book::Book::open);
+    let settings = settings::Settings::load(&dir);
 
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default().with_inner_size([1100.0, 700.0]),
@@ -54,7 +56,7 @@ fn main() -> anyhow::Result<()> {
         options,
         Box::new(|cc| {
             node.set_ctx(cc.egui_ctx.clone());
-            Ok(Box::new(app::App::new(Some(node), book)))
+            Ok(Box::new(app::App::new(Some(node), book, settings)))
         }),
     )
     .map_err(|e| anyhow::anyhow!("{e}"))
