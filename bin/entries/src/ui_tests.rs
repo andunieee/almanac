@@ -238,7 +238,7 @@ fn inserts_after_an_entry() {
     h.run();
     add_item(&mut h, "Rigatoni", "827");
 
-    // a second after the entry it's inserted after, unless its time is changed
+    // right after the entry it's inserted after, in the same second, unless its time is changed
     ctrl(&mut h, Key::Home);
     ctrl(&mut h, Key::Enter);
     type_text(&mut h, "it");
@@ -251,7 +251,8 @@ fn inserts_after_an_entry() {
     let rows = h.state().rows();
     assert_eq!(rows.len(), 2, "{}", h.state().status());
     assert_eq!(rows[1].entry.get("name"), Some(&json!("Penne")));
-    assert_eq!(rows[1].when, rows[0].when + 1);
+    assert_eq!(rows[1].when, rows[0].when);
+    assert!(rows[0].id < rows[1].id);
 }
 
 /// Waits up to 30 seconds for `done`.

@@ -36,6 +36,8 @@ pub struct Time {
 pub enum Change {
     /// a new entry, which happens now unless it's given a time
     Add(Entry, Option<Time>),
+    /// a new entry right after another, in the same second, by `until` if that's given
+    Insert(Entry, EntryId, Option<u64>),
     Edit(EntryId, Entry),
     /// says an entry happened at another time, which makes it another entry
     Retime(EntryId, Time),
@@ -124,6 +126,9 @@ impl Book {
                 time.map(|t| t.when),
                 time.and_then(|t| t.until),
             ),
+            Change::Insert(e, after, until) => {
+                env.check_add_after(e.kind.clone(), e.values(), *after, *until)
+            }
             Change::Edit(id, e) => {
                 let until = env.get_entry(*id).map_err(why)?.and_then(|e| e.until);
                 env.check_edit(*id, until, e.kind.clone(), e.values())
@@ -145,6 +150,9 @@ impl Book {
                     time.map(|t| t.when),
                     time.and_then(|t| t.until),
                 )
+                .map(|(e, _)| e.id),
+            Change::Insert(e, after, until) => env
+                .add_after_with_report(e.kind.clone(), e.values(), *after, *until)
                 .map(|(e, _)| e.id),
             Change::Edit(id, e) => {
                 let until = env.get_entry(*id).map_err(why)?.and_then(|e| e.until);

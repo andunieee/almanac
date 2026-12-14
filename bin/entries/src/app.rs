@@ -5,7 +5,7 @@ use eframe::egui::{
     text::CCursorRange, text_edit::TextEditState,
 };
 use rigatonn::Impact;
-use rigatonn_common::entry::{EntryId, valid_until};
+use rigatonn_common::entry::EntryId;
 
 use crate::book::{Book, Change, Row, Time};
 use crate::model::{self, Entry, Field, Filter, edit_text, parse_input, valid_key};
@@ -39,9 +39,10 @@ struct Cursor {
 /// any order.
 struct Draft {
     entry: Entry,
-    /// when it happened, if not as it's added
+    /// when it happened, if not as it's added, or right after `after`
     time: Option<Time>,
-    /// the entry it shows after, if it's inserted rather than added at the end
+    /// the entry it shows after, if it's inserted rather than added at the end; it happened
+    /// right after it, in the same second, unless it's given a time
     after: Option<EntryId>,
     errors: Vec<String>,
 }
@@ -485,12 +486,35 @@ impl App {
     /// When a row's entry happened, which a draft may not say yet.
     fn row_time(&self, row: usize) -> Option<Time> {
         match self.row_ref(row) {
-            RowRef::Draft => self.draft.as_ref().and_then(|d| d.time),
+            RowRef::Draft => {
+                let d = self.draft.as_ref()?;
+                d.time.or_else(|| self.entry_time(d.after?))
+            }
             RowRef::Entry(i) => self.rows.get(i).map(|r| Time {
                 when: r.when,
                 until: r.until,
             }),
         }
+    }
+
+    fn entry_time(&self, id: EntryId) -> Option<Time> {
+        let r = self.rows.iter().find(|r| r.id == id)?;
+        Some(Time {
+            when: r.when,
+            until: r.until,
+        })
+    }
+
+    /// Adding the draft: at its time, or right after the entry it's inserted after.
+    fn draft_change(&self) -> Option<Change> {
+        let d = self.draft.as_ref()?;
+        Some(match (d.time, d.after) {
+            (None, Some(after)) => {
+                let until = self.entry_time(after).and_then(|t| t.until);
+                Change::Insert(d.entry.clone(), after, until)
+            }
+            (time, _) => Change::Add(d.entry.clone(), time),
+        })
     }
 
     fn row_entry(&self, row: usize) -> Option<&Entry> {
@@ -548,13 +572,16 @@ impl App {
     }
 
     fn lint_draft(&mut self) {
-        let (Some(book), Some(d)) = (&self.book, &mut self.draft) else {
+        let (Some(book), Some(change)) = (&self.book, self.draft_change()) else {
             return;
         };
-        d.errors = match book.check(&Change::Add(d.entry.clone(), d.time)) {
+        let errors = match book.check(&change) {
             Ok(impact) => describe(&self.rows, &impact),
             Err(why) => vec![why],
         };
+        if let Some(d) = &mut self.draft {
+            d.errors = errors;
+        }
     }
 
     // ---- changes, all checked by the ledger's state module ----
@@ -594,7 +621,7 @@ impl App {
                 self.filter.kept = Some(id);
                 let (row, slot) = (self.cursor.row, self.cursor.slot);
                 let what = match &change {
-                    Change::Add(..) => {
+                    Change::Add(..) | Change::Insert(..) => {
                         self.draft = None;
                         "added the entry".into()
                     }
@@ -651,21 +678,17 @@ impl App {
         self.start_draft(None, None);
     }
 
-    /// Starts a new entry right after the one at `row`, a second after it by default, or at
-    /// the end if there's no entry there.
+    /// Starts a new entry right after the one at `row`, in the same second unless it's given
+    /// a time, or at the end if there's no entry there.
     fn insert_draft(&mut self, row: usize) {
         let prev = match self.row_ref(row) {
-            RowRef::Entry(i) => self.rows.get(i),
+            RowRef::Entry(i) => self.rows.get(i).map(|r| r.id),
             RowRef::Draft => None,
         };
-        let Some(prev) = prev else {
-            self.new_draft();
-            return;
-        };
-        let when = prev.when + 1;
-        // still sometime by when the previous one happened, if it says
-        let until = prev.until.filter(|&u| valid_until(when, Some(u)));
-        self.start_draft(Some(prev.id), Some(Time { when, until }));
+        match prev {
+            Some(prev) => self.start_draft(Some(prev), None),
+            None => self.new_draft(),
+        }
     }
 
     fn start_draft(&mut self, after: Option<EntryId>, time: Option<Time>) {
@@ -688,8 +711,9 @@ impl App {
     }
 
     fn commit_draft(&mut self) {
-        let Some(d) = &self.draft else { return };
-        let change = Change::Add(d.entry.clone(), d.time);
+        let Some(change) = self.draft_change() else {
+            return;
+        };
         self.propose(change);
     }
 
@@ -1855,7 +1879,7 @@ impl App {
         egui::Modal::new(egui::Id::unique("confirm")).show(ctx, |ui| {
             ui.set_max_width(640.0);
             let what = match confirm.change {
-                Change::Add(..) => "Adding this entry",
+                Change::Add(..) | Change::Insert(..) => "Adding this entry",
                 Change::Edit(..) => "This change",
                 Change::Retime(..) => "Moving this entry",
                 Change::Delete(_) => "Deleting this entry",
@@ -1951,7 +1975,7 @@ impl App {
             let (label, hint) = if on_entry {
                 (
                     "+ Insert entry after this",
-                    "Ctrl+Enter: a new entry right after the selected one, a second later",
+                    "Ctrl+Enter: a new entry right after the selected one, in the same second",
                 )
             } else {
                 ("+ New entry", "Ctrl+Enter")

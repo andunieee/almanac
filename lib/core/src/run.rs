@@ -770,6 +770,55 @@ fn after(id: EntryId) -> Option<Vec<u8>> {
     id.0.checked_add(1).map(|next| order_key(EntryId(next)))
 }
 
+/// The id of the first entry from `lower` (as bytes), if there's one.
+fn next_id(txn: &impl ReadTxn, lower: &[u8]) -> Result<Option<EntryId>, RunError> {
+    let mut next = None;
+    txn.visit(Table::Entries, lower, &mut |key, _| {
+        next = EntryId::from_bytes(key);
+        ControlFlow::Break(())
+    })?;
+    Ok(next)
+}
+
+/// An id right after `after`, in its second, and before `next`: with the next counter and a
+/// random rest, or, when `next` leaves no room there, anything between them.
+fn id_after(after: EntryId, next: Option<EntryId>) -> Option<EntryId> {
+    let pick = |lower: u64, upper: u64| {
+        let random = getrandom::u64().unwrap_or_default();
+        (lower < upper).then(|| EntryId(lower + random % (upper - lower)))
+    };
+    let upper = next.map_or(u64::MAX, |next| next.0);
+    let second_end = match after.secs() {
+        EntryId::MAX_SECS => u64::MAX,
+        secs => EntryId::first_of(secs + 1).0,
+    };
+    if after.counter() < EntryId::MAX_COUNTER {
+        let counter = EntryId::new(after.secs(), after.counter() + 1, 0).0;
+        let counter_end = counter + (1 << EntryId::RANDOM_BITS);
+        if let Some(id) = pick(counter, counter_end.min(upper)) {
+            return Some(id);
+        }
+    }
+    pick(after.0 + 1, second_end.min(upper))
+}
+
+/// Where a new entry goes.
+#[derive(Clone, Copy)]
+enum At {
+    /// it happens now
+    Now,
+    /// it happened at this time (seconds)
+    When(u64),
+    /// it happened right after this entry
+    After(EntryId),
+}
+
+impl At {
+    fn when(when: Option<u64>) -> At {
+        when.map_or(At::Now, At::When)
+    }
+}
+
 /// Above every id.
 const IDS_END: [u8; 9] = [0xff; 9];
 
@@ -1269,7 +1318,23 @@ impl<S: Store + 'static> RunEnvironment<S> {
         when: Option<u64>,
         until: Option<u64>,
     ) -> Result<(Entry, ApplyReport), RunError> {
-        let entry = self.added(kind, values, when, until)?;
+        let entry = self.added(kind, values, At::when(when), until)?;
+        let report = self.process(std::slice::from_ref(&entry), true)?;
+        Ok((entry, report))
+    }
+
+    /// Like [`Self::add_with_report`], for an event that happened right after the entry
+    /// `after`: in the same second, ordered after it but before whatever entry follows it. Its
+    /// id has the same seconds and the next counter, when that's free. It happened by `until`,
+    /// if that's given.
+    pub fn add_after_with_report(
+        &mut self,
+        kind: String,
+        values: Vec<(String, rmpv::Value)>,
+        after: EntryId,
+        until: Option<u64>,
+    ) -> Result<(Entry, ApplyReport), RunError> {
+        let entry = self.added(kind, values, At::After(after), until)?;
         let report = self.process(std::slice::from_ref(&entry), true)?;
         Ok((entry, report))
     }
@@ -1283,7 +1348,20 @@ impl<S: Store + 'static> RunEnvironment<S> {
         when: Option<u64>,
         until: Option<u64>,
     ) -> Result<Impact, RunError> {
-        let entry = self.added(kind, values, when, until)?;
+        let entry = self.added(kind, values, At::when(when), until)?;
+        Ok(self.run_new(&[entry], true, false)?.1)
+    }
+
+    /// What adding an entry right after `after` would do to the others, without adding it.
+    /// Fails as [`Self::add_after_with_report`] would.
+    pub fn check_add_after(
+        &mut self,
+        kind: String,
+        values: Vec<(String, rmpv::Value)>,
+        after: EntryId,
+        until: Option<u64>,
+    ) -> Result<Impact, RunError> {
+        let entry = self.added(kind, values, At::After(after), until)?;
         Ok(self.run_new(&[entry], true, false)?.1)
     }
 
@@ -1292,15 +1370,15 @@ impl<S: Store + 'static> RunEnvironment<S> {
         &mut self,
         kind: String,
         values: Vec<(String, rmpv::Value)>,
-        when: Option<u64>,
+        at: At,
         until: Option<u64>,
     ) -> Result<Entry, RunError> {
-        let id = self.new_id(when)?;
+        let id = self.new_id(at)?;
         check_time(id, until)?;
         // made as its event happens, it's published then
-        let version = match when {
-            None => id,
-            Some(_) => self.clock.next(now_secs()),
+        let version = match at {
+            At::Now => id,
+            At::When(_) | At::After(_) => self.clock.next(now_secs()),
         };
         Ok(self.version(id, until, version, kind, values, false))
     }
@@ -1330,14 +1408,27 @@ impl<S: Store + 'static> RunEnvironment<S> {
     }
 
     /// An id no entry here has yet.
-    fn new_id(&mut self, when: Option<u64>) -> Result<EntryId, RunError> {
+    fn new_id(&mut self, at: At) -> Result<EntryId, RunError> {
         let db = self.db.clone();
         let txn = db.read()?;
+        // the entry that follows the one it goes after, which it has to stay before
+        let next = match at {
+            At::After(after) => match self::after(after) {
+                Some(lower) => next_id(&txn, &lower)?,
+                None => None,
+            },
+            _ => None,
+        };
         loop {
             let now = now_secs();
-            let id = match when {
-                Some(when) => self.clock.at(when, now),
-                None => self.clock.next(now),
+            let id = match at {
+                At::Now => self.clock.next(now),
+                At::When(when) => self.clock.at(when, now),
+                At::After(after) => id_after(after, next).ok_or_else(|| {
+                    RunError::Rejected(
+                        "there's no room for an entry right after that one, in its second".into(),
+                    )
+                })?,
             };
             if txn.scan(Table::Entries, &id.to_bytes())?.is_empty() {
                 return Ok(id);
@@ -1447,7 +1538,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
     ) -> Result<(Entry, Entry), RunError> {
         let void = self.deleted(id)?;
         let current = self.get_entry(id)?.ok_or(RunError::NotFound(id))?;
-        let moved = self.added(current.kind, current.values, Some(when), until)?;
+        let moved = self.added(current.kind, current.values, At::When(when), until)?;
         Ok((void, moved))
     }
 
@@ -2677,6 +2768,44 @@ mod tests {
         let report = env.catch_up().unwrap();
         assert!(report.applied <= 8, "replayed {} entries", report.applied);
         assert_eq!(state(&env)["c"], 31);
+    }
+
+    #[test]
+    fn adds_right_after_an_entry() {
+        let mut env = env(1);
+        let a = env.add("a".into(), vec![], Some(100)).unwrap();
+        let b = env.add("b".into(), vec![], Some(200)).unwrap();
+        let (c, _) = env
+            .add_after_with_report("c".into(), vec![], a.id, None)
+            .unwrap();
+        // the same second (the counter is in ids_after_stay_in_their_second)
+        assert_eq!(c.id.secs(), 100);
+        let kinds: Vec<_> = (env.entries(Query::ALL).unwrap().into_iter())
+            .map(|e| e.kind)
+            .collect();
+        assert_eq!(kinds, ["a", "c", "b"]);
+        assert!(c.id < b.id);
+
+        // between an entry and the next one, even when the next counter is taken
+        let (d, _) = env
+            .add_after_with_report("d".into(), vec![], a.id, None)
+            .unwrap();
+        assert!(a.id < d.id && d.id < c.id, "{a:?} {d:?} {c:?}");
+    }
+
+    #[test]
+    fn ids_after_stay_in_their_second() {
+        let a = EntryId::new(100, 5, 10);
+        let id = id_after(a, None).unwrap();
+        assert_eq!((id.secs(), id.counter()), (100, 6));
+        // the next counter is taken from below by the next entry
+        let next = EntryId::new(100, 6, 0);
+        let id = id_after(a, Some(next)).unwrap();
+        assert!(a < id && id < next);
+        // no room at all
+        assert_eq!(id_after(a, Some(EntryId(a.0 + 1))), None);
+        let last = EntryId::new(100, EntryId::MAX_COUNTER, 0xffff);
+        assert_eq!(id_after(last, None), None);
     }
 
     #[test]
