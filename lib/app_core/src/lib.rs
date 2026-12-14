@@ -6,8 +6,11 @@
 //! and changes some of the configs of those this device leads: their names, modules, members
 //! added, and who's offered to lead. The admin app changes the rest. The UI draws [`AppView`]s and the other views, and reports what the user does
 //! with [`RigatonnApp::input`] and the rest. What the user says can be put into the state module's
-//! view by a model, with [`RigatonnApp::dictate`], when the ledger's leader lends one for it.
+//! view by a model, with [`RigatonnApp::dictate`], when the ledger's leader lends one for it, and
+//! that model answers questions about the ledger, with [`RigatonnApp::ask`]. Its state and entries
+//! can be queried too, with [`RigatonnApp::state_at`] and [`RigatonnApp::find_entries`].
 
+pub mod ask;
 pub mod dictate;
 mod engine;
 mod peers;
@@ -16,6 +19,7 @@ pub mod testing;
 pub mod time;
 pub mod view;
 
+pub use ask::{Said, Speaker};
 pub use dictate::Mode as DictateMode;
 pub use engine::Engine;
 pub use hypereffect;
@@ -183,6 +187,33 @@ pub struct EntryView {
     pub author_is_me: bool,
 }
 
+/// An entry a query finds: live, its version in effect.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FoundEntry {
+    pub id: String,
+    pub kind: String,
+    /// when it happened, as people say it in local time (see [`time::label`])
+    pub when_text: String,
+    /// who made it: its name if it's known, or else its key prefix
+    pub author: String,
+    /// an object, or a list of `[key, value]` pairs when keys repeat
+    pub values: serde_json::Value,
+}
+
+/// The conversation with a model about the selected ledger.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AskView {
+    /// its leader lends a model to ask
+    pub model: bool,
+    pub chat: Vec<Said>,
+    /// the model is answering
+    pub busy: bool,
+    /// the model drew something on the canvas
+    pub drawn: bool,
+    /// changes whenever the canvas did
+    pub revision: u64,
+}
+
 /// One version of an entry.
 #[derive(Clone, Debug, PartialEq)]
 pub struct VersionView {
@@ -329,8 +360,10 @@ struct Shared {
     status: Mutex<String>,
     /// the ledgers being joined, so each is asked for once
     joining: Mutex<HashSet<LedgerId>>,
-    /// asks the models dictation uses
+    /// asks the models dictation and questions use
     llm: Arc<rigatonn_llm::Client>,
+    /// the conversation with a model about a ledger, if one started
+    ask: Mutex<Option<Arc<ask::Ask>>>,
     listener: Arc<dyn AppListener>,
 }
 
@@ -530,6 +563,7 @@ impl RigatonnApp {
             current: Mutex::new(None),
             status: Mutex::new(String::new()),
             llm: Arc::new(rigatonn_llm::Client::new("rigatonn-app")),
+            ask: Mutex::new(None),
             listener,
         });
 
@@ -924,6 +958,128 @@ impl RigatonnApp {
         ledger.env().revert(parse_id(&id)?, &key)?;
         self.shared.changed_entries(&ledger.id, true);
         Ok(())
+    }
+
+    // queries of the selected ledger
+
+    /// Its state at a dotted path (like `months.2026-12`), the whole of it with an empty one.
+    pub fn state_at(&self, path: String) -> Result<serde_json::Value, AppError> {
+        let ledger = self.shared.current_ledger()?;
+        Ok(ledger.env().state_json(path.trim())?)
+    }
+
+    /// Its live entries of `kinds` (separated by commas; any, if there's none) that happened
+    /// from the day `from` through the day `to` (`yyyy-mm-dd`, local; either may be empty), oldest
+    /// first: the newest `limit` of them, or the oldest when `from` is given.
+    pub fn find_entries(
+        &self,
+        kinds: String,
+        from: String,
+        to: String,
+        limit: u32,
+    ) -> Result<Vec<FoundEntry>, AppError> {
+        let ledger = self.shared.current_ledger()?;
+        let day = |date: &str| -> Result<Option<u64>, AppError> {
+            let date = date.trim();
+            if date.is_empty() {
+                return Ok(None);
+            }
+            time::day_start(date)
+                .map(Some)
+                .ok_or_else(|| failed(format!("{date} isn't a date like 2026-12-31.")))
+        };
+        let query = rigatonn_common::report::EntriesQuery {
+            since: day(&from)?,
+            // the whole day of `to`
+            until: day(&to)?.map(|until| until + 86_400),
+            limit: Some(limit.clamp(1, 1000) as usize),
+            kinds: kinds
+                .split(',')
+                .map(str::trim)
+                .filter(|k| !k.is_empty())
+                .map(String::from)
+                .collect(),
+        };
+        let entries = rigatonn_node::reports::entries(&ledger, &query)?;
+        Ok(entries
+            .into_iter()
+            .map(|entry| {
+                let name = self.shared.name_of_prefix(&entry.author);
+                FoundEntry {
+                    id: entry.id.to_string(),
+                    when_text: time::label(entry.when(), entry.until),
+                    author: if entry.author == self.shared.me {
+                        "this device".into()
+                    } else if name.is_empty() {
+                        entry.author.to_hex().chars().take(8).collect()
+                    } else {
+                        name
+                    },
+                    values: values_value(&entry.values),
+                    kind: entry.kind,
+                }
+            })
+            .collect())
+    }
+
+    // asking a model about the selected ledger
+
+    /// The conversation about the selected ledger, if one started.
+    pub fn asking(&self) -> Option<Arc<ask::Ask>> {
+        let current = self.shared.current_ledger().ok()?;
+        lock(&self.shared.ask)
+            .clone()
+            .filter(|ask| ask.ledger().id == current.id)
+    }
+
+    pub fn ask_view(&self) -> AskView {
+        let model = self
+            .shared
+            .current_ledger()
+            .is_ok_and(|ledger| ledger.config().dictation.is_some());
+        match self.asking() {
+            Some(ask) => AskView {
+                model,
+                chat: ask.chat(),
+                busy: ask.busy(),
+                drawn: ask.drawn(),
+                revision: ask.revision(),
+            },
+            None => AskView {
+                model,
+                ..AskView::default()
+            },
+        }
+    }
+
+    /// Asks the model the selected ledger's leader lends about it, carrying on the conversation
+    /// about it if there's one. It answers in the background, in [`Self::ask_view`].
+    pub fn ask(&self, said: String) -> Result<(), AppError> {
+        let ask = match self.asking() {
+            Some(ask) => ask,
+            None => {
+                let ledger = self.shared.current_ledger()?;
+                let provider = ledger
+                    .config()
+                    .dictation
+                    .map(|d| rigatonn_llm::pool::provider(&d.chat, &d.chat.model))
+                    .ok_or_else(|| failed("This ledger's leader lends no model to ask."))?;
+                let ask = ask::Ask::start(
+                    ledger,
+                    provider,
+                    self.shared.llm.clone(),
+                    self.shared.listener.clone(),
+                );
+                *lock(&self.shared.ask) = Some(ask.clone());
+                ask
+            }
+        };
+        ask.say(&said).map_err(failed)
+    }
+
+    /// Forgets the conversation, to start another.
+    pub fn new_ask(&self) {
+        *lock(&self.shared.ask) = None;
     }
 
     // dictation
@@ -1469,13 +1625,20 @@ fn parse_peer(id: &str) -> Result<PublicKey, AppError> {
 }
 
 fn values_json(values: &[(String, rmpv::Value)]) -> String {
-    let values = EntryValues(
+    serde_json::to_string(&entry_values_json(values)).unwrap_or_default()
+}
+
+fn values_value(values: &[(String, rmpv::Value)]) -> serde_json::Value {
+    serde_json::to_value(entry_values_json(values)).unwrap_or_default()
+}
+
+fn entry_values_json(values: &[(String, rmpv::Value)]) -> EntryValues {
+    EntryValues(
         values
             .iter()
             .map(|(k, v)| (k.clone(), rmp_json::rmp_value_to_json_value(v)))
             .collect(),
-    );
-    serde_json::to_string(&values).unwrap_or_default()
+    )
 }
 
 fn local_time(secs: u64) -> String {

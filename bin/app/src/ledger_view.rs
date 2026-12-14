@@ -1,6 +1,7 @@
 //! Draws the selected ledger's view with freya-hypereffect, which renders every hypereffect
 //! component, its controls in the app's own look. The view runs in this process (app_core's
 //! engine), so the host the view draws is that engine rather than a connection to a server.
+//! The canvas a model draws on, when asked about the ledger, is drawn the same way.
 
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
@@ -70,6 +71,45 @@ impl HyperHost for LedgerViewHost {
         self.app
             .view_engine()
             .map(|view| view.take_logs())
+            .unwrap_or_default()
+    }
+}
+
+/// The canvas of the conversation with a model about the selected ledger: asked for again on
+/// every call, so a new conversation's is drawn.
+struct AskHost {
+    app: Arc<RigatonnApp>,
+}
+
+impl HyperHost for AskHost {
+    fn tree(&self) -> Vec<ResolvedTree> {
+        self.app.asking().map(|ask| ask.tree()).unwrap_or_default()
+    }
+
+    fn value(&self, path: &str) -> Option<Value> {
+        self.app.asking()?.signal(path)
+    }
+
+    fn write(&mut self, path: &str, value: Value) {
+        if let Some(ask) = self.app.asking() {
+            ask.write(path, value);
+        }
+    }
+
+    fn act(&mut self, id: &str, event: &str) {
+        if let Some(ask) = self.app.asking() {
+            ask.act(id, event);
+        }
+    }
+
+    fn revision(&self) -> u64 {
+        self.app.asking().map_or(0, |ask| ask.revision())
+    }
+
+    fn take_logs(&mut self) -> Vec<Log> {
+        self.app
+            .asking()
+            .map(|ask| ask.take_logs())
             .unwrap_or_default()
     }
 }
@@ -236,6 +276,30 @@ impl Component for DrawnView {
         let model = use_model();
         let host = use_hook(|| -> SharedHost {
             Rc::new(RefCell::new(LedgerViewHost {
+                app: model.app.clone(),
+            }))
+        });
+        let skin = use_hook(|| -> SharedSkin { Rc::new(AppSkin) });
+        let rev = use_state(|| 0u64);
+        HyperView::new(host, rev).skin(skin).style(Style {
+            space_medium: 10.,
+            ..Style::default()
+        })
+    }
+}
+
+/// The canvas a model draws on when asked about the ledger. `revision` is its conversation's, so
+/// it's drawn again whenever the model drew.
+#[derive(PartialEq)]
+pub struct AskCanvas {
+    pub revision: u64,
+}
+
+impl Component for AskCanvas {
+    fn render(&self) -> impl IntoElement {
+        let model = use_model();
+        let host = use_hook(|| -> SharedHost {
+            Rc::new(RefCell::new(AskHost {
                 app: model.app.clone(),
             }))
         });

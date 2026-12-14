@@ -6,8 +6,8 @@ use freya::prelude::*;
 use futures_channel::mpsc;
 use futures_util::StreamExt;
 use rigatonn_app_core::{
-    AppError, AppView, DictateMode, EntryView, LedgerView, PeersView, RigatonnApp, Role,
-    VersionView,
+    AppError, AppView, AskView, DictateMode, EntryView, FoundEntry, LedgerView, PeersView,
+    RigatonnApp, Role, VersionView, hypereffect::Value,
 };
 
 /// Entries the raw log shows, the newest ones.
@@ -20,6 +20,7 @@ pub struct Snapshot {
     pub ledgers: Vec<LedgerView>,
     pub peers: PeersView,
     pub entries: Vec<EntryView>,
+    pub ask: AskView,
     /// bumped on every refresh, so what's fetched on demand (histories) is fetched again
     pub generation: u64,
 }
@@ -84,6 +85,7 @@ impl Model {
             ledgers: app.ledgers(),
             peers: app.peers(),
             entries: app.entries(ENTRY_LIMIT).unwrap_or_default(),
+            ask: app.ask_view(),
             generation,
         };
         let mut state = self.snapshot;
@@ -184,6 +186,36 @@ impl Model {
 
     pub fn sync_now(&self) -> Option<String> {
         self.attempt(|a| a.sync_now())
+    }
+
+    /// The selected ledger's state at a dotted path.
+    pub fn state_at(&self, path: &str) -> Result<Value, String> {
+        self.app.state_at(path.into()).map_err(|e| e.to_string())
+    }
+
+    /// The selected ledger's entries of some kinds, between two days (see
+    /// [`RigatonnApp::find_entries`]).
+    pub fn find_entries(
+        &self,
+        kinds: &str,
+        from: &str,
+        to: &str,
+        limit: u32,
+    ) -> Result<Vec<FoundEntry>, String> {
+        self.app
+            .find_entries(kinds.into(), from.into(), to.into(), limit)
+            .map_err(|e| e.to_string())
+    }
+
+    /// Asks the model about the selected ledger; it answers in the background.
+    pub fn ask(&self, said: &str) -> Option<String> {
+        self.attempt(|a| a.ask(said.into()))
+    }
+
+    /// Forgets the conversation with the model, to start another.
+    pub fn new_ask(&self) {
+        self.app.new_ask();
+        self.refresh();
     }
 
     /// What was said in `audio`, a recording in the format `file`'s extension says.

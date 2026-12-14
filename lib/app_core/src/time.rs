@@ -34,6 +34,15 @@ pub fn label_in<Tz: TimeZone>(tz: &Tz, when: u64, until: Option<u64>) -> String 
         .unwrap_or_else(|| span(&start, &end))
 }
 
+/// When the local day `date` (`yyyy-mm-dd`) starts, in seconds since the unix epoch.
+pub fn day_start(date: &str) -> Option<u64> {
+    let day = NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()?;
+    let start = chrono::Local
+        .from_local_datetime(&day.and_time(NaiveTime::MIN))
+        .earliest()?;
+    u64::try_from(start.timestamp()).ok()
+}
+
 /// A range of whole days, weeks, months or years, from midnight to midnight.
 fn calendar(start: &NaiveDateTime, end: &NaiveDateTime) -> Option<String> {
     if start.time() != NaiveTime::MIN || end.time() != NaiveTime::MIN {

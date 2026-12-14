@@ -2,6 +2,7 @@
 //! native side. Everything it does happens in app_core; this draws what that says, and reports
 //! what the user does back to it.
 
+mod ask;
 mod dictation;
 mod entries;
 mod ledger_view;
@@ -9,6 +10,7 @@ mod ledgers;
 pub mod model;
 mod peers;
 pub mod platform;
+mod query;
 mod scan;
 pub mod theme;
 pub mod widgets;
@@ -16,6 +18,7 @@ pub mod widgets;
 use freya::prelude::*;
 
 use crate::{
+    ask::AskScreen,
     dictation::DictationBar,
     entries::EntriesScreen,
     ledger_view::DrawnView,
@@ -23,6 +26,7 @@ use crate::{
     model::{Model, Snapshot, use_model},
     peers::PeersScreen,
     platform::use_insets,
+    query::QueryScreen,
     theme::{use_init_palette, use_palette},
     widgets::*,
 };
@@ -92,7 +96,7 @@ pub fn app() -> impl IntoElement {
         .child(rect().expanded().offset_y(-pan).child(body))
 }
 
-const SECTIONS: [&str; 3] = ["Ledger", "Entries", "Peers"];
+const SECTIONS: [&str; 5] = ["Ledger", "Entries", "Query", "Ask", "Peers"];
 
 /// Where the user is: a tab of the selected ledger, or the settings, over them.
 #[derive(Clone, Copy, PartialEq)]
@@ -162,6 +166,8 @@ impl Component for Shell {
             let content: Element = match section() {
                 0 => ViewScreen.into(),
                 1 => EntriesScreen.into(),
+                2 => QueryScreen.into(),
+                3 => AskScreen.into(),
                 _ => PeersScreen.into(),
             };
             let header = rect()
