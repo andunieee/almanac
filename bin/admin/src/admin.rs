@@ -30,7 +30,7 @@ use std::{
 };
 
 /// Replies the model may take to answer one message.
-const MAX_TURNS: usize = 40;
+const MAX_TURNS: usize = 80;
 
 /// What the UI hears when anything changed, from any thread.
 pub type Listener = Arc<dyn Fn() + Send + Sync>;

@@ -85,6 +85,14 @@ pub const PRESETS: &[Preset] = &[
         hint: "A key from ppq.ai, paid for with bitcoin or card.",
     },
     Preset {
+        id: "tinfoil",
+        name: "Tinfoil",
+        // straight to its enclaves; its proxy (in the compatible ones) checks them as it connects
+        base_url: "https://inference.tinfoil.sh/v1",
+        wire: Wire::OpenAi,
+        hint: "A key from tinfoil.sh: the Inference API, in its dashboard.",
+    },
+    Preset {
         id: "openrouter",
         name: "OpenRouter",
         base_url: "https://openrouter.ai/api/v1",
@@ -159,6 +167,11 @@ pub const COMPATIBLE: &[(&str, &str)] = &[
     (
         "Alibaba Cloud (Qwen)",
         "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+    ),
+    ("Tinfoil", "https://inference.tinfoil.sh/v1"),
+    (
+        "Tinfoil's proxy (on this machine)",
+        "http://127.0.0.1:3301/v1",
     ),
     ("LM Studio (on this machine)", "http://127.0.0.1:1234/v1"),
     (
@@ -414,8 +427,17 @@ impl Client {
         };
         match config.wire {
             Wire::OpenAi => {
-                let request = request(format!("{}/chat/completions", trimmed(&config.base_url)))
-                    .json(&openai::request(&config.model, system, history, tools));
+                let mut body = openai::request(&config.model, system, history, tools);
+                // OpenAI caches prefixes by itself, and routes requests with one key to where the
+                // conversation's prefix was cached. Others may refuse what they don't know
+                if !conversation.is_empty()
+                    && reqwest::Url::parse(&config.base_url)
+                        .is_ok_and(|url| url.host_str() == Some("api.openai.com"))
+                {
+                    body["prompt_cache_key"] = conversation.into();
+                }
+                let request =
+                    request(format!("{}/chat/completions", trimmed(&config.base_url))).json(&body);
                 openai::reply(
                     self.send(self.authorized(request, config.wire, &config.api_key))
                         .await?,
@@ -603,11 +625,22 @@ mod anthropic {
             }
         }
 
+        // the conversation so far is the next request's too: let it be cached where it ends, for
+        // the next to read up to there and write only what follows
+        if let Some(last) = messages
+            .last_mut()
+            .and_then(|m| m["content"].as_array_mut())
+            .and_then(|content| content.last_mut())
+        {
+            last["cache_control"] = json!({ "type": "ephemeral" });
+        }
+
         let mut tools: Vec<Value> = tools
             .iter()
             .map(|tool| json!({ "name": tool.name, "description": tool.description, "input_schema": tool.parameters }))
             .collect();
-        // the system prompt and the tools are the same every time: let them be cached
+        // the tools are the same for every conversation, and the system prompt for every request
+        // of one: let them be cached apart, so another conversation reads the tools at least
         if let Some(last) = tools.last_mut() {
             last["cache_control"] = json!({ "type": "ephemeral" });
         }
@@ -782,6 +815,10 @@ mod tests {
         assert_eq!(last[0]["type"], "tool_result");
         assert_eq!(last[1]["text"], "and now?");
         assert_eq!(messages[1]["content"][0]["type"], "tool_use");
+        // the conversation is cached up to its end, and nowhere before it
+        assert_eq!(last[1]["cache_control"]["type"], "ephemeral");
+        assert!(last[0].get("cache_control").is_none());
+        assert!(messages[1]["content"][0].get("cache_control").is_none());
 
         let reply = anthropic::reply(json!({
             "content": [{"type": "text", "text": "hi"}],
