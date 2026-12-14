@@ -627,12 +627,15 @@ impl App {
         self.start_draft(None, None);
     }
 
-    /// Starts a new entry right after the one at `row`, a second after it by default.
+    /// Starts a new entry right after the one at `row`, a second after it by default, or at
+    /// the end if there's no entry there.
     fn insert_draft(&mut self, row: usize) {
-        let RowRef::Entry(i) = self.row_ref(row) else {
-            return;
+        let prev = match self.row_ref(row) {
+            RowRef::Entry(i) => self.rows.get(i),
+            RowRef::Draft => None,
         };
-        let Some(prev) = self.rows.get(i) else {
+        let Some(prev) = prev else {
+            self.new_draft();
             return;
         };
         let when = prev.when + 1;
@@ -1314,14 +1317,11 @@ impl App {
                 Key::ArrowLeft => self.step_slot(-1),
                 Key::ArrowRight => self.step_slot(1),
                 Key::Tab => self.step_slot(if mods.shift { -1 } else { 1 }),
-                Key::Enter if mods.command && mods.shift && self.draft.is_none() => {
-                    self.insert_draft(row);
-                }
                 Key::Enter if mods.command => {
                     if self.draft.is_some() {
                         self.commit_draft();
                     } else {
-                        self.new_draft();
+                        self.insert_draft(row);
                     }
                 }
                 Key::Enter | Key::F2 => self.start_edit_at_cursor(None),
@@ -1915,7 +1915,7 @@ impl App {
         if self.draft.is_none() {
             if ui
                 .button("+ New entry")
-                .on_hover_text("Ctrl+Enter")
+                .on_hover_text("at the end, happening as it's added")
                 .clicked()
             {
                 self.new_draft();
@@ -1924,7 +1924,7 @@ impl App {
                 matches!(self.row_ref(self.cursor.row), RowRef::Entry(i) if i < self.rows.len());
             if ui
                 .add_enabled(on_entry, egui::Button::new("+ After this one"))
-                .on_hover_text("Ctrl+Shift+Enter: a new entry right after this one, a second later")
+                .on_hover_text("Ctrl+Enter: a new entry right after this one, a second later")
                 .clicked()
             {
                 self.insert_draft(self.cursor.row);
@@ -2065,8 +2065,8 @@ impl App {
         };
         ui.weak(format!(
             "{count} · Up/Down rows · Left/Right/Tab fields and time · Enter edit · type to replace · \
-             Del remove field · Shift+Del delete entry · Ctrl+Enter new/add entry · \
-             Ctrl+Shift+Enter new entry after this one · \
+             Del remove field · Shift+Del delete entry · \
+             Ctrl+Enter new entry after this one/add it · \
              Ctrl+C/V copy/paste rows · Ctrl+L filter",
         ));
     }

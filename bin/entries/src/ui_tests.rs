@@ -240,8 +240,7 @@ fn inserts_after_an_entry() {
 
     // a second after the entry it's inserted after, unless its time is changed
     ctrl(&mut h, Key::Home);
-    h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::Enter);
-    h.run();
+    ctrl(&mut h, Key::Enter);
     type_text(&mut h, "it");
     keys(&mut h, &[Key::Enter]);
     type_text(&mut h, "Penne");
