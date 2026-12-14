@@ -7,7 +7,7 @@
 //! - the bytes they keep, every so often: each ledger's states and log are measured, and its
 //!   owner charged for them for the time since they were last measured (bytes × seconds).
 //!
-//! Views' fuel and models' tokens are counted where they're spent (see `views` and `jobs`).
+//! Views' fuel and models' tokens are counted where they're spent (see `views` and `programs`).
 
 use crate::{billing::Metric, state::AppState};
 use rigatonn::{LedgerId, MdbxStore, table_sizes};

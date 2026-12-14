@@ -1,5 +1,6 @@
-//! Users' views, at `/v/<id>`: the built-in query view of one of their ledgers, or a wasm
-//! module (a model writes it, see `jobs`). A view is open to anyone, to anyone with its link
+//! Users' views, at `/v/<id>`: the built-in query view of one of their ledgers, one of the
+//! reports a ledger's config names (see `programs`), or a wasm module a model wrote here before
+//! ledgers had programs. A view is open to anyone, to anyone with its link
 //! (`/v/<id>#<token>`), or only to its owner, signed in to the dashboard. What a view burns is
 //! its owner's, and a view whose owner reached their limit answers 402 until they raise it.
 

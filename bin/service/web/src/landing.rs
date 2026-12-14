@@ -46,9 +46,9 @@ pub fn Landing() -> impl IntoView {
                 <article>
                     <h3>"State modules in Rust"</h3>
                     <p>
-                        "Start from a template, paste your own source, or describe what you need "
-                        "and a model writes it, compiles it, and tries it on your entries before "
-                        "it's yours."
+                        "Start from a template or paste your own source, then write its views "
+                        "and reports with a model that edits the files beside you and compiles "
+                        "them before you publish."
                     </p>
                 </article>
                 <article>

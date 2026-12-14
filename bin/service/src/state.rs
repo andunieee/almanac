@@ -1,6 +1,6 @@
 //! What every request and task works with.
 
-use crate::{config::Config, db::Db, jobs::Jobs};
+use crate::{config::Config, db::Db, programs::Programs};
 use rigatonn_serve::{ledgers::Peer, llm::Client, reports::Reports as Views};
 use std::{path::PathBuf, sync::Arc};
 
@@ -13,8 +13,8 @@ pub struct AppState {
     pub llm: Arc<Client>,
     /// what asks Google who signed in
     pub http: reqwest::Client,
-    /// models writing state modules and views
-    pub jobs: Jobs,
+    /// the ledgers' programs as they're being written, and the conversations about them
+    pub programs: Programs,
     /// state modules compiled, by the hash of their source
     pub modules_dir: PathBuf,
     /// the peers to keep connected to, one ticket or node id per line

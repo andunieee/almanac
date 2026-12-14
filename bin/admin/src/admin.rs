@@ -20,7 +20,7 @@ use rigatonn_node::{
 };
 use rigatonn_write::{
     agent::{self, Event},
-    programs::{self, Bench, Files, LANGUAGE, Program},
+    programs::{self, Bench, Files, LANGUAGE, Program, write_draft},
 };
 use std::{
     collections::HashMap,
@@ -670,17 +670,7 @@ impl Admin {
         if let Some(work) = workspaces.get(&ledger.id) {
             return work.clone();
         }
-        let dir = self.drafts(&ledger.id);
-        let kept: Files = std::fs::read_dir(&dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|entry| {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                let text = std::fs::read_to_string(entry.path()).ok()?;
-                Some((name, text))
-            })
-            .collect();
+        let kept = programs::drafts(&self.drafts(&ledger.id));
         let published = published(ledger);
         let files = match () {
             _ if !kept.is_empty() => kept,
@@ -789,88 +779,16 @@ impl Admin {
         work: &Workspace,
     ) -> Result<String, String> {
         let files = lock(&work.files).clone();
-        let config = ledger.config();
-        let built = ledger.modules();
-        if !files.contains_key(&Program::State.file()) {
-            return Err("A ledger needs its state module, state.rs.".into());
-        }
-        let published = published(ledger);
-        // what each program runs now, if it was published as it is
-        let running = |program: &Program| match program {
-            Program::State => Some(config.state),
-            Program::Schema => config.schema,
-            Program::View(name) => config.view(name).map(|m| m.module),
-            Program::Report(name) => config.report(name).map(|m| m.module),
-        };
-        let mut modules = Modules::new();
-        let mut hashes: Vec<(Program, ModuleHash)> = Vec::new();
-        let mut failed = Vec::new();
-        let mut compiled = 0;
-        for name in programs::ordered(&files) {
-            let program = Program::of_file(&name)?;
-            let text = &files[&name];
-            let kept = running(&program)
-                .filter(|hash| published.get(&name) == Some(text) && built.contains_key(hash));
-            if let Some(hash) = kept {
-                hashes.push((program, hash));
-                continue;
-            }
-            match programs::compile(&name, text, &self.sdk).await {
-                Ok(wasm) => {
-                    let hash = ModuleHash::of(&wasm);
-                    modules.insert(hash, wasm);
-                    hashes.push((program, hash));
-                    compiled += 1;
-                }
-                Err(err) => failed.push(format!("{name}: {err}")),
-            }
-        }
-        if !failed.is_empty() {
-            return Err(failed.join("\n\n"));
-        }
-        let mut sources = Vec::new();
-        for file in programs::ordered(&files) {
-            let text = files[&file].clone().into_bytes();
-            let hash = ModuleHash::of(&text);
-            if !built.contains_key(&hash) {
-                modules.insert(hash, text);
-            }
-            sources.push(Source {
-                file,
-                language: LANGUAGE.into(),
-                text: hash,
-            });
-        }
-        let mut next = config.clone();
-        next.views.clear();
-        next.reports.clear();
-        next.schema = None;
-        for (program, hash) in &hashes {
-            match program {
-                Program::State => next.state = *hash,
-                Program::Schema => next.schema = Some(*hash),
-                Program::View(name) => next.views.push(rigatonn::Module {
-                    name: name.clone(),
-                    module: *hash,
-                }),
-                Program::Report(name) => next.reports.push(rigatonn::Module {
-                    name: name.clone(),
-                    module: *hash,
-                }),
-            }
-        }
-        next.sources = sources;
-        if next == config {
+        let Some(publication) =
+            programs::publish(&files, &ledger.config(), &ledger.modules(), &self.sdk).await?
+        else {
             return Ok("It's published as it is already.".into());
-        }
-        let id = ledger.id.to_hex();
+        };
+        let (next, compiled) = (publication.config, publication.compiled);
         // the version is the next one's, whatever the change says
-        let report = self.reconfigure(&id, move |c| *c = next, modules)?;
-        Ok(match (compiled, report.rejected.len()) {
-            (0, 0) => "Published.".to_string(),
-            (n, 0) => format!("Compiled {n} and published."),
-            (_, n) => format!("Published, but {n} of the entries aren't in effect under it."),
-        })
+        let report =
+            self.reconfigure(&ledger.id.to_hex(), move |c| *c = next, publication.modules)?;
+        Ok(programs::published_note(compiled, report.rejected.len()))
     }
 
     // the agent
@@ -900,11 +818,7 @@ impl Admin {
             (chat.history.clone(), chat.id.clone())
         };
         self.changed();
-        let system = format!(
-            "{}\n\n## This ledger\n\nIt's called {}. Its leader publishes the files.",
-            programs::PROMPT,
-            ledger.name()
-        );
+        let system = programs::system(&ledger.name());
         let changed = {
             let (work, admin, id) = (work.clone(), Arc::downgrade(self), ledger.id);
             Arc::new(move |file: &str| {
@@ -935,7 +849,7 @@ impl Admin {
                         kind: LineKind::Step,
                         text,
                     },
-                    Event::Used(_) | Event::Done(_) => return,
+                    Event::Used(_) => return,
                 };
                 lock(&work.chat).lines.push(line);
                 admin.changed();
@@ -1209,34 +1123,9 @@ impl Workspace {
     }
 }
 
-/// The files of a ledger's programs as they're published: the sources its config names, those
-/// that are here. A member that's still fetching one has the others.
+/// The files of a ledger's programs as they're published.
 fn published(ledger: &Ledger<RedbStore>) -> Files {
-    let texts = ledger.modules();
-    ledger
-        .config()
-        .sources
-        .into_iter()
-        .filter_map(|source| {
-            let text = texts.get(&source.text)?;
-            Some((source.file, String::from_utf8_lossy(text).into_owned()))
-        })
-        .collect()
-}
-
-/// Keeps a file being written in `dir`, or forgets it.
-fn write_draft(dir: &Path, file: &str, text: Option<&str>) -> Result<(), String> {
-    // only a program's name, never a path
-    Program::of_file(file)?;
-    let path = dir.join(file);
-    let done = match text {
-        Some(text) => std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&path, text)),
-        None => match std::fs::remove_file(&path) {
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            other => other,
-        },
-    };
-    done.map_err(|e| format!("Couldn't keep {file}: {e}"))
+    programs::published(&ledger.config(), &ledger.modules())
 }
 
 /// Written aside and renamed, readable only by its owner, as it has the keys.

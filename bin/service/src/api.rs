@@ -8,9 +8,9 @@
 use crate::{
     auth::{Caller, caller},
     billing::month_of,
-    db::{Access, ApiKey, View, ViewKind},
-    jobs::{self, Job, Target},
+    db::{Access, ApiKey, UserId, View, ViewKind},
     modules::{self, From},
+    programs::{self, ProgramsView},
     state::AppState,
     views,
 };
@@ -81,9 +81,7 @@ pub async fn found(
 ) -> Result<Json<LedgerOutput>, ApiError> {
     let caller = caller(&state, &method, &headers)?;
     let name = query.name.unwrap_or_default();
-    Ok(Json(
-        jobs::found(&state, &caller, name, wasm.to_vec()).await?,
-    ))
+    Ok(Json(found_for(&state, &caller, name, wasm.to_vec()).await?))
 }
 
 #[derive(Deserialize)]
@@ -133,7 +131,7 @@ pub async fn join(
     caller.may_add()?;
     caller.may_spend(&state)?;
     let id = state.peer.join(&ledger, &request.peer)?;
-    jobs::claim(&state, caller.user.id, &id.to_hex())?;
+    claim(&state, caller.user.id, &id.to_hex())?;
     Ok(Json(json!({})))
 }
 
@@ -245,9 +243,36 @@ pub async fn remove_ledger(
         .map_err(ApiError::internal_anyhow)?
         .map_err(internal)?;
     state.db.remove_ledger(&ledger).map_err(internal)?;
+    state.programs.forget(&ledger);
     state.peer.changed();
     views::keep_used(&state);
     Ok(Json(json!({})))
+}
+
+/// Founds a ledger for the user, running `wasm`.
+async fn found_for(
+    state: &AppState,
+    caller: &Caller,
+    name: String,
+    wasm: Vec<u8>,
+) -> Result<LedgerOutput, ApiError> {
+    caller.may_add()?;
+    caller.may_spend(state)?;
+    let ledger = state.peer.found(name, wasm).await?;
+    claim(state, caller.user.id, &ledger.id)?;
+    Ok(ledger)
+}
+
+/// Makes `ledger` the user's.
+fn claim(state: &AppState, user: UserId, ledger: &str) -> Result<(), ApiError> {
+    if !state
+        .db
+        .claim_ledger(user, ledger)
+        .map_err(ApiError::internal_anyhow)?
+    {
+        return Err(ApiError::forbidden("that ledger is someone else's"));
+    }
+    Ok(())
 }
 
 // the dashboard's
@@ -296,7 +321,7 @@ pub async fn new_ledger(
     let caller = dashboard(&state, &method, &headers)?;
     caller.may_spend(&state)?;
     let made = modules::make(&state, &caller, request.from).await?;
-    let mut ledger = jobs::found(&state, &caller, request.name, made.wasm.clone()).await?;
+    let mut ledger = found_for(&state, &caller, request.name, made.wasm.clone()).await?;
     if let Some(source) = &made.source {
         modules::keep_source(&state, &caller, &made.wasm, source)?;
     }
@@ -314,8 +339,6 @@ pub async fn new_ledger(
 pub struct LedgerDetail {
     #[serde(flatten)]
     ledger: LedgerOutput,
-    /// whether its state module's source is known, to change it
-    source: bool,
     /// the entry its state module halted at, and why
     halted: Option<(String, String)>,
     /// this month, by metric
@@ -340,11 +363,6 @@ pub async fn ledger_detail(
         .ok()
         .flatten()
         .map(|(entry, why)| (entry.to_string(), why));
-    let source = state
-        .db
-        .source(caller.user.id, &found.config().state.to_hex())
-        .map_err(internal)?
-        .is_some();
     let month = month_of(rigatonn::now_secs());
     let usage = state
         .db
@@ -357,49 +375,10 @@ pub async fn ledger_detail(
         .collect();
     Ok(Json(LedgerDetail {
         ledger: output,
-        source,
         halted,
         usage,
         api: format!("{}/api/{ledger}", state.config.public_url()),
     }))
-}
-
-pub async fn state_source(
-    State(state): S,
-    Path(ledger): Path<String>,
-    method: Method,
-    headers: HeaderMap,
-) -> Result<String, ApiError> {
-    let caller = dashboard(&state, &method, &headers)?;
-    modules::source_of(&state, &caller, &From::Ledger(ledger))
-}
-
-#[derive(Deserialize)]
-pub struct StateChange {
-    from: From,
-}
-
-/// Runs another build of a ledger's state module, from a template, another ledger's state module or
-/// source, with the forms that go with it if it has some.
-pub async fn change_state(
-    State(state): S,
-    Path(ledger): Path<String>,
-    method: Method,
-    headers: HeaderMap,
-    Json(request): Json<StateChange>,
-) -> Result<Json<ModuleResponse>, ApiError> {
-    let caller = dashboard(&state, &method, &headers)?;
-    caller.reaches(&state, &ledger, true)?;
-    caller.may_spend(&state)?;
-    let made = modules::make(&state, &caller, request.from).await?;
-    let mut response = state.peer.update_state(&ledger, made.wasm).await?;
-    if let Some(forms) = made.forms {
-        response.version = state
-            .peer
-            .set_module(&ledger, Role::Schema, Some(forms))
-            .await?;
-    }
-    Ok(Json(response))
 }
 
 #[derive(Deserialize)]
@@ -422,54 +401,96 @@ pub async fn compile(
     })))
 }
 
-#[derive(Deserialize)]
-#[serde(tag = "kind", rename_all = "lowercase")]
-pub enum JobRequest {
-    /// a model writes a state module for `target`, changing `from` if it's given
-    State {
-        ask: String,
-        #[serde(default)]
-        from: Option<From>,
-        target: Target,
-    },
-    /// a model writes a view of `ledger`, at `/v/<view>`
-    View {
-        ask: String,
-        ledger: String,
-        view: String,
-    },
-}
+// programs
 
-pub async fn start_job(
+pub async fn programs_view(
     State(state): S,
+    Path(ledger): Path<String>,
     method: Method,
     headers: HeaderMap,
-    Json(request): Json<JobRequest>,
+) -> Result<Json<ProgramsView>, ApiError> {
+    let caller = dashboard(&state, &method, &headers)?;
+    Ok(Json(programs::view(&state, &caller, &ledger)?))
+}
+
+#[derive(Deserialize)]
+pub struct FileText {
+    /// what it has; its program's template for a new file if it's not given
+    #[serde(default)]
+    text: Option<String>,
+}
+
+pub async fn write_file(
+    State(state): S,
+    Path((ledger, file)): Path<(String, String)>,
+    method: Method,
+    headers: HeaderMap,
+    Json(request): Json<FileText>,
 ) -> Result<Json<Value>, ApiError> {
     let caller = dashboard(&state, &method, &headers)?;
-    let id = match request {
-        JobRequest::State { ask, from, target } => {
-            jobs::start_state(&state, &caller, ask, from, target)?
-        }
-        JobRequest::View { ask, ledger, view } => {
-            jobs::start_view(&state, &caller, ask, ledger, view)?
-        }
-    };
-    Ok(Json(json!({ "id": id })))
+    programs::write(&state, &caller, &ledger, &file, request.text)?;
+    Ok(Json(json!({})))
 }
 
-pub async fn job(
+pub async fn delete_file(
     State(state): S,
-    Path(id): Path<String>,
+    Path((ledger, file)): Path<(String, String)>,
     method: Method,
     headers: HeaderMap,
-) -> Result<Json<Job>, ApiError> {
+) -> Result<Json<Value>, ApiError> {
     let caller = dashboard(&state, &method, &headers)?;
-    state
-        .jobs
-        .get(caller.user.id, &id)
-        .map(Json)
-        .ok_or_else(|| ApiError::not_found("no such job"))
+    programs::delete(&state, &caller, &ledger, &file)?;
+    Ok(Json(json!({})))
+}
+
+pub async fn discard(
+    State(state): S,
+    Path(ledger): Path<String>,
+    method: Method,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let caller = dashboard(&state, &method, &headers)?;
+    programs::discard(&state, &caller, &ledger)?;
+    Ok(Json(json!({})))
+}
+
+pub async fn publish(
+    State(state): S,
+    Path(ledger): Path<String>,
+    method: Method,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let caller = dashboard(&state, &method, &headers)?;
+    let done = programs::publish(&state, &caller, &ledger).await?;
+    Ok(Json(json!({ "done": done })))
+}
+
+#[derive(Deserialize)]
+pub struct Said {
+    said: String,
+}
+
+pub async fn ask(
+    State(state): S,
+    Path(ledger): Path<String>,
+    method: Method,
+    headers: HeaderMap,
+    Json(request): Json<Said>,
+) -> Result<Json<Value>, ApiError> {
+    let caller = dashboard(&state, &method, &headers)?;
+    programs::ask(&state, &caller, &ledger, &request.said)?;
+    Ok(Json(json!({})))
+}
+
+pub async fn forget_chat(
+    State(state): S,
+    Path(ledger): Path<String>,
+    method: Method,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let caller = dashboard(&state, &method, &headers)?;
+    programs::forget_chat(&state, &caller, &ledger)?;
+    Ok(Json(json!({})))
 }
 
 // views

@@ -1,14 +1,14 @@
-//! One ledger: its state module (and changing it), its entries (and adding some), its state, its
+//! One ledger: its entries (and adding some), its state, its programs (and writing them), its
 //! settings, and how to reach it over HTTP.
 
-use crate::{Problem, api, encode, job::JobProgress, shell::Shell, short, when};
+use crate::{Problem, api, encode, programs::Programs, shell::Shell, short, when};
 use leptos::{prelude::*, task::spawn_local};
 use leptos_router::hooks::{use_navigate, use_params_map};
 use serde_json::{Map, Value, json};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
-    StateModule,
+    Programs,
     Entries,
     State,
     Settings,
@@ -50,14 +50,14 @@ pub fn Ledger() -> impl IntoView {
                         <nav class="tabs">
                             {tab_button(Tab::Entries, "Entries")}
                             {tab_button(Tab::State, "State")}
-                            {tab_button(Tab::StateModule, "State module")}
+                            {tab_button(Tab::Programs, "Programs")}
                             {tab_button(Tab::Settings, "Settings")}
                             {tab_button(Tab::Api, "API")}
                         </nav>
                         {move || match tab.get() {
                             Tab::Entries => view! { <Entries detail=detail.get_value()/> }.into_any(),
                             Tab::State => view! { <State ledger=detail.with_value(|d| d.ledger.clone())/> }.into_any(),
-                            Tab::StateModule => view! { <StateModule detail=detail.get_value() reload=reload/> }.into_any(),
+                            Tab::Programs => view! { <Programs ledger=detail.with_value(|d| d.ledger.clone()) reload=reload/> }.into_any(),
                             Tab::Settings => view! { <Settings ledger=detail.with_value(|d| d.ledger.clone()) reload=reload/> }.into_any(),
                             Tab::Api => view! { <Api detail=detail.get_value()/> }.into_any(),
                         }}
@@ -308,137 +308,7 @@ fn State(ledger: api::Ledger) -> impl IntoView {
     }
 }
 
-/// What's being done to the state module.
-#[derive(Clone, Copy, PartialEq)]
-enum Doing {
-    Nothing,
-    Source,
-    Ask,
-    Template,
-}
-
-#[component]
-fn StateModule(detail: api::LedgerDetail, reload: RwSignal<u32>) -> impl IntoView {
-    let info = LocalResource::new(|| api::get::<api::Info>("/app/api/info"));
-    let templates = move || {
-        info.get()
-            .and_then(Result::ok)
-            .map(|i| i.templates)
-            .unwrap_or_default()
-    };
-    let models = move || info.get().and_then(Result::ok).is_some_and(|i| i.models);
-    let ledger = detail.ledger.clone();
-    let id = StoredValue::new(ledger.id.clone());
-    let doing = RwSignal::new(Doing::Nothing);
-    let source = RwSignal::new(String::new());
-    let ask = RwSignal::new(String::new());
-    let template = RwSignal::new("counter".to_string());
-    let error = RwSignal::new(None::<String>);
-    let busy = RwSignal::new(false);
-    let job = RwSignal::new(None::<String>);
-    let has_source = detail.source;
-
-    let edit = move |_| {
-        error.set(None);
-        spawn_local(async move {
-            let url = format!("/app/api/ledgers/{}/modules/state/source", id.get_value());
-            match api::get_text(&url).await {
-                Ok(text) => {
-                    source.set(text);
-                    doing.set(Doing::Source);
-                }
-                Err(err) => error.set(Some(err)),
-            }
-        });
-    };
-    // runs another build of the state module, from what `from` says
-    let rebuild = move |from: Value| {
-        busy.set(true);
-        error.set(None);
-        spawn_local(async move {
-            let url = format!("/app/api/ledgers/{}/modules/state", id.get_value());
-            match api::put::<Value>(&url, &json!({ "from": from })).await {
-                Ok(_) => {
-                    doing.set(Doing::Nothing);
-                    reload.update(|n| *n += 1);
-                }
-                Err(err) => error.set(Some(err)),
-            }
-            busy.set(false);
-        });
-    };
-    let start_job = move |_| {
-        busy.set(true);
-        error.set(None);
-        spawn_local(async move {
-            let ledger = id.get_value();
-            let from = if has_source {
-                json!({ "ledger": ledger })
-            } else {
-                Value::Null
-            };
-            let body = json!({
-                "kind": "state",
-                "ask": ask.get_untracked(),
-                "from": from,
-                "target": { "state": ledger },
-            });
-            match api::post::<Value>("/app/api/jobs", &body).await {
-                Ok(started) => job.set(started["id"].as_str().map(String::from)),
-                Err(err) => error.set(Some(err)),
-            }
-            busy.set(false);
-        });
-    };
-
-    let actions = move || {
-        match doing.get() {
-        Doing::Nothing => ().into_any(),
-        Doing::Source => view! {
-            <textarea class="code" rows="24" spellcheck="false" prop:value=move || source.get() on:input=move |e| source.set(event_target_value(&e))></textarea>
-            <p><button disabled=move || busy.get() on:click=move |_| rebuild(json!({ "source": source.get_untracked() }))>"Compile and run it"</button></p>
-        }.into_any(),
-        Doing::Ask => view! {
-            <label>"What should change?"
-                <textarea rows="4" prop:value=move || ask.get() on:input=move |e| ask.set(event_target_value(&e))></textarea>
-            </label>
-            <p><button disabled=move || busy.get() || job.get().is_some() on:click=start_job>"Write it"</button></p>
-        }.into_any(),
-        Doing::Template => view! {
-            <div class="row">
-                <select on:change=move |e| template.set(event_target_value(&e))>
-                    {templates().into_iter().map(|t| view! { <option value=t.id>{t.name}</option> }).collect_view()}
-                </select>
-                <button disabled=move || busy.get() on:click=move |_| rebuild(json!({ "template": template.get_untracked() }))>"Run it"</button>
-            </div>
-        }.into_any(),
-    }
-    };
-
-    view! {
-        <section class="panel">
-            <p class="muted small">"A new build of the state module rebuilds the state from every entry. Entries it now skips are reported."</p>
-            <article class="module">
-                <header>
-                    <h3>"Its state module"</h3>
-                    <span class="mono muted small" title=ledger.state.clone()>"module "{short(&ledger.state)}</span>
-                </header>
-                <div class="row">
-                    {has_source.then(|| view! { <button class="plain" on:click=edit>"Edit its source"</button> })}
-                    <Show when=models>
-                        <button class="plain" on:click=move |_| doing.set(Doing::Ask)>"Change it with a model"</button>
-                    </Show>
-                    <button class="plain" on:click=move |_| doing.set(Doing::Template)>"Replace with a template"</button>
-                </div>
-                {actions}
-            </article>
-            <Problem error=error/>
-            <JobProgress id=job done=Callback::new(move |_| { job.set(None); doing.set(Doing::Nothing); reload.update(|n| *n += 1); })/>
-        </section>
-    }
-}
-
-fn confirm(question: &str) -> bool {
+pub(crate) fn confirm(question: &str) -> bool {
     web_sys::window()
         .and_then(|w| w.confirm_with_message(question).ok())
         .unwrap_or(false)

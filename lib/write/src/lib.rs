@@ -1,31 +1,26 @@
 //! Ledgers' modules written as one file of Rust each: [`compile`] turns one into a wasm module, in
-//! a sandbox, and [`agent`] has a model work with tools until it's done. The hosted service has
-//! models write two kinds with tools to read the ledger, compile what they write and try it on
-//! the ledger's data:
-//!
-//! - [`states`]: state modules, for a new ledger or a change to one's;
-//! - [`reports`]: reports, which answer HTTP with what the ledger holds (pages, files).
-//!
-//! [`programs`] are all of a ledger's programs as files, which its config keeps the sources of,
-//! and which a model edits in a conversation with whoever leads the ledger, in the admin app.
+//! a sandbox, and [`agent`] has a model work with tools in a conversation. [`programs`] are all
+//! of a ledger's programs as files, which its config keeps the sources of, and which a model
+//! edits with whoever leads the ledger, in the admin app and on the hosted service, with tools
+//! to read the ledger and compile what it writes. [`states`] tries a state module out on
+//! entries.
 
 pub mod agent;
 pub mod compile;
 pub mod programs;
-pub mod reports;
 #[cfg(target_os = "linux")]
 mod sandbox;
 pub mod states;
 
 pub use rigatonn_llm as llm;
 
-use agent::{Tooled, blocking};
+use agent::blocking;
 use llm::Tool;
 use rigatonn::Store;
 use rigatonn_common::report::EntriesQuery;
 use rigatonn_node::Ledger;
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, path::Path, sync::Arc};
+use std::{path::Path, sync::Arc};
 
 /// A store of ledgers the writers can work on, from the threads they work on.
 pub trait LedgerStore: Store + Send + Sync + 'static {}
@@ -57,52 +52,6 @@ pub async fn compile_source(source: &str, sdk: &Path) -> Result<Vec<u8>, String>
         compile::module(&source, &toolchain).map_err(|e| e.to_string())
     })
     .await
-}
-
-/// What the model has written so far: the source it compiled last, and what it compiled to.
-#[derive(Default)]
-pub(crate) struct Draft {
-    pub source: String,
-    pub wasm: Option<Vec<u8>>,
-}
-
-impl Draft {
-    /// Compiles `source`, keeping it, and what it compiled to if it did.
-    pub async fn compile(&mut self, source: String, sdk: &Path) -> Result<Tooled, String> {
-        let compiled = compile_source(&source, sdk).await;
-        self.source = source;
-        match compiled {
-            Ok(wasm) => {
-                let size = wasm.len();
-                self.wasm = Some(wasm);
-                Ok(Tooled::Said(format!("It compiled ({} KiB).", size / 1024)))
-            }
-            Err(err) => {
-                self.wasm = None;
-                Err(err)
-            }
-        }
-    }
-
-    /// What it compiled to last.
-    pub fn wasm(&self) -> Result<Vec<u8>, String> {
-        self.wasm
-            .clone()
-            .ok_or_else(|| "Nothing compiled yet: compile it first.".into())
-    }
-}
-
-/// The tool that compiles the draft, described as `description` says.
-pub(crate) fn compile_tool(description: &'static str) -> Tool {
-    Tool {
-        name: "compile",
-        description,
-        parameters: json!({
-            "type": "object",
-            "properties": { "source": { "type": "string" } },
-            "required": ["source"],
-        }),
-    }
 }
 
 /// The tools that read the ledger: its state, and its entries.
@@ -138,7 +87,7 @@ pub(crate) async fn read<S: LedgerStore>(
     ledger: &Arc<Ledger<S>>,
     name: &str,
     args: &Value,
-) -> Option<Result<Tooled, String>> {
+) -> Option<Result<String, String>> {
     let ledger = ledger.clone();
     Some(match name {
         "read_state" => {
@@ -147,7 +96,7 @@ pub(crate) async fn read<S: LedgerStore>(
                 ledger
                     .env()
                     .state_json(&path)
-                    .map(|v| Tooled::Said(serde_json::to_string_pretty(&v).unwrap_or_default()))
+                    .map(|v| serde_json::to_string_pretty(&v).unwrap_or_default())
                     .map_err(|e| e.to_string())
             })
             .await
@@ -171,9 +120,7 @@ pub(crate) async fn read<S: LedgerStore>(
                     .into_iter()
                     .map(rigatonn_common::entry::entry_to_json)
                     .collect();
-                Ok(Tooled::Said(
-                    serde_json::to_string_pretty(&json).unwrap_or_default(),
-                ))
+                Ok(serde_json::to_string_pretty(&json).unwrap_or_default())
             })
             .await
         }
@@ -191,21 +138,4 @@ pub(crate) fn read_step(name: &str, args: &Value) -> Option<String> {
         "list_entries" => Some("Listed entries".to_string()),
         _ => None,
     }
-}
-
-/// A JSON object of settings, as strings.
-pub(crate) fn params(value: &Value) -> BTreeMap<String, String> {
-    value
-        .as_object()
-        .into_iter()
-        .flatten()
-        .map(|(k, v)| {
-            (
-                k.clone(),
-                v.as_str()
-                    .map(String::from)
-                    .unwrap_or_else(|| v.to_string()),
-            )
-        })
-        .collect()
 }

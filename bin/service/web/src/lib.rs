@@ -1,6 +1,6 @@
 //! The service's pages: the landing page, signing up and in, and the dashboard, where users
-//! make ledgers and state modules, add entries, read states, publish views, make API keys and see
-//! what they spend. It talks to the service's JSON API, same origin.
+//! make ledgers and write their programs (with a model, if they like), add entries, read states,
+//! publish views, make API keys and see what they spend. It talks to the service's JSON API, same origin.
 
 use leptos::prelude::*;
 use leptos_router::{
@@ -11,12 +11,12 @@ use wasm_bindgen::prelude::wasm_bindgen;
 
 mod account;
 mod api;
-mod job;
 mod keys;
 mod landing;
 mod ledger;
 mod ledgers;
 mod new_ledger;
+mod programs;
 mod shell;
 mod usage;
 mod views;

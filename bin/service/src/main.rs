@@ -1,9 +1,9 @@
 //! A hosted Rigatonn peer: it holds ledgers for many users, syncing them with their members
 //! over iroh as any peer does. Its users make ledgers in a web dashboard (from templates, copies
-//! of their state modules, their own source, or a model writing one), publish views of them, and
-//! reach them with the Rigatonn server's HTTP API, with their own keys. They pay for what their
-//! state modules and views burn, what their ledgers keep, and what models write for them (see
-//! `billing`), up to a limit they set.
+//! of their state modules, or their own source), write their programs there with a model (see
+//! `programs`), publish views of them, and reach them with the Rigatonn server's HTTP API, with
+//! their own keys. They pay for what their state modules and views burn, what their ledgers keep,
+//! and what models write for them (see `billing`), up to a limit they set.
 
 use axum::{
     Router,
@@ -21,9 +21,9 @@ mod billing;
 mod config;
 mod db;
 mod google;
-mod jobs;
 mod meter;
 mod modules;
+mod programs;
 mod state;
 mod views;
 mod web;
@@ -85,7 +85,7 @@ fn start(config: config::Config) -> anyhow::Result<Arc<AppState>> {
         views: Arc::new(Views::new(&data_dir.join("views"))?),
         llm: Arc::new(Client::new("rigatonn-service")),
         http: google::http_client(),
-        jobs: jobs::Jobs::default(),
+        programs: programs::Programs::new(data_dir.join("drafts")),
         modules_dir,
         peers_path: data_dir.join("peers"),
         config,
@@ -146,17 +146,27 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/app/api/templates/{id}", get(api::template_source))
         .route("/app/api/ledgers", post(api::new_ledger))
         .route("/app/api/ledgers/{ledger}", get(api::ledger_detail))
-        .route(
-            "/app/api/ledgers/{ledger}/modules/state",
-            put(api::change_state),
-        )
-        .route(
-            "/app/api/ledgers/{ledger}/modules/state/source",
-            get(api::state_source),
-        )
         .route("/app/api/compile", post(api::compile))
-        .route("/app/api/jobs", post(api::start_job))
-        .route("/app/api/jobs/{id}", get(api::job))
+        .route(
+            "/app/api/ledgers/{ledger}/programs",
+            get(api::programs_view),
+        )
+        .route(
+            "/app/api/ledgers/{ledger}/programs/files/{file}",
+            put(api::write_file).delete(api::delete_file),
+        )
+        .route(
+            "/app/api/ledgers/{ledger}/programs/discard",
+            post(api::discard),
+        )
+        .route(
+            "/app/api/ledgers/{ledger}/programs/publish",
+            post(api::publish),
+        )
+        .route(
+            "/app/api/ledgers/{ledger}/programs/chat",
+            post(api::ask).delete(api::forget_chat),
+        )
         .route("/app/api/views", get(api::list_views).put(api::put_view))
         .route(
             "/app/api/views/{id}",

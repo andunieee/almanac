@@ -151,29 +151,6 @@ pub async fn make(state: &AppState, caller: &Caller, from: From) -> Result<Made,
     }
 }
 
-/// The source `from` says, if it's known.
-pub fn source_of(state: &AppState, caller: &Caller, from: &From) -> Result<String, ApiError> {
-    match from {
-        From::Template(id) => template(id)
-            .map(|t| t.source.to_string())
-            .ok_or_else(|| ApiError::not_found("no such template")),
-        From::Ledger(ledger) => {
-            caller.reaches(state, ledger, false)?;
-            let module = state.peer.ledger(ledger)?.config().state;
-            state
-                .db
-                .source(caller.user.id, &module.to_hex())
-                .map_err(ApiError::internal_anyhow)?
-                .ok_or_else(|| {
-                    ApiError::not_found(
-                        "that state module wasn't compiled here: its source isn't known",
-                    )
-                })
-        }
-        From::Source(source) => Ok(source.clone()),
-    }
-}
-
 /// `source`, compiled: from the ones compiled before if it was, by rustc otherwise (which is
 /// charged). Its source is kept for the user, by its module.
 pub async fn compiled(

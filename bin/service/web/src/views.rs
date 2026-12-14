@@ -1,8 +1,8 @@
 //! The user's views: pages at `/v/<id>` publishing what a ledger holds. The query view browses
-//! its state and entries; a ledger may name views of its own, which its leader keeps; a model
-//! writes others from what the user describes.
+//! its state and entries; a ledger may name views of its own, which its leader keeps (and a
+//! model writes with them, in the ledger's programs).
 
-use crate::{Problem, api, copy, job::JobProgress, origin, shell::Shell};
+use crate::{Problem, api, copy, origin, shell::Shell};
 use leptos::{prelude::*, task::spawn_local};
 use serde_json::{Value, json};
 
@@ -14,8 +14,6 @@ pub fn Views() -> impl IntoView {
         api::get::<Vec<api::View>>("/app/api/views")
     });
     let ledgers = LocalResource::new(|| api::get::<Vec<api::Ledger>>("/api/ledgers"));
-    let info = LocalResource::new(|| api::get::<api::Info>("/app/api/info"));
-    let models = move || info.get().and_then(Result::ok).is_some_and(|i| i.models);
     let ledger_name = move |id: &str| {
         ledgers
             .get()
@@ -26,7 +24,6 @@ pub fn Views() -> impl IntoView {
 
     let address = RwSignal::new(String::new());
     let ledger = RwSignal::new(String::new());
-    let ask = RwSignal::new(String::new());
     let kind = RwSignal::new("query".to_string());
     // one of the ledger's views, for a view of that kind
     let ledger_view = RwSignal::new(String::new());
@@ -40,7 +37,6 @@ pub fn Views() -> impl IntoView {
     };
     let error = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);
-    let job = RwSignal::new(None::<String>);
     Effect::new(move |_| {
         if let Some(Ok(ledgers)) = ledgers.get()
             && ledger.get_untracked().is_empty()
@@ -55,28 +51,16 @@ pub fn Views() -> impl IntoView {
         busy.set(true);
         error.set(None);
         spawn_local(async move {
-            let result = if kind.get_untracked() != "model" {
-                let of_ledger = (kind.get_untracked() == "ledger").then(|| ledger_view.get_untracked());
-                let body = json!({
-                    "id": address.get_untracked(),
-                    "ledger": ledger.get_untracked(),
-                    "ledger_view": of_ledger,
-                    "access": "private",
-                });
-                api::put::<Value>("/app/api/views", &body)
-                    .await
-                    .map(|_| reload.update(|n| *n += 1))
-            } else {
-                let body = json!({
-                    "kind": "view",
-                    "ask": ask.get_untracked(),
-                    "ledger": ledger.get_untracked(),
-                    "view": address.get_untracked(),
-                });
-                api::post::<Value>("/app/api/jobs", &body)
-                    .await
-                    .map(|started| job.set(started["id"].as_str().map(String::from)))
-            };
+            let of_ledger = (kind.get_untracked() == "ledger").then(|| ledger_view.get_untracked());
+            let body = json!({
+                "id": address.get_untracked(),
+                "ledger": ledger.get_untracked(),
+                "ledger_view": of_ledger,
+                "access": "private",
+            });
+            let result = api::put::<Value>("/app/api/views", &body)
+                .await
+                .map(|_| reload.update(|n| *n += 1));
             if let Err(err) = result {
                 error.set(Some(err));
             }
@@ -193,9 +177,6 @@ pub fn Views() -> impl IntoView {
                         <Show when=move || !ledger_views().is_empty()>
                             <label class="check"><input type="radio" name="kind" on:change=move |_| kind.set("ledger".into())/>"One of the ledger's own views"</label>
                         </Show>
-                        <Show when=models>
-                            <label class="check"><input type="radio" name="kind" on:change=move |_| kind.set("model".into())/>"One a model writes"</label>
-                        </Show>
                     </div>
                     <Show when=move || kind.get() == "ledger">
                         <label>"Which"
@@ -209,17 +190,10 @@ pub fn Views() -> impl IntoView {
                             </select>
                         </label>
                     </Show>
-                    <Show when=move || kind.get() == "model">
-                        <label>"What should it show?"
-                            <textarea rows="4" placeholder="A monthly report of what each of us spent, by category, as a table and a bar chart."
-                                prop:value=move || ask.get() on:input=move |e| ask.set(event_target_value(&e))></textarea>
-                        </label>
-                    </Show>
                     <Problem error=error/>
-                    <button type="submit" disabled=move || busy.get() || job.get().is_some()>"Make it"</button>
+                    <button type="submit" disabled=move || busy.get()>"Make it"</button>
                     <p class="muted small">"New views are open to you only, until you say otherwise."</p>
                 </form>
-                <JobProgress id=job done=Callback::new(move |_| { job.set(None); reload.update(|n| *n += 1); })/>
             </section>
         </Shell>
     }

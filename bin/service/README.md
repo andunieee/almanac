@@ -2,9 +2,10 @@
 
 A hosted [Rigatonn](../../README.md) peer: it holds ledgers for many users and syncs them with their
 members over iroh, like any peer. Users sign up in a web dashboard, make ledgers (from a
-template, a copy of another of their ledgers' state module, Rust they write, or a model writing one
-from a description), add entries, read states, publish views, and reach their ledgers with the
-Rigatonn server's HTTP API using API keys they scope. They pay for what they use, by the month.
+template, a copy of another of their ledgers' state module, or Rust they write), write their
+programs (state module, schema, views and reports) as the admin app does, with a model in a
+conversation beside the files, add entries, read states, publish views, and reach their ledgers
+with the Rigatonn server's HTTP API using API keys they scope. They pay for what they use, by the month.
 
 | path          | what it is                                                                     |
 | ---           | ---                                                                            |
@@ -25,8 +26,8 @@ just run-service   # on http://127.0.0.1:7400, with its data in ./data
 ```
 
 It's set up with environment variables (see `src/config.rs`): `RIGATONN_SERVICE_HOST`, `_PORT`,
-`_DATA_DIR`, `_PUBLIC_URL`, `_SDK`, `_OPEN_SIGNUP` and `_INVITES`. A model writes state modules and
-views once one is set up: `RIGATONN_SERVICE_LLM_PROVIDER` (`anthropic`, `openai`…), `_LLM_API_KEY`
+`_DATA_DIR`, `_PUBLIC_URL`, `_SDK`, `_OPEN_SIGNUP` and `_INVITES`. A model writes ledgers' programs
+with their users once one is set up: `RIGATONN_SERVICE_LLM_PROVIDER` (`anthropic`, `openai`…), `_LLM_API_KEY`
 and `_LLM_MODEL`.
 
 An account is a secret, which its user signs in with and which only its hash is kept of. They
@@ -40,10 +41,10 @@ signed-in user may link one to theirs.
 Prices are `RIGATONN_SERVICE_PRICE_<NAME>`, in US dollars (see `src/billing.rs`):
 
 - `COMPUTE`: per billion fuel burned by their state modules (on every entry, however it arrived,
-  replays included), views, and state modules tried while a model wrote them;
+  replays included) and views;
 - `STATE` and `LOG`: per GB-month of states and of entries kept, measured every
   `RIGATONN_SERVICE_METER_STORAGE_EVERY` seconds;
-- `COMPILE`: per state module or view compiled;
+- `COMPILE`: per program compiled, by them, a model, or publishing;
 - `LLM_INPUT` and `LLM_OUTPUT`: per million tokens models read and write for them;
 - `FREE`: a credit off every month; `DEFAULT_LIMIT`: a new user's monthly limit.
 

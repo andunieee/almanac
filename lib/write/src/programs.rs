@@ -1,21 +1,21 @@
 //! A ledger's programs as the files of Rust its config keeps the sources of (see
 //! [`rigatonn::Source`]): `state.rs`, `schema.rs`, `view_<name>.rs` and `report_<name>.rs`. A new
 //! ledger starts from templates of them, and a model edits them all at once, in a conversation
-//! with whoever leads the ledger, with tools to read, write and compile them ([`Bench`]).
+//! with whoever leads the ledger, with tools to read, write and compile them ([`Bench`]). Kept
+//! aside while they're written ([`write_draft`]), they're published as a new config
+//! ([`publish`]).
 
 use crate::{
-    LedgerStore,
-    agent::{self, Tooled},
-    compile_source, first_error,
+    LedgerStore, agent, compile_source, first_error,
     llm::{Call, Tool},
     read, read_step, reading_tools,
 };
-use rigatonn::Role;
+use rigatonn::{Config, ModuleHash, Modules, Role, Source};
 use rigatonn_node::Ledger;
 use serde_json::json;
 use std::{
     collections::BTreeMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 
@@ -24,6 +24,11 @@ pub const LANGUAGE: &str = "rust";
 
 /// What the model is told about the programs, and its tools.
 pub const PROMPT: &str = include_str!("programs_prompt.md");
+
+/// What the model is told in a conversation about the programs of the ledger called `name`.
+pub fn system(name: &str) -> String {
+    format!("{PROMPT}\n\n## This ledger\n\nIt's called {name}. Its leader publishes the files.")
+}
 
 /// The files of a ledger's programs, by name, with their sources.
 pub type Files = BTreeMap<String, String>;
@@ -138,9 +143,159 @@ pub fn ordered(files: &Files) -> Vec<String> {
 }
 
 /// Compiles the program `file`, which must be one, from `source`.
-pub async fn compile(file: &str, source: &str, sdk: &std::path::Path) -> Result<Vec<u8>, String> {
+pub async fn compile(file: &str, source: &str, sdk: &Path) -> Result<Vec<u8>, String> {
     Program::of_file(file)?;
     compile_source(source, sdk).await
+}
+
+/// The files of a ledger's programs as they're published: the sources `config` names, those
+/// that are among `modules`. A member that's still fetching one has the others.
+pub fn published(config: &Config, modules: &Modules) -> Files {
+    config
+        .sources
+        .iter()
+        .filter_map(|source| {
+            let text = modules.get(&source.text)?;
+            Some((
+                source.file.clone(),
+                String::from_utf8_lossy(text).into_owned(),
+            ))
+        })
+        .collect()
+}
+
+/// What publishing files comes to: the config that names what they compiled to, with their
+/// sources, and the modules it needs that the ledger doesn't have.
+pub struct Publication {
+    pub config: Config,
+    pub modules: Modules,
+    /// how many programs were compiled, those that changed
+    pub compiled: usize,
+}
+
+/// Compiles what changed of `files`, the programs of a ledger whose config is `config` and which
+/// has `built`, for a new config to name them, with their sources. `None` if it would be
+/// `config` as it is.
+pub async fn publish(
+    files: &Files,
+    config: &Config,
+    built: &Modules,
+    sdk: &Path,
+) -> Result<Option<Publication>, String> {
+    if !files.contains_key(&Program::State.file()) {
+        return Err("A ledger needs its state module, state.rs.".into());
+    }
+    let published = published(config, built);
+    // what each program runs now, if it was published as it is
+    let running = |program: &Program| match program {
+        Program::State => Some(config.state),
+        Program::Schema => config.schema,
+        Program::View(name) => config.view(name).map(|m| m.module),
+        Program::Report(name) => config.report(name).map(|m| m.module),
+    };
+    let mut modules = Modules::new();
+    let mut hashes: Vec<(Program, ModuleHash)> = Vec::new();
+    let mut failed = Vec::new();
+    let mut compiled = 0;
+    for name in ordered(files) {
+        let program = Program::of_file(&name)?;
+        let text = &files[&name];
+        let kept = running(&program)
+            .filter(|hash| published.get(&name) == Some(text) && built.contains_key(hash));
+        if let Some(hash) = kept {
+            hashes.push((program, hash));
+            continue;
+        }
+        match compile(&name, text, sdk).await {
+            Ok(wasm) => {
+                let hash = ModuleHash::of(&wasm);
+                modules.insert(hash, wasm);
+                hashes.push((program, hash));
+                compiled += 1;
+            }
+            Err(err) => failed.push(format!("{name}: {err}")),
+        }
+    }
+    if !failed.is_empty() {
+        return Err(failed.join("\n\n"));
+    }
+    let mut sources = Vec::new();
+    for file in ordered(files) {
+        let text = files[&file].clone().into_bytes();
+        let hash = ModuleHash::of(&text);
+        if !built.contains_key(&hash) {
+            modules.insert(hash, text);
+        }
+        sources.push(Source {
+            file,
+            language: LANGUAGE.into(),
+            text: hash,
+        });
+    }
+    let mut next = config.clone();
+    next.views.clear();
+    next.reports.clear();
+    next.schema = None;
+    for (program, hash) in &hashes {
+        match program {
+            Program::State => next.state = *hash,
+            Program::Schema => next.schema = Some(*hash),
+            Program::View(name) => next.views.push(rigatonn::Module {
+                name: name.clone(),
+                module: *hash,
+            }),
+            Program::Report(name) => next.reports.push(rigatonn::Module {
+                name: name.clone(),
+                module: *hash,
+            }),
+        }
+    }
+    next.sources = sources;
+    Ok((next != *config).then_some(Publication {
+        config: next,
+        modules,
+        compiled,
+    }))
+}
+
+/// What a publication came to, for whoever published it: `rejected` entries aren't in effect
+/// under it.
+pub fn published_note(compiled: usize, rejected: usize) -> String {
+    match (compiled, rejected) {
+        (0, 0) => "Published.".to_string(),
+        (n, 0) => format!("Compiled {n} and published."),
+        (_, n) => format!("Published, but {n} of the entries aren't in effect under it."),
+    }
+}
+
+/// The files being written that are kept in `dir`.
+pub fn drafts(dir: &Path) -> Files {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            Program::of_file(&name).ok()?;
+            let text = std::fs::read_to_string(entry.path()).ok()?;
+            Some((name, text))
+        })
+        .collect()
+}
+
+/// Keeps a file being written in `dir`, or forgets it.
+pub fn write_draft(dir: &Path, file: &str, text: Option<&str>) -> Result<(), String> {
+    // only a program's name, never a path
+    Program::of_file(file)?;
+    let path = dir.join(file);
+    let done = match text {
+        Some(text) => std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&path, text)),
+        None => match std::fs::remove_file(&path) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            other => other,
+        },
+    };
+    done.map_err(|e| format!("Couldn't keep {file}: {e}"))
 }
 
 /// What a model works on: a ledger's files (shared with whoever shows them), and the ledger, to
@@ -235,7 +390,7 @@ impl<S: LedgerStore> agent::Tools for Bench<S> {
         tools
     }
 
-    async fn call(&mut self, call: &Call) -> Result<Tooled, String> {
+    async fn call(&mut self, call: &Call) -> Result<String, String> {
         let args = &call.arguments;
         let file = args["file"].as_str().unwrap_or_default().trim();
         match call.name.as_str() {
@@ -245,10 +400,10 @@ impl<S: LedgerStore> agent::Tools for Bench<S> {
                     .into_iter()
                     .map(|f| format!("{f} ({} lines)", files[&f].lines().count()))
                     .collect();
-                Ok(Tooled::Said(match list.is_empty() {
+                Ok(match list.is_empty() {
                     true => "There are no files.".into(),
                     false => list.join("\n"),
-                }))
+                })
             }
             "read_file" => {
                 let source = self.source(file)?;
@@ -257,12 +412,12 @@ impl<S: LedgerStore> agent::Tools for Bench<S> {
                     .enumerate()
                     .map(|(i, line)| format!("{:>4}  {line}", i + 1))
                     .collect();
-                Ok(Tooled::Said(numbered.join("\n")))
+                Ok(numbered.join("\n"))
             }
             "write_file" => {
                 let text = args["text"].as_str().ok_or("Give the file's text.")?;
                 self.write(file, text.to_string())?;
-                Ok(Tooled::Said(format!("Wrote {file}.")))
+                Ok(format!("Wrote {file}."))
             }
             "edit_file" => {
                 let (old, new) = (
@@ -277,7 +432,7 @@ impl<S: LedgerStore> agent::Tools for Bench<S> {
                     )),
                     1 => {
                         self.write(file, source.replacen(old, new, 1))?;
-                        Ok(Tooled::Said(format!("Changed {file}.")))
+                        Ok(format!("Changed {file}."))
                     }
                     n => Err(format!(
                         "{file} has that {n} times: give more of it, for it to be there once."
@@ -292,15 +447,12 @@ impl<S: LedgerStore> agent::Tools for Bench<S> {
                     .remove(file)
                     .ok_or_else(|| format!("There's no {file}."))?;
                 (self.changed)(file);
-                Ok(Tooled::Said(format!("Deleted {file}.")))
+                Ok(format!("Deleted {file}."))
             }
             "compile" => {
                 let source = self.source(file)?;
                 let wasm = compile(file, &source, &self.sdk).await?;
-                Ok(Tooled::Said(format!(
-                    "{file} compiled ({} KiB).",
-                    wasm.len() / 1024
-                )))
+                Ok(format!("{file} compiled ({} KiB).", wasm.len() / 1024))
             }
             name => match &self.ledger {
                 Some(ledger) => match read(ledger, name, args).await {
@@ -328,10 +480,6 @@ impl<S: LedgerStore> agent::Tools for Bench<S> {
             "compile" => format!("Compiled {file}"),
             name => read_step(name, &call.arguments).unwrap_or_else(|| format!("Used {name}")),
         }
-    }
-
-    fn unfinished(&self) -> String {
-        String::new()
     }
 }
 

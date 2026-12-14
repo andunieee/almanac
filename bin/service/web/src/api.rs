@@ -83,7 +83,7 @@ pub struct Info {
     pub public_url: String,
     pub prices: Prices,
     pub templates: Vec<Template>,
-    /// whether a model can write state modules and views
+    /// whether a model can write programs
     pub models: bool,
     pub open_signup: bool,
     /// whether one may sign in with Google
@@ -143,8 +143,6 @@ pub struct Member {
 pub struct LedgerDetail {
     #[serde(flatten)]
     pub ledger: Ledger,
-    /// whether its state module's source is known, to change it
-    pub source: bool,
     /// the entry its state module halted at, and why
     pub halted: Option<(String, String)>,
     pub usage: BTreeMap<String, i64>,
@@ -186,26 +184,35 @@ pub struct KeyForm {
     pub choices: Option<Vec<Value>>,
 }
 
+/// A ledger's programs: their files as they're being written, and the conversation with the
+/// model about them.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct Job {
-    pub id: String,
-    pub kind: String,
-    pub ask: String,
-    pub events: Vec<Step>,
-    pub done: Option<Outcome>,
+pub struct Programs {
+    pub files: Vec<ProgramFile>,
+    pub chat: Vec<ChatLine>,
+    /// the model is answering
+    pub busy: bool,
+    pub publishing: bool,
+    /// what came of publishing them last
+    pub published: Option<Result<String, String>>,
+    /// whether the service leads the ledger, which publishing needs
+    pub leads: bool,
+    pub note: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct Step {
-    pub said: bool,
+pub struct ProgramFile {
+    pub name: String,
     pub text: String,
+    /// it's as it was published
+    pub published: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
-#[serde(rename_all = "lowercase")]
-pub enum Outcome {
-    Made(String),
-    Failed(String),
+pub struct ChatLine {
+    /// `user`, `model`, `step` or `error`
+    pub kind: String,
+    pub text: String,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
