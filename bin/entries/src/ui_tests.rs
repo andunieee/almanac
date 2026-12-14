@@ -231,6 +231,30 @@ fn entries_of_a_ledger() {
     assert_eq!(h.state().shown(), [r#"item / name="Penne" price=400"#]);
 }
 
+#[test]
+fn inserts_after_an_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(dir.path());
+    h.run();
+    add_item(&mut h, "Rigatoni", "827");
+
+    // a second after the entry it's inserted after, unless its time is changed
+    ctrl(&mut h, Key::Home);
+    h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::Enter);
+    h.run();
+    type_text(&mut h, "it");
+    keys(&mut h, &[Key::Enter]);
+    type_text(&mut h, "Penne");
+    keys(&mut h, &[Key::Enter]);
+    type_text(&mut h, "390");
+    keys(&mut h, &[Key::Enter]);
+    ctrl(&mut h, Key::Enter);
+    let rows = h.state().rows();
+    assert_eq!(rows.len(), 2, "{}", h.state().status());
+    assert_eq!(rows[1].entry.get("name"), Some(&json!("Penne")));
+    assert_eq!(rows[1].when, rows[0].when + 1);
+}
+
 /// Waits up to 30 seconds for `done`.
 fn eventually(what: &str, mut done: impl FnMut() -> bool) {
     let start = std::time::Instant::now();

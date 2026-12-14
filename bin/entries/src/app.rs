@@ -5,7 +5,7 @@ use eframe::egui::{
     text::CCursorRange, text_edit::TextEditState,
 };
 use rigatonn::Impact;
-use rigatonn_common::entry::EntryId;
+use rigatonn_common::entry::{EntryId, valid_until};
 
 use crate::book::{Book, Change, Row, Time};
 use crate::model::{self, Entry, Field, Filter, edit_text, parse_input, valid_key};
@@ -34,12 +34,15 @@ struct Cursor {
     slot: Slot,
 }
 
-/// A new entry being composed, shown after the others. It isn't checked as a whole until
-/// it's added with Ctrl+Enter, so fields can be filled in any order.
+/// A new entry being composed, shown after the others, or after the one it's inserted after.
+/// It isn't checked as a whole until it's added with Ctrl+Enter, so fields can be filled in
+/// any order.
 struct Draft {
     entry: Entry,
     /// when it happened, if not as it's added
     time: Option<Time>,
+    /// the entry it shows after, if it's inserted rather than added at the end
+    after: Option<EntryId>,
     errors: Vec<String>,
 }
 
@@ -387,7 +390,7 @@ impl App {
             .collect();
         self.search.dirty = true;
         if on_draft {
-            self.cursor.row = self.shown.len();
+            self.cursor.row = self.draft_row().unwrap_or(self.shown.len());
         } else if let Some(id) = at {
             match self.display_row(id) {
                 Some(row) => self.cursor.row = row,
@@ -430,16 +433,33 @@ impl App {
     }
 
     fn row_ref(&self, row: usize) -> RowRef {
-        match self.shown.get(row) {
+        let shown = match self.draft_row() {
+            Some(draft) if row == draft => return RowRef::Draft,
+            Some(draft) if row > draft => row - 1,
+            _ => row,
+        };
+        match self.shown.get(shown) {
             Some(&i) => RowRef::Entry(i),
-            None if self.draft.is_some() && row == self.shown.len() => RowRef::Draft,
             None => RowRef::Entry(self.rows.len()),
         }
     }
 
+    /// Where the draft shows: after the entry it's inserted after, or else after them all.
+    fn draft_row(&self) -> Option<usize> {
+        let d = self.draft.as_ref()?;
+        let after = d.after.and_then(|id| self.shown_pos(id));
+        Some(after.map_or(self.shown.len(), |pos| pos + 1))
+    }
+
+    /// Where an entry is among those shown, the draft aside.
+    fn shown_pos(&self, id: EntryId) -> Option<usize> {
+        self.shown.iter().position(|&i| self.rows[i].id == id)
+    }
+
     /// Where an entry shows, if it does.
     fn display_row(&self, id: EntryId) -> Option<usize> {
-        self.shown.iter().position(|&i| self.rows[i].id == id)
+        let pos = self.shown_pos(id)?;
+        Some(pos + usize::from(self.draft_row().is_some_and(|d| d <= pos)))
     }
 
     /// When a row's entry happened, which a draft may not say yet.
@@ -602,7 +622,26 @@ impl App {
         }
     }
 
+    /// Starts a new entry, which happens as it's added.
     fn new_draft(&mut self) {
+        self.start_draft(None, None);
+    }
+
+    /// Starts a new entry right after the one at `row`, a second after it by default.
+    fn insert_draft(&mut self, row: usize) {
+        let RowRef::Entry(i) = self.row_ref(row) else {
+            return;
+        };
+        let Some(prev) = self.rows.get(i) else {
+            return;
+        };
+        let when = prev.when + 1;
+        // still sometime by when the previous one happened, if it says
+        let until = prev.until.filter(|&u| valid_until(when, Some(u)));
+        self.start_draft(Some(prev.id), Some(Time { when, until }));
+    }
+
+    fn start_draft(&mut self, after: Option<EntryId>, time: Option<Time>) {
         if self.book.is_none() {
             return;
         }
@@ -611,11 +650,13 @@ impl App {
                 kind: String::new(),
                 fields: Vec::new(),
             },
-            time: None,
+            time,
+            after,
             errors: Vec::new(),
         });
         self.anchor = None;
-        self.move_to(self.shown.len(), Slot::Kind);
+        let row = self.draft_row().unwrap_or(self.shown.len());
+        self.move_to(row, Slot::Kind);
         self.start_edit(Target::Kind, Some(String::new()));
     }
 
@@ -651,7 +692,9 @@ impl App {
                 node.changed_here(book.ledger.id);
             }
             self.reload();
-            self.move_to(self.shown.len().saturating_sub(1), Slot::Kind);
+            let last = self.shown.last().map(|&i| self.rows[i].id);
+            let row = last.and_then(|id| self.display_row(id)).unwrap_or(0);
+            self.move_to(row, Slot::Kind);
         }
         match rejected.first() {
             None => self.set_status(format!("pasted {added} entries"), false),
@@ -1271,6 +1314,9 @@ impl App {
                 Key::ArrowLeft => self.step_slot(-1),
                 Key::ArrowRight => self.step_slot(1),
                 Key::Tab => self.step_slot(if mods.shift { -1 } else { 1 }),
+                Key::Enter if mods.command && mods.shift && self.draft.is_none() => {
+                    self.insert_draft(row);
+                }
                 Key::Enter if mods.command => {
                     if self.draft.is_some() {
                         self.commit_draft();
@@ -1874,6 +1920,15 @@ impl App {
             {
                 self.new_draft();
             }
+            let on_entry =
+                matches!(self.row_ref(self.cursor.row), RowRef::Entry(i) if i < self.rows.len());
+            if ui
+                .add_enabled(on_entry, egui::Button::new("+ After this one"))
+                .on_hover_text("Ctrl+Shift+Enter: a new entry right after this one, a second later")
+                .clicked()
+            {
+                self.insert_draft(self.cursor.row);
+            }
             return;
         }
         if ui.button("Add entry").on_hover_text("Ctrl+Enter").clicked() {
@@ -1885,8 +1940,10 @@ impl App {
                 self.commit_draft();
             }
         }
-        if ui.button("Discard").on_hover_text("Esc").clicked() {
-            self.delete_row(self.shown.len());
+        if ui.button("Discard").on_hover_text("Esc").clicked()
+            && let Some(row) = self.draft_row()
+        {
+            self.delete_row(row);
         }
     }
 
@@ -2009,6 +2066,7 @@ impl App {
         ui.weak(format!(
             "{count} · Up/Down rows · Left/Right/Tab fields and time · Enter edit · type to replace · \
              Del remove field · Shift+Del delete entry · Ctrl+Enter new/add entry · \
+             Ctrl+Shift+Enter new entry after this one · \
              Ctrl+C/V copy/paste rows · Ctrl+L filter",
         ));
     }
