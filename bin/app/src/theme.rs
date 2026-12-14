@@ -31,13 +31,47 @@ pub struct Palette {
     pub warn_soft: Color,
     pub on_warn_soft: Color,
     pub hover: Color,
+    /// the corners of cards, and of buttons
+    pub card_radius: f32,
+    pub button_radius: f32,
+}
+
+/// The colours a palette is built around: the rest are mixed from them.
+pub struct Base {
+    pub bg: Color,
+    pub surface: Color,
+    pub surface_alt: Color,
+    pub border: Color,
+    pub text: Color,
+    pub text_muted: Color,
+    pub accent: Color,
+    pub card_radius: f32,
+    pub button_radius: f32,
 }
 
 impl Palette {
+    /// The app's: warm greys around a green.
     pub fn new(dark: bool) -> Self {
         let c = |light: u32, darkv: u32| Color::new(if dark { darkv } else { light });
-        let bg = c(0xFFF7F8F5, 0xFF121412);
-        let accent = if dark { ACCENT_DARK } else { ACCENT_LIGHT };
+        Self::from_base(
+            dark,
+            Base {
+                bg: c(0xFFF7F8F5, 0xFF121412),
+                surface: c(0xFFFFFFFF, 0xFF1C1F1C),
+                surface_alt: c(0xFFEDEFEA, 0xFF262A26),
+                border: c(0xFFD3D7CF, 0xFF3A3F3A),
+                text: c(0xFF1A1C19, 0xFFE2E3DE),
+                text_muted: c(0xFF5A5F58, 0xFFA6ABA3),
+                accent: if dark { ACCENT_DARK } else { ACCENT_LIGHT },
+                card_radius: 12.,
+                button_radius: 19.,
+            },
+        )
+    }
+
+    pub fn from_base(dark: bool, base: Base) -> Self {
+        let c = |light: u32, darkv: u32| Color::new(if dark { darkv } else { light });
+        let Base { bg, accent, .. } = base;
         let error = c(0xFFBA1A1A, 0xFFFFB4AB);
         let success = c(0xFF00696E, 0xFF4DD8E0);
         let warn = c(0xFF9A6700, 0xFFFFC857);
@@ -47,11 +81,11 @@ impl Palette {
         Self {
             dark,
             bg,
-            surface: c(0xFFFFFFFF, 0xFF1C1F1C),
-            surface_alt: c(0xFFEDEFEA, 0xFF262A26),
-            border: c(0xFFD3D7CF, 0xFF3A3F3A),
-            text: c(0xFF1A1C19, 0xFFE2E3DE),
-            text_muted: c(0xFF5A5F58, 0xFFA6ABA3),
+            surface: base.surface,
+            surface_alt: base.surface_alt,
+            border: base.border,
+            text: base.text,
+            text_muted: base.text_muted,
             accent,
             on_accent: readable_on(accent),
             accent_soft,
@@ -67,6 +101,8 @@ impl Palette {
             warn_soft,
             on_warn_soft: readable_on(warn_soft),
             hover: c(0x14000000, 0x14FFFFFF),
+            card_radius: base.card_radius,
+            button_radius: base.button_radius,
         }
     }
 
@@ -131,9 +167,14 @@ pub fn palette() -> Palette {
 /// Provides the palette (light or dark, like the system) and the matching Freya theme to the
 /// whole app. Call once, at the root.
 pub fn use_init_palette() -> Palette {
+    use_init_palette_with(Palette::new)
+}
+
+/// [`use_init_palette`] with another palette than the app's, made light or dark.
+pub fn use_init_palette_with(new: fn(bool) -> Palette) -> Palette {
     let window = Platform::get().current_window();
     let dark = *window.preferred_theme.read() == PreferredTheme::Dark;
-    let palette = Palette::new(dark);
+    let palette = new(dark);
     let mut state = use_provide_context(|| State::create(palette));
     state.set_if_modified(palette);
     let mut theme = use_init_theme(|| palette.freya_theme());

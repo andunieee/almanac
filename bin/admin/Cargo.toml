@@ -13,7 +13,7 @@ anyhow = { workspace = true }
 dirs = "6"
 env_logger = "0.11"
 # the version the app is drawn with, whose look this shares
-freya = { version = "=0.6.0-alpha.4", features = ["engine"] }
+freya = { version = "=0.6.0-alpha.4", features = ["engine", "code-editor"] }
 futures-channel = "0.3"
 futures-util = "0.3"
 gethostname = "1"
@@ -28,6 +28,8 @@ rigatonn_node = { path = "../../lib/node" }
 rigatonn_write = { path = "../../lib/write", features = ["bundled-sdk"] }
 serde_json = { workspace = true }
 tokio = { workspace = true }
+# highlights the programs' Rust in the editor
+tree-sitter-rust = "0.24"
 
 [dev-dependencies]
 tempfile = "3"

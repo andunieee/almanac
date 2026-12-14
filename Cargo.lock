@@ -3043,6 +3043,7 @@ dependencies = [
  "freya-android",
  "freya-animation",
  "freya-clipboard",
+ "freya-code-editor",
  "freya-components",
  "freya-core",
  "freya-edit",
@@ -3088,6 +3089,23 @@ dependencies = [
  "futures-util",
  "jni 0.22.4",
  "ndk-context",
+]
+
+[[package]]
+name = "freya-code-editor"
+version = "0.6.0-alpha.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "40c54bd27d8aea8f767a564dcbfe76f9cf353ec42b4b9610211160381751126a"
+dependencies = [
+ "freya-components",
+ "freya-core",
+ "freya-edit",
+ "freya-engine",
+ "ropey",
+ "rustc-hash 2.1.3",
+ "smallvec",
+ "torin",
+ "tree-sitter",
 ]
 
 [[package]]
@@ -7663,6 +7681,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "tree-sitter-rust",
 ]
 
 [[package]]
@@ -8821,6 +8840,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d08889ec5408683408db66ad89e0e1f93dff55c73a4ccc71c427d5b277ee47e6"
 
 [[package]]
+name = "streaming-iterator"
+version = "0.1.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2b2231b7c3057d5e4ad0156fb3dc807d900806020c5ffa3ee6ff2c8c76fb8520"
+
+[[package]]
 name = "strict-num"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9535,6 +9560,36 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "tree-sitter"
+version = "0.26.13"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "17ebdd3a5a7e28a1890b876fdbd0c3c0fe0a6336cffaa104f11b9f720c9daa29"
+dependencies = [
+ "cc",
+ "regex",
+ "regex-syntax",
+ "serde_json",
+ "streaming-iterator",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-language"
+version = "0.1.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d0af592be68c579aa78a16846bd19422978c3c52e438523d45ff5d1bff1f9d4a"
+
+[[package]]
+name = "tree-sitter-rust"
+version = "0.24.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "439e577dbe07423ec2582ac62c7531120dbfccfa6e5f92406f93dd271a120e45"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
 ]
 
 [[package]]

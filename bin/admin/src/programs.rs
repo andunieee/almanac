@@ -2,7 +2,7 @@
 //! conversation with the model beside them (see [`crate::chat`]). What's typed is kept as it's
 //! typed; publishing compiles what changed and has every member run it.
 
-use freya::prelude::*;
+use freya::{code_editor::*, prelude::*};
 use rigatonn_app::{
     theme::{Palette, use_palette},
     widgets::*,
@@ -71,6 +71,7 @@ impl Component for ProgramsScreen {
                                 text: file.text.clone(),
                                 revision: file.revision,
                                 enabled: ledger.leads,
+                                dark: p.dark,
                             })
                     }),
             )
@@ -171,6 +172,7 @@ impl Component for Files {
                     .padding((6., 8.))
                     .corner_radius(6.)
                     .maybe(picked, |el| el.background(p.surface))
+                    .cursor(CursorIcon::Pointer)
                     .on_press(move |_| on_pick.call(name.clone()))
                     .child(
                         label()
@@ -270,8 +272,9 @@ impl Component for Files {
     }
 }
 
-/// A file being written. What's typed is kept as it's typed; when the file changes otherwise
-/// (its `revision` goes up), it's drawn again with what it has.
+/// A file being written, its Rust highlighted. What's typed is kept as it's typed; when the file
+/// changes otherwise (its `revision` goes up), or the system goes light or dark, it's drawn again
+/// with what it has.
 #[derive(PartialEq)]
 struct Editor {
     ledger: String,
@@ -279,16 +282,35 @@ struct Editor {
     text: String,
     revision: u64,
     enabled: bool,
+    dark: bool,
 }
+
+const EDITOR_FONT_SIZE: f32 = 13.;
 
 impl Component for Editor {
     fn render(&self) -> impl IntoElement {
+        let p = use_palette();
         let model = use_model();
-        let text = use_state(|| self.text.clone());
+        let a11y_id = use_hook(AccessibilityId::new_unique);
+        let editor = use_state(|| {
+            let rust = EditorLanguage::new(
+                tree_sitter_rust::LANGUAGE,
+                tree_sitter_rust::HIGHLIGHTS_QUERY,
+            );
+            let mut editor = CodeEditorData::new(Rope::from_str(&self.text), rust);
+            editor.set_theme(if self.dark {
+                EditorSyntaxTheme::dark()
+            } else {
+                EditorSyntaxTheme::light()
+            });
+            editor.parse();
+            editor.measure(EDITOR_FONT_SIZE, MONO);
+            editor
+        });
         let (ledger, file) = (self.ledger.clone(), self.file.clone());
         let mut kept = use_state(|| self.text.clone());
         use_side_effect(move || {
-            let typed = text.read().clone();
+            let typed = editor.read().rope.to_string();
             if typed != *kept.peek() {
                 kept.set(typed.clone());
                 model.attempt(|a| a.edit(&ledger, &file, typed));
@@ -297,17 +319,29 @@ impl Component for Editor {
         rect()
             .width(Size::fill())
             .height(Size::flex(1.))
-            .font_family(MONO)
+            .border(Border::new().fill(p.border).width(1.))
+            .corner_radius(p.card_radius)
+            .overflow(Overflow::Clip)
             .child(
-                Input::new(text)
-                    .multiline(true)
-                    .enabled(self.enabled)
-                    .width(Size::fill())
-                    .height(Size::fill()),
+                CodeEditor::new(editor, a11y_id)
+                    .read_only(!self.enabled)
+                    .show_whitespace(false)
+                    .font_family(MONO)
+                    .font_size(EDITOR_FONT_SIZE)
+                    .background(p.surface)
+                    .text(p.text)
+                    .cursor(p.accent)
+                    .gutter_selected(p.text)
+                    .gutter_unselected(p.text_muted)
+                    .line_selected_background(p.surface_alt)
+                    .highlight(p.accent_soft),
             )
     }
 
     fn render_key(&self) -> DiffKey {
-        DiffKey::from(&format!("{}/{}/{}", self.ledger, self.file, self.revision))
+        DiffKey::from(&format!(
+            "{}/{}/{}/{}",
+            self.ledger, self.file, self.revision, self.dark
+        ))
     }
 }

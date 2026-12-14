@@ -255,6 +255,7 @@ impl Component for LedgerPicker {
                 current.into_element()
             } else {
                 Select::new()
+                    .cursor(CursorIcon::Pointer)
                     .selected_item(current)
                     .children(snapshot.ledgers.iter().map(|ledger| {
                         let (model, id, on_picked) =

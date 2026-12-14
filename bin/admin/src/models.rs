@@ -216,6 +216,7 @@ impl Component for AccountForm {
             }))
             .child(
                 Select::new()
+                    .cursor(CursorIcon::Pointer)
                     .selected_item(chosen.name)
                     .children(llm::PRESETS.iter().map(|option| {
                         let id = option.id.to_string();
@@ -234,14 +235,17 @@ impl Component for AccountForm {
             )
             .maybe(custom, |el| {
                 el.child(Field::new(base_url).label("Its address".to_string()))
-                    .child(Select::new().selected_item("Known addresses").children(
-                        llm::COMPATIBLE.iter().map(|(label, url)| {
-                            MenuItem::new()
-                                .on_press(move |_| base_url.set(url.to_string()))
-                                .child(format!("{label}: {url}"))
-                                .into_element()
-                        }),
-                    ))
+                    .child(
+                        Select::new()
+                            .cursor(CursorIcon::Pointer)
+                            .selected_item("Known addresses")
+                            .children(llm::COMPATIBLE.iter().map(|(label, url)| {
+                                MenuItem::new()
+                                    .on_press(move |_| base_url.set(url.to_string()))
+                                    .child(format!("{label}: {url}"))
+                                    .into_element()
+                            })),
+                    )
                     .child(button_row().children(["openai", "anthropic"].map(|w| {
                         let label = match w {
                             "openai" => "OpenAI's API",
@@ -336,6 +340,7 @@ impl Component for ModelPick {
                 small("Add an account first.", p.text_muted).into_element()
             } else {
                 Select::new()
+                    .cursor(CursorIcon::Pointer)
                     .selected_item(match picked {
                         Some(a) => a.label.clone(),
                         None if none => NONE.to_string(),
@@ -369,6 +374,7 @@ impl Component for ModelPick {
                 .maybe(!suggestions.is_empty(), |el| {
                     el.child(
                         Select::new()
+                            .cursor(CursorIcon::Pointer)
                             .selected_item("Last used, then listed")
                             .children(suggestions.into_iter().map(|m| {
                                 let picked = m.clone();

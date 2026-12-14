@@ -7,6 +7,9 @@
 //! - its members, its leader, its rule, and the models its apps take dictation with (see
 //!   [`ledger`]);
 //! - the accounts with providers of models (see [`models`]) and the peers (see [`peers`]).
+//!
+//! It's drawn with the apps' widgets but in a look of its own (see [`palette`]): cool slate around
+//! amber, square corners and a sidebar, so it's never taken for an app.
 
 pub mod admin;
 mod chat;
@@ -18,7 +21,7 @@ mod programs;
 
 use freya::prelude::*;
 use rigatonn_app::{
-    theme::{use_init_palette, use_palette},
+    theme::{Base, Palette, use_init_palette_with, use_palette},
     widgets::*,
 };
 
@@ -33,9 +36,28 @@ fn data_dir() -> std::path::PathBuf {
         .unwrap_or_else(|| "rigatonn-admin".into())
 }
 
+/// The admin's look: slate greys around amber, with square corners, unlike the apps' green.
+pub fn palette(dark: bool) -> Palette {
+    let c = |light: u32, darkv: u32| Color::new(if dark { darkv } else { light });
+    Palette::from_base(
+        dark,
+        Base {
+            bg: c(0xFFF2F3F7, 0xFF0E111B),
+            surface: c(0xFFFFFFFF, 0xFF161A28),
+            surface_alt: c(0xFFE4E6EE, 0xFF1F2436),
+            border: c(0xFFC7CBD8, 0xFF30364D),
+            text: c(0xFF151927, 0xFFE2E5EF),
+            text_muted: c(0xFF525A70, 0xFF98A0B8),
+            accent: c(0xFFB45309, 0xFFF5A524),
+            card_radius: 4.,
+            button_radius: 4.,
+        },
+    )
+}
+
 /// The whole admin: opens it, then shows it, or what kept it from opening.
 pub fn app() -> impl IntoElement {
-    let p = use_init_palette();
+    let p = use_init_palette_with(palette);
     let snapshot = use_state(|| None::<Snapshot>);
     let selected = use_state(|| None::<String>);
     let mut model = use_state(|| None::<Model>);
@@ -76,6 +98,7 @@ pub fn app() -> impl IntoElement {
 }
 
 const SECTIONS: [&str; 4] = ["Programs", "Ledger", "Models", "Peers"];
+const SIDEBAR_WIDTH: f32 = 200.;
 
 #[derive(PartialEq)]
 struct Shell(Model);
@@ -95,6 +118,7 @@ impl Component for Shell {
 
         let picker = (!ledgers.is_empty()).then(|| {
             Select::new()
+                .cursor(CursorIcon::Pointer)
                 .selected_item(ledger.as_ref().map_or(String::new(), |l| l.name.clone()))
                 .children(ledgers.iter().map(|l| {
                     let (model, id) = (model.clone(), l.id.clone());
@@ -110,26 +134,24 @@ impl Component for Shell {
                         .into_element()
                 }))
         });
-        let header = rect()
-            .horizontal()
+        let brand = rect()
             .width(Size::fill())
-            .padding((8., 12.))
-            .spacing(12.)
-            .cross_align(Alignment::center())
+            .padding((14., 16.))
+            .background(p.accent)
+            .color(p.on_accent)
             .child(
                 label()
-                    .font_size(18.)
-                    .font_weight(FontWeight::SEMI_BOLD)
-                    .text("Rigatonn admin"),
+                    .font_size(11.)
+                    .font_weight(FontWeight::BOLD)
+                    .text("RIGATONN"),
             )
-            .maybe_child(picker)
             .child(
-                Btn::new("New ledger…")
-                    .text()
-                    .on_press(move |()| founding.set(true)),
+                label()
+                    .font_size(20.)
+                    .font_weight(FontWeight::BOLD)
+                    .text("Admin"),
             );
 
-        let labels: Vec<String> = SECTIONS.iter().map(|s| s.to_string()).collect();
         let content: Element = match (founding() || ledgers.is_empty(), section()) {
             (true, _) => scrolled(NewLedger {
                 can_cancel: !ledgers.is_empty(),
@@ -143,18 +165,69 @@ impl Component for Shell {
             (false, 2) => scrolled(models::ModelsScreen),
             (false, _) => scrolled(peers::PeersScreen),
         };
-        rect()
-            .expanded()
+        let nav = rect().width(Size::fill()).padding(8.).spacing(2.).children(
+            SECTIONS.iter().enumerate().map(|(i, name)| {
+                let active = !founding() && !ledgers.is_empty() && i == section();
+                rect()
+                    .horizontal()
+                    .width(Size::fill())
+                    .padding((8., 12.))
+                    .corner_radius(p.button_radius)
+                    .maybe(active, |el| el.background(p.accent_soft))
+                    .color(if active { p.on_accent_soft } else { p.text })
+                    .a11y_role(AccessibilityRole::Tab)
+                    .a11y_focusable(true)
+                    .cursor(CursorIcon::Pointer)
+                    .on_press(move |_| {
+                        founding.set(false);
+                        section.set(i);
+                    })
+                    .child(
+                        label()
+                            .max_lines(1)
+                            .font_weight(if active {
+                                FontWeight::SEMI_BOLD
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text(*name),
+                    )
+                    .into_element()
+            }),
+        );
+        let sidebar = rect()
+            .width(Size::px(SIDEBAR_WIDTH))
+            .height(Size::fill())
+            .background(p.surface_alt)
+            .border(Border::new().fill(p.border).width(1.))
             .content(Content::flex())
-            .child(header)
-            .child(tab_bar(&p, &labels, section(), move |i| {
-                founding.set(false);
-                section.set(i);
-            }))
-            .child(
+            .child(brand)
+            .maybe_child(picker.map(|picker| {
                 rect()
                     .width(Size::fill())
-                    .height(Size::flex(1.))
+                    .padding((12., 8., 4., 8.))
+                    .spacing(4.)
+                    .child(small("Ledger", p.text_muted))
+                    .child(picker)
+            }))
+            .child(nav)
+            .child(rect().height(Size::flex(1.)))
+            .child(
+                rect().width(Size::fill()).padding(8.).child(
+                    Btn::new("New ledger…")
+                        .outline()
+                        .on_press(move |()| founding.set(true)),
+                ),
+            );
+        rect()
+            .expanded()
+            .horizontal()
+            .content(Content::flex())
+            .child(sidebar)
+            .child(
+                rect()
+                    .width(Size::flex(1.))
+                    .height(Size::fill())
                     .child(content),
             )
     }

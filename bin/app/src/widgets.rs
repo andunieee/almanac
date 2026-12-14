@@ -2,7 +2,7 @@
 
 use freya::{elements::image::ImageHandle, engine::prelude::AlphaType, prelude::*};
 
-use crate::theme::{Palette, mix, use_palette};
+use crate::theme::{Palette, mix, palette, use_palette};
 
 pub const MONO: &str = "monospace";
 
@@ -58,7 +58,7 @@ pub fn card(p: &Palette) -> Rect {
         .width(Size::fill())
         .background(p.surface)
         .border(Border::new().fill(p.border).width(1.))
-        .corner_radius(12.)
+        .corner_radius(p.card_radius)
         .padding(14.)
         .spacing(6.)
 }
@@ -69,7 +69,7 @@ pub fn tinted_card(background: Color, color: Color) -> Rect {
         .width(Size::fill())
         .background(background)
         .color(color)
-        .corner_radius(12.)
+        .corner_radius(palette().card_radius)
         .padding(14.)
         .spacing(4.)
 }
@@ -173,13 +173,18 @@ impl Component for Btn {
             .main_align(Alignment::center())
             .min_height(Size::px(if compact { 32. } else { 38. }))
             .padding(if compact { (6., 10.) } else { (8., 18.) })
-            .corner_radius(19.)
+            .corner_radius(p.button_radius)
             .background(background)
             .color(color)
             .map(border, |el, b| el.border(Border::new().fill(b).width(1.)))
             .maybe(!enabled, |el| el.opacity(0.45))
             .a11y_role(AccessibilityRole::Button)
             .a11y_focusable(enabled)
+            .cursor(if enabled {
+                CursorIcon::Pointer
+            } else {
+                CursorIcon::NotAllowed
+            })
             .on_pointer_enter(move |_| hovered.set(true))
             .on_pointer_leave(move |_| hovered.set(false))
             .on_press(move |_| {
@@ -349,6 +354,11 @@ pub fn check_row(
             AccessibilityRole::CheckBox
         })
         .a11y_focusable(enabled)
+        .cursor(if enabled {
+            CursorIcon::Pointer
+        } else {
+            CursorIcon::NotAllowed
+        })
         .on_press(move |_| {
             if enabled {
                 on_toggle.call(!checked)
@@ -383,6 +393,7 @@ pub fn tab_bar(
                 .cross_align(Alignment::center())
                 .a11y_role(AccessibilityRole::Tab)
                 .a11y_focusable(true)
+                .cursor(CursorIcon::Pointer)
                 .on_press(move |_| on_select.call(i))
                 .child(
                     label()
