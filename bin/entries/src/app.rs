@@ -1913,20 +1913,17 @@ impl App {
     /// Starts a new entry, or adds or discards the one being composed, as Ctrl+Enter and Esc do.
     fn show_draft_buttons(&mut self, ui: &mut egui::Ui) {
         if self.draft.is_none() {
-            if ui
-                .button("+ New entry")
-                .on_hover_text("at the end, happening as it's added")
-                .clicked()
-            {
-                self.new_draft();
-            }
             let on_entry =
                 matches!(self.row_ref(self.cursor.row), RowRef::Entry(i) if i < self.rows.len());
-            if ui
-                .add_enabled(on_entry, egui::Button::new("+ After this one"))
-                .on_hover_text("Ctrl+Enter: a new entry right after this one, a second later")
-                .clicked()
-            {
+            let (label, hint) = if on_entry {
+                (
+                    "+ Insert entry after this",
+                    "Ctrl+Enter: a new entry right after the selected one, a second later",
+                )
+            } else {
+                ("+ New entry", "Ctrl+Enter")
+            };
+            if ui.button(label).on_hover_text(hint).clicked() {
                 self.insert_draft(self.cursor.row);
             }
             return;
