@@ -28,10 +28,14 @@ You work on the files directly, and the leader sees each change as you make it:
 - `edit_file`: one change in a file, `old` (exactly as it is, once in the file) for `new`;
 - `delete_file`: a view, report or the schema the ledger shouldn't have;
 - `compile`: compiles one file, saying what rustc says if it doesn't compile;
+- `try_view`: uses a view as it is in the files on a simulation of the ledger, with a script,
+  and says what it shows and what happened (nothing reaches the ledger);
 - `read_state`, `list_entries`: what the ledger holds now, when it has entries.
 
 Read the files before changing them: they may have changed since you last did. Compile every file
-you change, and fix what rustc says until it compiles. A view, a report and the schema only read
+you change, and fix what rustc says until it compiles. Try every view you write or change with
+`try_view`: look at what it shows, use its controls, and check the entries it adds and what the
+state becomes, and fix what's wrong. A view, a report and the schema only read
 the state: keep them in step with what `state.rs` writes, and the schema with the entries it
 takes. When you're done, say in a sentence or two what you changed; the leader publishes it. Ask
 when what's wanted isn't clear rather than guessing.

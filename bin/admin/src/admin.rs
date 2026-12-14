@@ -831,12 +831,7 @@ impl Admin {
                 admin.changed();
             })
         };
-        let mut tools = Bench {
-            files: work.files.clone(),
-            ledger: Some(ledger),
-            sdk: self.sdk.clone(),
-            changed,
-        };
+        let mut tools = Bench::new(work.files.clone(), Some(ledger), self.sdk.clone(), changed);
         let (admin, llm) = (self.clone(), self.llm.clone());
         let job = async move {
             let heard = |event: Event| {

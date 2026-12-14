@@ -2,14 +2,15 @@
 //! reports as they're being written (kept in `drafts/<ledger>/`), a conversation with a model
 //! that edits them, and publishing them, which compiles what changed and names it in a new config,
 //! with the sources. A ledger is one user's, so it has one of each. The tokens the model reads and
-//! writes, and what's compiled, are that user's.
+//! writes, what's compiled, and the fuel the simulations it tries views on burn, are that
+//! user's.
 
 use crate::{auth::Caller, billing::Metric, db::UserId, state::AppState};
 use rigatonn_serve::{
     ApiError,
     agent::{self, Event},
     ledgers::ledger_output,
-    llm::{Call, Tool, Turn},
+    llm::Turn,
     write::programs::{self, Bench, Files, Program},
 };
 use serde::Serialize;
@@ -326,30 +327,6 @@ fn module_of(config: &rigatonn::Config, file: &str) -> Option<rigatonn::ModuleHa
     }
 }
 
-/// [`Bench`], charging its user for what the model compiles.
-struct Charged {
-    bench: Bench<rigatonn::MdbxStore>,
-    state: Arc<AppState>,
-    user: UserId,
-}
-
-impl agent::Tools for Charged {
-    fn tools(&self) -> Vec<Tool> {
-        self.bench.tools()
-    }
-
-    async fn call(&mut self, call: &Call) -> Result<String, String> {
-        if call.name == "compile" {
-            let _ = self.state.db.add_usage(self.user, "", Metric::Compiles, 1);
-        }
-        self.bench.call(call).await
-    }
-
-    fn step(&self, call: &Call, content: &str, error: bool) -> String {
-        self.bench.step(call, content, error)
-    }
-}
-
 /// Has the model answer `said` about the ledger's programs, editing their files as it goes.
 pub fn ask(
     state: &Arc<AppState>,
@@ -393,16 +370,27 @@ pub fn ask(
         })
     };
     let user = caller.user.id;
-    let mut tools = Charged {
-        bench: Bench {
-            files: work.files.clone(),
-            ledger: Some(found),
-            sdk: state.config.sdk.clone(),
-            changed,
-        },
-        state: state.clone(),
-        user,
-    };
+    // what it compiles, and the fuel the simulations it tries views on burn, are the user's
+    let mut tools = Bench::new(
+        work.files.clone(),
+        Some(found),
+        state.config.sdk.clone(),
+        changed,
+    )
+    .counting_compiles({
+        let state = state.clone();
+        move || {
+            let _ = state.db.add_usage(user, "", Metric::Compiles, 1);
+        }
+    })
+    .counting_fuel({
+        let (state, ledger) = (state.clone(), ledger.to_string());
+        move |fuel| {
+            let _ = state
+                .db
+                .add_usage(user, &ledger, Metric::TryFuel, fuel as i64);
+        }
+    });
     let (state, ledger) = (state.clone(), ledger.to_string());
     tokio::spawn(async move {
         let heard = |event: Event| {

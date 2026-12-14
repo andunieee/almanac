@@ -11,6 +11,9 @@ default = []
 bundled-sdk = []
 
 [dependencies]
+# runs the scripts that try views out
+boa_engine = "0.22"
+hypereffect = { workspace = true }
 rand = "0.8"
 rigatonn = { path = "../core", default-features = false }
 rigatonn_common = { path = "../common" }

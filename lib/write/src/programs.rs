@@ -1,23 +1,42 @@
 //! A ledger's programs as the files of Rust its config keeps the sources of (see
 //! [`rigatonn::Source`]): `state.rs`, `schema.rs`, `view_<name>.rs` and `report_<name>.rs`. A new
 //! ledger starts from templates of them, and a model edits them all at once, in a conversation
-//! with whoever leads the ledger, with tools to read, write and compile them ([`Bench`]). Kept
+//! with whoever leads the ledger, with tools to read, write, compile and try them ([`Bench`]). Kept
 //! aside while they're written ([`write_draft`]), they're published as a new config
 //! ([`publish`]).
 
 use crate::{
-    LedgerStore, agent, compile_source, first_error,
+    LedgerStore,
+    agent::{self, blocking},
+    compile_source, first_error,
     llm::{Call, Tool},
     read, read_step, reading_tools,
+    simulation::{Programs, Simulation, TryEntry},
 };
 use rigatonn::{Config, ModuleHash, Modules, Role, Source};
 use rigatonn_node::Ledger;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
+
+/// What `try_view` says it does, and what its scripts can do.
+const TRY_VIEW: &str = "Tries a view out as it is in the files now, on a simulation of the \
+    ledger: a copy of it, with its entries (or `entries`), running the files' state.rs, schema.rs \
+    and the view, all compiled. Nothing done there reaches the ledger. A JavaScript `script` then \
+    uses the view as a person would, and says what it printed, with `·` lines for what happened \
+    along the way: the entries the view asked for, added or skipped, what the view reported, and \
+    the expressions the renderer couldn't evaluate. Every helper does what it does at once: \
+    `printTree()` (the signals, then one line per element: type, id, what it shows, \
+    `[bound.signal = value]`, its handlers), `print(...)`, `signals()`, `signal(path)`, \
+    `element(id)` and `query(filter)` / `queryOne(filter)` (elements as `{id, type, parent, \
+    children, attrs, value, handlers}`; a filter is a function or an object like `{type: \
+    \"button\", action: \"add\"}`, other keys matching attributes), `press(id)`, `input(id, \
+    value)` (writes the bound signal and runs onChange), `trigger(id, event)`, `write(path, \
+    value)`, `action(name, payload?, signals?)`, `state(path?)`, `entries()`, `addEntry(kind, \
+    values?, when?)` (as another member would) and `assert(condition, message?)`.";
 
 /// What the sources are written in, as configs tag them.
 pub const LANGUAGE: &str = "rust";
@@ -299,16 +318,145 @@ pub fn write_draft(dir: &Path, file: &str, text: Option<&str>) -> Result<(), Str
 }
 
 /// What a model works on: a ledger's files (shared with whoever shows them), and the ledger, to
-/// read its state and entries. `changed` hears of every file it writes or deletes.
+/// read its state and entries, and to try what it writes on a [`Simulation`] of. `changed` hears
+/// of every file it writes or deletes.
 pub struct Bench<S: LedgerStore> {
     pub files: Arc<Mutex<Files>>,
     pub ledger: Option<Arc<Ledger<S>>>,
     /// the wasm SDK programs are compiled with
     pub sdk: PathBuf,
     pub changed: Arc<dyn Fn(&str) + Send + Sync>,
+    /// hears of every program rustc compiles, for whoever pays for it
+    compiled: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// hears of the fuel simulations burn
+    burned: Option<Arc<dyn Fn(u64) + Send + Sync>>,
+    /// what sources compiled to, by their hash, so trying a file compiles only what changed
+    built: HashMap<ModuleHash, Vec<u8>>,
 }
 
 impl<S: LedgerStore> Bench<S> {
+    pub fn new(
+        files: Arc<Mutex<Files>>,
+        ledger: Option<Arc<Ledger<S>>>,
+        sdk: PathBuf,
+        changed: Arc<dyn Fn(&str) + Send + Sync>,
+    ) -> Bench<S> {
+        Bench {
+            files,
+            ledger,
+            sdk,
+            changed,
+            compiled: None,
+            burned: None,
+            built: HashMap::new(),
+        }
+    }
+
+    /// Has `compiled` hear of every program rustc compiles.
+    pub fn counting_compiles(mut self, compiled: impl Fn() + Send + Sync + 'static) -> Self {
+        self.compiled = Some(Arc::new(compiled));
+        self
+    }
+
+    /// Has `burned` hear of the fuel the simulations it tries programs on burn.
+    pub fn counting_fuel(mut self, burned: impl Fn(u64) + Send + Sync + 'static) -> Self {
+        self.burned = Some(Arc::new(burned));
+        self
+    }
+
+    /// `file` compiled from what it has now, by rustc unless it was already.
+    async fn build(&mut self, file: &str) -> Result<Vec<u8>, String> {
+        let source = self.source(file)?;
+        let key = ModuleHash::of(source.as_bytes());
+        if let Some(wasm) = self.built.get(&key) {
+            return Ok(wasm.clone());
+        }
+        let wasm = compile(file, &source, &self.sdk).await?;
+        if let Some(compiled) = &self.compiled {
+            compiled();
+        }
+        self.built.insert(key, wasm.clone());
+        Ok(wasm)
+    }
+
+    /// Runs `script` against the view `view` of a simulation of the ledger, with what its files
+    /// have now: on `entries` if they're given, on the ledger's otherwise (none if there's no
+    /// ledger yet).
+    async fn try_view(
+        &mut self,
+        view: &str,
+        script: &str,
+        entries: Option<Vec<TryEntry>>,
+    ) -> Result<String, String> {
+        let name = view
+            .strip_prefix("view_")
+            .unwrap_or(view)
+            .trim_end_matches(".rs")
+            .to_string();
+        let file = Program::View(name.clone()).file();
+        let failing = |file: &str, err: String| format!("{file} doesn't compile:\n{err}");
+        let state = self
+            .build("state.rs")
+            .await
+            .map_err(|e| failing("state.rs", e))?;
+        let has_schema = self.files().contains_key("schema.rs");
+        let schema = match has_schema {
+            true => Some(
+                self.build("schema.rs")
+                    .await
+                    .map_err(|e| failing("schema.rs", e))?,
+            ),
+            false => None,
+        };
+        let wasm = self.build(&file).await.map_err(|e| failing(&file, e))?;
+        let programs = Programs {
+            state,
+            schema,
+            views: vec![(name.clone(), wasm)],
+        };
+        let script = match script.trim() {
+            "" => "printTree();".to_string(),
+            script => script.to_string(),
+        };
+        let ledger = self.ledger.clone();
+        let burned = self.burned.clone();
+        blocking(move || {
+            let (mut simulation, seeded) = match (entries, &ledger) {
+                (Some(entries), _) => Simulation::new(&programs, &entries)?,
+                (None, Some(ledger)) => Simulation::of_ledger(&programs, ledger)?,
+                (None, None) => Simulation::new(&programs, &[])?,
+            };
+            let mut report = format!("A simulation with {} entries", simulation.entries()?.len());
+            if !seeded.skipped.is_empty() {
+                report.push_str(&format!(
+                    " (the state module skipped {} of them, the first because: {})",
+                    seeded.skipped.len(),
+                    seeded.skipped[0].1
+                ));
+            }
+            if let Some((at, why)) = &seeded.halted {
+                report.push_str(&format!(" (the state module halted at entry {at}: {why})"));
+            }
+            report.push_str(".\n");
+            let opened = simulation.open_view(&name, &serde_json::Map::new());
+            let ran = opened.map(|view| crate::script::run(simulation, view, &script));
+            let fuel = match &ran {
+                Ok(ran) => ran.simulation.fuel(),
+                Err(_) => 0,
+            };
+            if let Some(burned) = burned {
+                burned(fuel);
+            }
+            let ran = ran.map_err(|err| format!("{report}The view didn't open: {err}"))?;
+            report.push_str(&ran.report());
+            match ran.error {
+                Some(_) => Err(report),
+                None => Ok(report),
+            }
+        })
+        .await
+    }
+
     fn files(&self) -> std::sync::MutexGuard<'_, Files> {
         self.files.lock().unwrap_or_else(|p| p.into_inner())
     }
@@ -383,6 +531,31 @@ impl<S: LedgerStore> agent::Tools for Bench<S> {
                 "compile",
                 "Compiles a file to wasm, saying what rustc says if it doesn't compile.",
             ),
+            Tool {
+                name: "try_view",
+                description: TRY_VIEW,
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "view": { "type": "string", "description": "its name, like main for view_main.rs" },
+                        "script": { "type": "string", "description": "JavaScript; printTree() if empty" },
+                        "entries": {
+                            "type": "array",
+                            "description": "the entries to start from, oldest first, in place of the ledger's",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "kind": { "type": "string" },
+                                    "values": { "type": "object" },
+                                    "when": { "type": "integer", "description": "unix seconds; a second after the one before if left out" },
+                                },
+                                "required": ["kind"],
+                            },
+                        },
+                    },
+                    "required": ["view", "script"],
+                }),
+            },
         ];
         if self.ledger.is_some() {
             tools.extend(reading_tools());
@@ -450,9 +623,20 @@ impl<S: LedgerStore> agent::Tools for Bench<S> {
                 Ok(format!("Deleted {file}."))
             }
             "compile" => {
-                let source = self.source(file)?;
-                let wasm = compile(file, &source, &self.sdk).await?;
+                let wasm = self.build(file).await?;
                 Ok(format!("{file} compiled ({} KiB).", wasm.len() / 1024))
+            }
+            "try_view" => {
+                let entries = match &args["entries"] {
+                    Value::Null => None,
+                    given => Some(
+                        serde_json::from_value::<Vec<TryEntry>>(given.clone())
+                            .map_err(|e| format!("Those aren't entries: {e}"))?,
+                    ),
+                };
+                let view = args["view"].as_str().unwrap_or_default().trim();
+                let script = args["script"].as_str().unwrap_or_default();
+                self.try_view(view, script, entries).await
             }
             name => match &self.ledger {
                 Some(ledger) => match read(ledger, name, args).await {
@@ -471,6 +655,15 @@ impl<S: LedgerStore> agent::Tools for Bench<S> {
             _ if error && call.name == "compile" => {
                 format!("Compiled {file}: {}", first_error(content))
             }
+            _ if error && call.name == "try_view" => format!(
+                "Tried view_{}.rs: {}",
+                call.arguments["view"].as_str().unwrap_or_default(),
+                content
+                    .lines()
+                    .rev()
+                    .find(|l| !l.trim().is_empty())
+                    .unwrap_or_default()
+            ),
             _ if error => format!("{}: {line}", call.name),
             "list_files" => "Listed the files".into(),
             "read_file" => format!("Read {file}"),
@@ -478,6 +671,10 @@ impl<S: LedgerStore> agent::Tools for Bench<S> {
             "edit_file" => format!("Changed {file}"),
             "delete_file" => format!("Deleted {file}"),
             "compile" => format!("Compiled {file}"),
+            "try_view" => format!(
+                "Tried view_{}.rs",
+                call.arguments["view"].as_str().unwrap_or_default()
+            ),
             name => read_step(name, &call.arguments).unwrap_or_else(|| format!("Used {name}")),
         }
     }

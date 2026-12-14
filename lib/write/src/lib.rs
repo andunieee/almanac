@@ -2,14 +2,17 @@
 //! a sandbox, and [`agent`] has a model work with tools in a conversation. [`programs`] are all
 //! of a ledger's programs as files, which its config keeps the sources of, and which a model
 //! edits with whoever leads the ledger, in the admin app and on the hosted service, with tools
-//! to read the ledger and compile what it writes. [`states`] tries a state module out on
-//! entries.
+//! to read the ledger, compile what it writes and try it out. [`simulation`] is where programs
+//! are tried: a throwaway ledger running them, whose views can be used as the apps use them,
+//! by hand or by [`script`]s. [`states`] tries a state module out on entries.
 
 pub mod agent;
 pub mod compile;
 pub mod programs;
 #[cfg(target_os = "linux")]
 mod sandbox;
+pub mod script;
+pub mod simulation;
 pub mod states;
 
 pub use rigatonn_llm as llm;
