@@ -282,7 +282,7 @@ fn joins_a_ledger_and_syncs() {
         ],
     };
     Book::open(ledger.clone())
-        .apply(&Change::Add(item.clone()))
+        .apply(&Change::Add(item.clone(), None))
         .unwrap();
     leader.changed_here(ledger.id);
     let there = Book::open(member.library.get(&ledger.id).unwrap());

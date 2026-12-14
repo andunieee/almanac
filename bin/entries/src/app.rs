@@ -7,7 +7,7 @@ use eframe::egui::{
 use rigatonn::Impact;
 use rigatonn_common::entry::EntryId;
 
-use crate::book::{Book, Change, Row};
+use crate::book::{Book, Change, Row, Time};
 use crate::model::{self, Entry, Field, Filter, edit_text, parse_input, valid_key};
 use crate::node::Node;
 
@@ -20,6 +20,8 @@ const TIME_COLS: usize = 16;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Slot {
+    /// when it happened, in the gutter
+    Time,
     Kind,
     Field(usize),
     /// Past the last field, where a new field gets added.
@@ -36,6 +38,8 @@ struct Cursor {
 /// it's added with Ctrl+Enter, so fields can be filled in any order.
 struct Draft {
     entry: Entry,
+    /// when it happened, if not as it's added
+    time: Option<Time>,
     errors: Vec<String>,
 }
 
@@ -47,6 +51,7 @@ enum RowRef {
 
 #[derive(Clone, PartialEq, Eq)]
 enum Target {
+    Time,
     Kind,
     Key,
     /// the value of a field, or of a new one with `key` when `field` is none
@@ -264,6 +269,65 @@ fn time_label(when: u64, until: Option<u64>) -> String {
     }
 }
 
+const DAY: u64 = 24 * 60 * 60;
+
+fn local(secs: u64) -> Option<chrono::DateTime<chrono::Local>> {
+    use chrono::TimeZone;
+    chrono::Local.timestamp_opt(secs as i64, 0).single()
+}
+
+/// When an entry happened, as it's edited: a day if it happened sometime that day, or the
+/// minute, or the second.
+fn time_text(time: Time) -> String {
+    use chrono::Timelike;
+    let Some(at) = local(time.when) else {
+        return String::new();
+    };
+    let whole_day = at.num_seconds_from_midnight() == 0
+        && time.until.and_then(local).is_some_and(|until| {
+            until.num_seconds_from_midnight() == 0
+                && until.date_naive() == at.date_naive().succ_opt().unwrap_or_default()
+        });
+    let format = if whole_day {
+        "%Y-%m-%d"
+    } else if at.second() == 0 {
+        "%Y-%m-%d %H:%M"
+    } else {
+        "%Y-%m-%d %H:%M:%S"
+    };
+    at.format(format).to_string()
+}
+
+/// What typed text says about when an entry happened: at a minute or a second, or sometime on
+/// a day.
+fn parse_time(text: &str) -> Result<Time, String> {
+    use chrono::{Local, NaiveDate, NaiveDateTime};
+    let text = text.trim();
+    let secs = |at: NaiveDateTime| {
+        at.and_local_timezone(Local)
+            .earliest()
+            .and_then(|at| u64::try_from(at.timestamp()).ok())
+    };
+    let exact = ["%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"]
+        .iter()
+        .find_map(|f| NaiveDateTime::parse_from_str(text, f).ok());
+    let time = match exact {
+        Some(at) => secs(at).map(|when| Time { when, until: None }),
+        None => NaiveDate::parse_from_str(text, "%Y-%m-%d")
+            .ok()
+            .and_then(|day| {
+                let when = secs(day.and_hms_opt(0, 0, 0)?)?;
+                // the next midnight, which is a day later but on days the clocks change
+                let until = secs(day.succ_opt()?.and_hms_opt(0, 0, 0)?).unwrap_or(when + DAY);
+                Some(Time {
+                    when,
+                    until: Some(until),
+                })
+            }),
+    };
+    time.ok_or_else(|| "a time is like 2026-12-11 14:03, or a day like 2026-12-11".into())
+}
+
 impl App {
     pub fn new(node: Option<Node>, book: Option<Book>) -> Self {
         let mut app = Self {
@@ -282,8 +346,8 @@ impl App {
             confirm: None,
             search: Search::default(),
             status: Status {
-                text: "Enter edits a value · Ctrl+Enter adds an entry · Ctrl+F searches · \
-                       Ctrl+L filters"
+                text: "Enter edits a value or the time · Ctrl+Enter adds an entry · Ctrl+F \
+                       searches · Ctrl+L filters"
                     .into(),
                 error: false,
             },
@@ -378,6 +442,17 @@ impl App {
         self.shown.iter().position(|&i| self.rows[i].id == id)
     }
 
+    /// When a row's entry happened, which a draft may not say yet.
+    fn row_time(&self, row: usize) -> Option<Time> {
+        match self.row_ref(row) {
+            RowRef::Draft => self.draft.as_ref().and_then(|d| d.time),
+            RowRef::Entry(i) => self.rows.get(i).map(|r| Time {
+                when: r.when,
+                until: r.until,
+            }),
+        }
+    }
+
     fn row_entry(&self, row: usize) -> Option<&Entry> {
         match self.row_ref(row) {
             RowRef::Draft => self.draft.as_ref().map(|d| &d.entry),
@@ -411,7 +486,7 @@ impl App {
 
     fn slots(&self, row: usize) -> Vec<Slot> {
         let n = self.row_entry(row).map_or(0, |e| e.fields.len());
-        let mut s = vec![Slot::Kind];
+        let mut s = vec![Slot::Time, Slot::Kind];
         s.extend((0..n).map(Slot::Field));
         s.push(Slot::End);
         s
@@ -436,7 +511,7 @@ impl App {
         let (Some(book), Some(d)) = (&self.book, &mut self.draft) else {
             return;
         };
-        d.errors = match book.check(&Change::Add(d.entry.clone())) {
+        d.errors = match book.check(&Change::Add(d.entry.clone(), d.time)) {
             Ok(impact) => describe(&self.rows, &impact),
             Err(why) => vec![why],
         };
@@ -479,12 +554,13 @@ impl App {
                 self.filter.kept = Some(id);
                 let (row, slot) = (self.cursor.row, self.cursor.slot);
                 let what = match &change {
-                    Change::Add(_) => {
+                    Change::Add(..) => {
                         self.draft = None;
-                        "added the entry"
+                        "added the entry".into()
                     }
-                    Change::Edit(..) => "saved",
-                    Change::Delete(_) => "deleted the entry",
+                    Change::Edit(..) => "saved".into(),
+                    Change::Retime(_, t) => format!("moved the entry to {}", time_text(*t)),
+                    Change::Delete(_) => "deleted the entry".into(),
                 };
                 self.reload();
                 let row = self.display_row(id).unwrap_or(row);
@@ -535,6 +611,7 @@ impl App {
                 kind: String::new(),
                 fields: Vec::new(),
             },
+            time: None,
             errors: Vec::new(),
         });
         self.anchor = None;
@@ -544,8 +621,8 @@ impl App {
 
     fn commit_draft(&mut self) {
         let Some(d) = &self.draft else { return };
-        let entry = d.entry.clone();
-        self.propose(Change::Add(entry));
+        let change = Change::Add(d.entry.clone(), d.time);
+        self.propose(change);
     }
 
     /// Pasted lines become entries, each checked as it's added.
@@ -554,7 +631,7 @@ impl App {
         let (mut added, mut rejected) = (0, Vec::new());
         for line in text.lines().filter(|l| !l.trim().is_empty()) {
             let change = match model::parse_line(line) {
-                Ok(e) => Change::Add(e),
+                Ok(e) => Change::Add(e, None),
                 Err(e) => {
                     rejected.push(e);
                     continue;
@@ -591,7 +668,13 @@ impl App {
         let Some(entry) = self.row_entry(self.cursor.row) else {
             return;
         };
+        let now = Time {
+            when: rigatonn::now_secs(),
+            until: None,
+        };
+        let time = self.row_time(self.cursor.row).unwrap_or(now);
         let text = initial.unwrap_or_else(|| match &target {
+            Target::Time => time_text(time),
             Target::Kind => entry.kind.clone(),
             Target::Key => String::new(),
             Target::Value { field, .. } => field
@@ -621,6 +704,7 @@ impl App {
             return;
         };
         let target = match self.cursor.slot {
+            Slot::Time => Target::Time,
             Slot::Kind if draft => Target::Kind,
             Slot::Kind => {
                 self.set_status("the kind of an entry can't be changed", true);
@@ -642,7 +726,7 @@ impl App {
         let value = parse_input(&edit.text);
         match &edit.target {
             Target::Kind => entry.kind = edit.text.clone(),
-            Target::Key => {}
+            Target::Time | Target::Key => {}
             Target::Value { field: Some(i), .. } => entry.fields[*i].value = value,
             Target::Value { field: None, key } => entry.fields.push(Field {
                 key: key.clone(),
@@ -697,6 +781,7 @@ impl App {
             .unwrap_or_default();
 
         match &target {
+            Target::Time => {}
             Target::Kind => {
                 constrained = !schema.kinds.is_empty();
                 for k in &schema.kinds {
@@ -773,7 +858,7 @@ impl App {
             (s.hint != "forms", l != needle, !l.starts_with(&needle))
         });
 
-        let checks = matches!(target, Target::Value { .. }) && self.book.is_some();
+        let checks = matches!(target, Target::Value { .. } | Target::Time) && self.book.is_some();
         let edit = self.edit.as_mut().unwrap();
         edit.selected = (constrained && !suggestions.is_empty()).then_some(0);
         edit.suggestions = suggestions;
@@ -787,20 +872,45 @@ impl App {
             edit.errors
                 .push("keys can't have spaces, '=', '\"' or '/'".into());
         }
+        if let Target::Time = target
+            && let Err(why) = parse_time(&text)
+        {
+            edit.errors.push(why);
+        }
         if checks {
             edit.check_at = Some(Instant::now() + CHECK_DELAY);
         }
     }
 
+    /// The time typed, or none if it's the one the row has: it may be one the text can't say.
+    fn typed_time(&self, text: &str) -> Result<Option<Time>, String> {
+        let current = self.row_time(self.cursor.row);
+        if current.is_some_and(|t| time_text(t) == text.trim()) {
+            return Ok(None);
+        }
+        parse_time(text).map(Some)
+    }
+
     /// Checks the change being typed, as committing it would.
     fn check_edit(&mut self) {
-        let Some(after) = self.edited_entry() else {
-            return;
-        };
-        let change = match self.row_ref(self.cursor.row) {
-            RowRef::Entry(i) => Change::Edit(self.rows[i].id, after),
+        let Some(edit) = &self.edit else { return };
+        let change = match (self.row_ref(self.cursor.row), &edit.target) {
+            (RowRef::Entry(i), Target::Time) => match self.typed_time(&edit.text) {
+                Ok(Some(time)) => Change::Retime(self.rows[i].id, time),
+                // nothing to check, or the error says why already
+                _ => {
+                    self.edit.as_mut().unwrap().check_at = None;
+                    return;
+                }
+            },
+            (RowRef::Entry(i), _) => {
+                let Some(after) = self.edited_entry() else {
+                    return;
+                };
+                Change::Edit(self.rows[i].id, after)
+            }
             // drafts are checked as a whole, once they're done
-            RowRef::Draft => {
+            (RowRef::Draft, _) => {
                 self.edit.as_mut().unwrap().check_at = None;
                 return;
             }
@@ -829,6 +939,27 @@ impl App {
         let target = edit.target.clone();
         let row = self.cursor.row;
         match target {
+            Target::Time => {
+                let time = match self.typed_time(&text) {
+                    Ok(time) => time,
+                    Err(why) => {
+                        self.set_status(why, true);
+                        return;
+                    }
+                };
+                match (self.row_ref(row), time) {
+                    (_, None) => self.edit = None,
+                    (RowRef::Draft, Some(time)) => {
+                        self.draft.as_mut().unwrap().time = Some(time);
+                        self.edit = None;
+                        self.lint_draft();
+                        self.set_status(format!("it happened {}", time_text(time)), false);
+                    }
+                    (RowRef::Entry(i), Some(time)) => {
+                        self.propose(Change::Retime(self.rows[i].id, time));
+                    }
+                }
+            }
             Target::Kind => {
                 let schema = self.book.as_ref().map(|b| b.schema.clone());
                 let d = self.draft.as_mut().unwrap();
@@ -1255,6 +1386,8 @@ impl App {
 
     fn slot_span(layout: &model::Layout, slot: Slot) -> (usize, usize) {
         match slot {
+            // in the gutter, not the line
+            Slot::Time => (0, 0),
             Slot::Kind => layout.kind,
             Slot::Field(i) => layout.fields.get(i).map_or((0, 0), |&(s, _, e)| (s, e)),
             Slot::End => {
@@ -1264,7 +1397,12 @@ impl App {
         }
     }
 
-    fn slot_at(layout: &model::Layout, col: usize) -> Slot {
+    /// The slot at a column of the line; a negative one is in the gutter.
+    fn slot_at(layout: &model::Layout, col: f32) -> Slot {
+        if col < -1.0 {
+            return Slot::Time;
+        }
+        let col = col.max(0.0) as usize;
         if col < layout.kind.1 + 2 {
             return Slot::Kind;
         }
@@ -1346,16 +1484,29 @@ impl App {
                 painter.rect_filled(col_rect(a, a + n), 2.0, bg);
             }
         }
+        // where the time shows in the gutter, right-aligned
+        let time_rect = Rect::from_x_y_ranges(
+            text_x - (TIME_COLS + 2) as f32 * self.char_w..=text_x - 2.0 * self.char_w,
+            rect.y_range(),
+        );
         let on_cursor = self.cursor.row == row;
         if on_cursor && self.edit.is_none() {
-            let (a, b) = Self::slot_span(&layout, self.cursor.slot);
-            painter.rect_filled(col_rect(a, b), 2.0, p.cursor_bg);
+            let span = match self.cursor.slot {
+                Slot::Time => time_rect,
+                slot => {
+                    let (a, b) = Self::slot_span(&layout, slot);
+                    col_rect(a, b)
+                }
+            };
+            painter.rect_filled(span, 2.0, p.cursor_bg);
         }
+        let editing = on_cursor && self.edit.is_some();
+        let editing_time = editing && self.edit.as_ref().is_some_and(|e| e.target == Target::Time);
 
         // Gutter: when it happened, and whether the state module rejects it.
         let rejected = record.as_ref().and_then(|r| r.failure.clone());
-        let time = match &record {
-            Some(r) => time_label(r.when, r.until),
+        let time = match self.row_time(row) {
+            Some(t) => time_label(t.when, t.until),
             None => "new".into(),
         };
         let gutter_color = if rejected.is_some() {
@@ -1365,20 +1516,21 @@ impl App {
         } else {
             p.gutter
         };
-        painter.text(
-            Pos2::new(text_x - self.char_w * 2.0, origin.y),
-            Align2::RIGHT_TOP,
-            time,
-            FontId::monospace(FONT_SIZE),
-            gutter_color,
-        );
+        if !editing_time {
+            painter.text(
+                Pos2::new(time_rect.right(), origin.y),
+                Align2::RIGHT_TOP,
+                time,
+                FontId::monospace(FONT_SIZE),
+                gutter_color,
+            );
+        }
 
         let mut colors = self.token_colors(&entry, &layout, p);
         if rejected.is_some() {
             colors.iter_mut().for_each(|c| *c = c.gamma_multiply(0.5));
         }
-        let editing = on_cursor && self.edit.is_some();
-        if !editing {
+        if !editing || editing_time {
             self.paint_text(&painter, origin, &chars, &colors);
             let mut tail = chars.len() + 2;
             if on_cursor && self.cursor.slot == Slot::End {
@@ -1408,7 +1560,17 @@ impl App {
                     p.error,
                 );
             }
-        } else {
+        }
+        if editing_time {
+            let cols = self.edit.as_ref().unwrap().text.chars().count() + 1;
+            let editor_rect = Rect::from_min_size(
+                Pos2::new(rect.left() + 2.0, origin.y - 1.0),
+                Vec2::new(cols.max(TIME_COLS) as f32 * self.char_w + 4.0, self.row_h),
+            );
+            // it may run over the line, when it's longer than the gutter
+            painter.rect_filled(editor_rect, 2.0, ui.visuals().extreme_bg_color);
+            self.show_edit_box(ui, &painter, editor_rect, p);
+        } else if editing {
             self.show_editor(ui, &painter, origin, &layout, &chars, &colors, p);
         }
 
@@ -1417,7 +1579,7 @@ impl App {
             && self.confirm.is_none()
             && let Some(pos) = resp.interact_pointer_pos()
         {
-            let col = ((pos.x - text_x) / self.char_w).max(0.0) as usize;
+            let col = (pos.x - text_x) / self.char_w;
             let slot = Self::slot_at(&layout, col);
             if self.edit.is_some() && (row, slot) != (self.cursor.row, self.cursor.slot) {
                 self.edit = None;
@@ -1454,6 +1616,8 @@ impl App {
         // suffix are depends on which token is being edited.
         let (prefix_end, suffix_start, extra): (usize, usize, String) = match &edit.target {
             Target::Kind => (0, layout.kind.1, String::new()),
+            // edited in the gutter, with the line as it is
+            Target::Time => (n, n, String::new()),
             Target::Key => (n, n, " ".into()),
             Target::Value { field: None, key } => (n, n, format!(" {key}=")),
             Target::Value { field: Some(i), .. } => {
@@ -1480,13 +1644,31 @@ impl App {
             col += extra_chars.len();
         }
 
-        let confirming = self.confirm.is_some();
-        let edit = self.edit.as_mut().unwrap();
         let text_cols = edit.text.chars().count() + 1;
         let editor_rect = Rect::from_min_size(
             origin + Vec2::new(col as f32 * self.char_w - 2.0, -1.0),
             Vec2::new(text_cols as f32 * self.char_w + 4.0, self.row_h),
         );
+        let suffix_origin = Pos2::new(editor_rect.right() + 2.0, origin.y);
+        self.paint_text(
+            painter,
+            suffix_origin,
+            &chars[suffix_start..],
+            &colors[suffix_start..],
+        );
+        self.show_edit_box(ui, painter, editor_rect, p);
+    }
+
+    /// The text box of the edit, with its suggestions and what checking it says.
+    fn show_edit_box(
+        &mut self,
+        ui: &mut egui::Ui,
+        painter: &egui::Painter,
+        editor_rect: Rect,
+        p: &Palette,
+    ) {
+        let confirming = self.confirm.is_some();
+        let edit = self.edit.as_mut().unwrap();
         let (frame_color, text_color) = if !edit.errors.is_empty() {
             (p.error, p.error)
         } else if !edit.warnings.is_empty() {
@@ -1501,7 +1683,7 @@ impl App {
             .text_color(text_color)
             .frame(egui::Frame::NONE)
             .margin(Vec2::new(2.0, 1.0))
-            .desired_width(text_cols as f32 * self.char_w)
+            .desired_width(editor_rect.width() - 4.0)
             .show(&mut ui.new_child(egui::UiBuilder::new().max_rect(editor_rect)));
         painter.rect_stroke(
             editor_rect,
@@ -1522,13 +1704,6 @@ impl App {
         } else if nothing_focused && !confirming {
             out.response.request_focus();
         }
-        let suffix_origin = Pos2::new(editor_rect.right() + 2.0, origin.y);
-        self.paint_text(
-            painter,
-            suffix_origin,
-            &chars[suffix_start..],
-            &colors[suffix_start..],
-        );
 
         self.refresh_edit();
         if let Some(at) = self.edit.as_ref().and_then(|e| e.check_at) {
@@ -1601,8 +1776,9 @@ impl App {
         egui::Modal::new(egui::Id::unique("confirm")).show(ctx, |ui| {
             ui.set_max_width(640.0);
             let what = match confirm.change {
-                Change::Add(_) => "Adding this entry",
+                Change::Add(..) => "Adding this entry",
                 Change::Edit(..) => "This change",
+                Change::Retime(..) => "Moving this entry",
                 Change::Delete(_) => "Deleting this entry",
             };
             ui.heading(format!("{what} breaks other entries"));
@@ -1670,6 +1846,10 @@ impl App {
                 self.filter.query.clear();
                 self.set_filter();
             }
+            if self.book.is_some() {
+                ui.separator();
+                self.show_draft_buttons(ui);
+            }
             if let Some(node) = &self.node {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let peers = format!("Peers ({} connected)", node.connected());
@@ -1681,6 +1861,32 @@ impl App {
         });
         if let Some(ledger) = pick {
             self.open_book(Book::open(ledger));
+        }
+    }
+
+    /// Starts a new entry, or adds or discards the one being composed, as Ctrl+Enter and Esc do.
+    fn show_draft_buttons(&mut self, ui: &mut egui::Ui) {
+        if self.draft.is_none() {
+            if ui
+                .button("+ New entry")
+                .on_hover_text("Ctrl+Enter")
+                .clicked()
+            {
+                self.new_draft();
+            }
+            return;
+        }
+        if ui.button("Add entry").on_hover_text("Ctrl+Enter").clicked() {
+            // what's being typed goes in first
+            if self.edit.is_some() {
+                self.commit_edit();
+            }
+            if self.edit.is_none() {
+                self.commit_draft();
+            }
+        }
+        if ui.button("Discard").on_hover_text("Esc").clicked() {
+            self.delete_row(self.shown.len());
         }
     }
 
@@ -1801,7 +2007,7 @@ impl App {
             false => format!("{} of {} entries", self.shown.len(), self.rows.len()),
         };
         ui.weak(format!(
-            "{count} · Up/Down rows · Left/Right/Tab fields · Enter edit · type to replace · \
+            "{count} · Up/Down rows · Left/Right/Tab fields and time · Enter edit · type to replace · \
              Del remove field · Shift+Del delete entry · Ctrl+Enter new/add entry · \
              Ctrl+C/V copy/paste rows · Ctrl+L filter",
         ));
@@ -1938,7 +2144,12 @@ impl eframe::App for App {
             self.view_offset = out.state.clamped_offset().y;
             self.view_height = out.inner_rect.height();
             if n == 0 && self.rows.is_empty() {
-                ui.weak("No entries yet. Press Ctrl+Enter to add one.");
+                ui.horizontal(|ui| {
+                    ui.weak("No entries yet.");
+                    if ui.button("Add one").on_hover_text("Ctrl+Enter").clicked() {
+                        self.new_draft();
+                    }
+                });
             } else if n == 0 {
                 ui.weak("No entries match the filter.");
             }

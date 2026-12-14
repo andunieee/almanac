@@ -1411,6 +1411,46 @@ impl<S: Store + 'static> RunEnvironment<S> {
         Ok(self.version(id, None, version, String::new(), Vec::new(), true))
     }
 
+    /// Says an entry happened at another time: from `when`, by `until` if that's given (see
+    /// [`Entry::until`]). The id says when it happened, so that's another entry with its
+    /// contents, which is added as the old one is deleted, together: rejected as a whole if
+    /// the state module rejects the new one. Returns the new entry.
+    pub fn retime(
+        &mut self,
+        id: EntryId,
+        when: u64,
+        until: Option<u64>,
+    ) -> Result<(Entry, ApplyReport), RunError> {
+        let (void, moved) = self.retimed(id, when, until)?;
+        let report = self.process(&[void, moved.clone()], true)?;
+        Ok((moved, report))
+    }
+
+    /// What retiming an entry would do to the others (see [`Impact`]), without retiming it.
+    /// Fails as [`Self::retime`] would.
+    pub fn check_retime(
+        &mut self,
+        id: EntryId,
+        when: u64,
+        until: Option<u64>,
+    ) -> Result<Impact, RunError> {
+        let (void, moved) = self.retimed(id, when, until)?;
+        Ok(self.run_new(&[void, moved], true, false)?.1)
+    }
+
+    /// The void version of an entry, and the entry with its contents at another time.
+    fn retimed(
+        &mut self,
+        id: EntryId,
+        when: u64,
+        until: Option<u64>,
+    ) -> Result<(Entry, Entry), RunError> {
+        let void = self.deleted(id)?;
+        let current = self.get_entry(id)?.ok_or(RunError::NotFound(id))?;
+        let moved = self.added(current.kind, current.values, Some(when), until)?;
+        Ok((void, moved))
+    }
+
     /// Makes an older version (by its [`Entry::version_key`]) the entry again, by adding a
     /// new version with its contents (see [`Self::edit`]).
     pub fn revert(

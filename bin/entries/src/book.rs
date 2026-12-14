@@ -24,12 +24,21 @@ pub struct Row {
     pub failure: Option<String>,
 }
 
+/// When an event happened: at `when`, or sometime from it by `until` (seconds).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Time {
+    pub when: u64,
+    pub until: Option<u64>,
+}
+
 /// A change to the entries.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Change {
-    /// a new entry, which happens now
-    Add(Entry),
+    /// a new entry, which happens now unless it's given a time
+    Add(Entry, Option<Time>),
     Edit(EntryId, Entry),
+    /// says an entry happened at another time, which makes it another entry
+    Retime(EntryId, Time),
     Delete(EntryId),
 }
 
@@ -109,26 +118,40 @@ impl Book {
     pub fn check(&self, change: &Change) -> Result<Impact, String> {
         let mut env = self.ledger.env();
         match change {
-            Change::Add(e) => env.check_add(e.kind.clone(), e.values(), None, None),
+            Change::Add(e, time) => env.check_add(
+                e.kind.clone(),
+                e.values(),
+                time.map(|t| t.when),
+                time.and_then(|t| t.until),
+            ),
             Change::Edit(id, e) => {
                 let until = env.get_entry(*id).map_err(why)?.and_then(|e| e.until);
                 env.check_edit(*id, until, e.kind.clone(), e.values())
             }
+            Change::Retime(id, t) => env.check_retime(*id, t.when, t.until),
             Change::Delete(id) => env.check_delete(*id),
         }
         .map_err(why)
     }
 
-    /// Makes a change. Returns the id of the entry it's to.
+    /// Makes a change. Returns the id of the entry it's to (the new one, for a retime).
     pub fn apply(&self, change: &Change) -> Result<EntryId, String> {
         let mut env = self.ledger.env();
         match change {
-            Change::Add(e) => env.add(e.kind.clone(), e.values(), None).map(|e| e.id),
+            Change::Add(e, time) => env
+                .add_with_report(
+                    e.kind.clone(),
+                    e.values(),
+                    time.map(|t| t.when),
+                    time.and_then(|t| t.until),
+                )
+                .map(|(e, _)| e.id),
             Change::Edit(id, e) => {
                 let until = env.get_entry(*id).map_err(why)?.and_then(|e| e.until);
                 env.edit(*id, until, e.kind.clone(), e.values())
                     .map(|(e, _)| e.id)
             }
+            Change::Retime(id, t) => env.retime(*id, t.when, t.until).map(|(e, _)| e.id),
             Change::Delete(id) => env.delete(*id).map(|_| *id),
         }
         .map_err(why)
