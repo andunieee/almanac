@@ -383,6 +383,7 @@ impl App {
     /// Shows the entries the filter lets through, keeping the cursor on the entry `at`, or
     /// on the draft.
     fn show_matching(&mut self, at: Option<EntryId>, on_draft: bool) {
+        let unselected = !self.has_cursor();
         let (filter, kept) = (&self.filter.parsed, self.filter.kept);
         self.shown = (self.rows.iter().enumerate())
             .filter(|(_, r)| Some(r.id) == kept || filter.matches(&r.entry))
@@ -402,7 +403,26 @@ impl App {
                 }
             }
         }
-        self.cursor.row = self.cursor.row.min(self.row_count().saturating_sub(1));
+        self.cursor.row = if unselected {
+            self.row_count()
+        } else {
+            self.cursor.row.min(self.row_count().saturating_sub(1))
+        };
+    }
+
+    /// Whether a row is selected: with none, the cursor is past the last one.
+    fn has_cursor(&self) -> bool {
+        self.cursor.row < self.row_count()
+    }
+
+    /// Selects no row, so that a new entry goes at the end and happens as it's added.
+    fn unselect(&mut self) {
+        self.edit = None;
+        self.anchor = None;
+        self.cursor = Cursor {
+            row: self.row_count(),
+            slot: Slot::Kind,
+        };
     }
 
     fn set_filter(&mut self) {
@@ -611,10 +631,14 @@ impl App {
     fn delete_row(&mut self, row: usize) {
         match self.row_ref(row) {
             RowRef::Draft => {
-                self.draft = None;
+                let after = self.draft.take().and_then(|d| d.after);
                 self.edit = None;
                 self.set_status("discarded the new entry", false);
-                self.move_to(row, Slot::Kind);
+                match after.and_then(|id| self.display_row(id)) {
+                    Some(row) => self.move_to(row, Slot::Kind),
+                    // it was at the end, with nothing selected
+                    None => self.unselect(),
+                }
             }
             RowRef::Entry(i) => {
                 self.propose(Change::Delete(self.rows[i].id));
@@ -1305,6 +1329,15 @@ impl App {
                 }
                 app.move_to(to, slot);
             };
+            // with no row selected, only what selects one or starts an entry does anything
+            let vertical_key = matches!(
+                key,
+                Key::ArrowUp | Key::ArrowDown | Key::PageUp | Key::PageDown
+            ) || (matches!(key, Key::Home | Key::End | Key::Enter)
+                && mods.command);
+            if !self.has_cursor() && !vertical_key && key != Key::Escape {
+                continue;
+            }
             match key {
                 Key::ArrowUp => vertical(self, row.saturating_sub(1)),
                 Key::ArrowDown => vertical(self, row + 1),
@@ -2198,6 +2231,18 @@ impl eframe::App for App {
             });
             self.view_offset = out.state.clamped_offset().y;
             self.view_height = out.inner_rect.height();
+            // a click below the rows selects none of them
+            let below_rows = ui.input(|i| {
+                i.pointer.primary_clicked()
+                    && i.pointer.interact_pos().is_some_and(|pos| {
+                        out.inner_rect.contains(pos)
+                            && pos.y - out.inner_rect.top() + self.view_offset
+                                >= n as f32 * self.row_h
+                    })
+            });
+            if below_rows && self.draft.is_none() && self.confirm.is_none() {
+                self.unselect();
+            }
             if n == 0 && self.rows.is_empty() {
                 ui.horizontal(|ui| {
                     ui.weak("No entries yet.");
