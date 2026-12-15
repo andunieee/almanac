@@ -203,8 +203,25 @@ pub async fn publish(
     built: &Modules,
     sdk: &Path,
 ) -> Result<Option<Publication>, String> {
-    if !files.contains_key(&Program::State.file()) {
+    publish_with(files, &BTreeMap::new(), config, built, sdk).await
+}
+
+/// Publishes as [`publish`] does, with programs given as WASM too, built elsewhere: `prebuilt`,
+/// by the file their source would have (`view_main.rs` for a view called main), which they're
+/// published without. A program can't be both.
+pub async fn publish_with(
+    files: &Files,
+    prebuilt: &BTreeMap<String, Vec<u8>>,
+    config: &Config,
+    built: &Modules,
+    sdk: &Path,
+) -> Result<Option<Publication>, String> {
+    let state = Program::State.file();
+    if !files.contains_key(&state) && !prebuilt.contains_key(&state) {
         return Err("A ledger needs its state module, state.rs.".into());
+    }
+    if let Some(both) = prebuilt.keys().find(|file| files.contains_key(*file)) {
+        return Err(format!("{both} is given both as its source and built."));
     }
     let published = published(config, built);
     // what each program runs now, if it was published as it is
@@ -218,6 +235,14 @@ pub async fn publish(
     let mut hashes: Vec<(Program, ModuleHash)> = Vec::new();
     let mut failed = Vec::new();
     let mut compiled = 0;
+    for (name, wasm) in prebuilt {
+        let program = Program::of_file(name)?;
+        let hash = ModuleHash::of(wasm);
+        if !built.contains_key(&hash) {
+            modules.insert(hash, wasm.clone());
+        }
+        hashes.push((program, hash));
+    }
     for name in ordered(files) {
         let program = Program::of_file(&name)?;
         let text = &files[&name];
@@ -253,6 +278,8 @@ pub async fn publish(
             text: hash,
         });
     }
+    // the built ones among the others, as they're listed
+    hashes.sort_by_key(|(program, _)| program.rank());
     let mut next = config.clone();
     next.views.clear();
     next.reports.clear();

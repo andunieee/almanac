@@ -13,6 +13,7 @@ use rigatonn_node::{Library, net, reports};
 use std::io::Write;
 
 mod editable_entry;
+mod project;
 mod text_view;
 mod view;
 use crate::editable_entry::EditableEntry;
@@ -148,6 +149,29 @@ enum Commands {
         /// give up after this many seconds
         #[arg(long, default_value_t = 60)]
         timeout: u64,
+    },
+    /// make a directory a new ledger's, to edit and `push`: its programs (state.rs, schema.rs,
+    /// view_<name>.rs and report_<name>.rs, any of which may be .wasm, built elsewhere instead),
+    /// ledger.toml (its name and members), rule.cel (who may write what) and dictation.toml (the
+    /// models the apps take dictation with)
+    Init {
+        dir: std::path::PathBuf,
+        /// what the ledger's called (default: the directory's name)
+        title: Option<String>,
+    },
+    /// write the ledger's programs and config in a directory (new, or empty), as `init` lays
+    /// them out, to edit and `push`
+    Export { dir: std::path::PathBuf },
+    /// make a ledger what a directory (see `init`) says, compiling its sources: found it, if
+    /// its ledger.toml has no id yet (which it then writes there), or else update it, as its
+    /// leader
+    Push {
+        #[arg(default_value = ".")]
+        dir: std::path::PathBuf,
+        /// the wasm SDK to compile the sources with (default: RIGATONN_WASM_SDK, or else
+        /// wasm-sdk in --dir)
+        #[arg(long)]
+        sdk: Option<std::path::PathBuf>,
     },
     /// join a ledger a peer shares with this one (`--ledger`, or the first it shares), and sync
     /// it, once
@@ -338,6 +362,20 @@ fn parse_key_val(s: &str) -> Result<(String, rmpv::Value), anyhow::Error> {
 
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
+    if let Commands::Init { dir, title } = &cli.command {
+        let title = title.clone().unwrap_or_else(|| {
+            let dir = std::path::absolute(dir).unwrap_or_else(|_| dir.clone());
+            dir.file_name()
+                .map_or("ledger".into(), |n| n.to_string_lossy().into_owned())
+        });
+        project::init(dir, &title)?;
+        writeln!(
+            std::io::stderr(),
+            "{} is a new ledger's, called {title}: edit its files, and `push` it",
+            dir.display()
+        )?;
+        return Ok(());
+    }
     let (library, secret) = load(&cli)?;
     match &cli.command {
         Commands::Join { peer, timeout } => {
@@ -363,6 +401,18 @@ fn main() -> anyhow::Result<()> {
         }
         _ => {}
     }
+    if let Commands::Push { dir, sdk } = &cli.command {
+        let sdk = sdk
+            .clone()
+            .or_else(|| std::env::var_os("RIGATONN_WASM_SDK").map(Into::into))
+            .unwrap_or_else(|| cli.dir.join("wasm-sdk"));
+        match project::push(&library, &cli.name(), dir, &sdk)? {
+            project::Pushed::Founded(id) => writeln!(std::io::stderr(), "founded ledger {id}")?,
+            project::Pushed::Updated(report) => print_report(&report)?,
+            project::Pushed::Unchanged => writeln!(std::io::stderr(), "it's as it says already")?,
+        }
+        return Ok(());
+    }
     if let Commands::Id = cli.command {
         writeln!(std::io::stdout(), "peer {}", secret.public())?;
         if let Ok(ledger) = pick(&cli, &library) {
@@ -371,6 +421,16 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     let ledger = pick(&cli, &library)?;
+    if let Commands::Export { dir } = &cli.command {
+        let missing = project::export(&ledger, dir)?;
+        for file in missing {
+            writeln!(
+                std::io::stderr(),
+                "{file} isn't here yet: sync the ledger to have it"
+            )?;
+        }
+        return Ok(());
+    }
     match cli.command {
         Commands::Rule { rule } => {
             Rule::check(&rule).map_err(|e| anyhow!("the rule doesn't compile: {e}"))?;
@@ -445,6 +505,9 @@ fn main() -> anyhow::Result<()> {
             view::run(&mut env, &name)?
         }
         Commands::Id
+        | Commands::Init { .. }
+        | Commands::Export { .. }
+        | Commands::Push { .. }
         | Commands::Sync { .. }
         | Commands::Join { .. }
         | Commands::Rule { .. }
