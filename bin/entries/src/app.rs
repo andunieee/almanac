@@ -237,11 +237,11 @@ pub struct App {
     status: Status,
     forms: Forms,
     settings: Settings,
-    /// What the schema calls the values of entries' references, by the entries' lines: as of
-    /// the state now, so they're asked again when it changes.
-    names: HashMap<String, Vec<Option<String>>>,
+    /// What the schema calls the values of entries' references, by the entries' ids and lines:
+    /// as of the state now, so they're asked again when it changes.
+    names: HashMap<Named, Vec<Option<String>>>,
     /// Entries shown without their names yet, by their lines, asked about all at once.
-    unnamed: Vec<(String, Entry)>,
+    unnamed: Vec<(Named, Entry)>,
     scroll_to: Option<usize>,
     view_offset: f32,
     view_height: f32,
@@ -293,6 +293,9 @@ fn search_id() -> egui::Id {
 fn filter_id() -> egui::Id {
     egui::Id::unique("filter")
 }
+
+/// An entry whose references are named: its id (none for a new one) and its line.
+type Named = (Option<EntryId>, String);
 
 /// When an entry happened, as the gutter shows it: the minute, or only the day unless
 /// `show_time`.
@@ -1699,13 +1702,13 @@ impl App {
 
     /// What the schema calls the values of an entry's references, if it's said yet: until then,
     /// it's asked about with the other entries shown, once they're drawn.
-    fn names(&mut self, entry: &Entry) -> Vec<Option<String>> {
-        let line = model::layout(entry).text;
-        if let Some(names) = self.names.get(&line) {
+    fn names(&mut self, id: Option<EntryId>, entry: &Entry) -> Vec<Option<String>> {
+        let named = (id, model::layout(entry).text);
+        if let Some(names) = self.names.get(&named) {
             return names.clone();
         }
-        if !self.unnamed.iter().any(|(l, _)| *l == line) {
-            self.unnamed.push((line, entry.clone()));
+        if !self.unnamed.iter().any(|(n, _)| *n == named) {
+            self.unnamed.push((named, entry.clone()));
         }
         Vec::new()
     }
@@ -1733,19 +1736,19 @@ impl App {
             })
             .collect();
         let requests: Vec<LabelRequest> = (unnamed.iter().zip(&refs))
-            .flat_map(|((_, e), refs)| {
+            .flat_map(|(((id, _), e), refs)| {
                 (e.fields.iter().zip(refs))
                     .filter(|(_, is_ref)| **is_ref)
                     .map(|(f, _)| LabelRequest {
                         kind: e.kind.clone(),
+                        entry: *id,
                         key: f.key.clone(),
                         value: f.value.clone(),
-                        values: e.json_values(),
                     })
             })
             .collect();
         let mut labels = book.labels(&requests).into_iter();
-        for ((line, _), refs) in unnamed.into_iter().zip(refs) {
+        for ((named, _), refs) in unnamed.into_iter().zip(refs) {
             let names = (refs.into_iter())
                 .map(|is_ref| {
                     if is_ref {
@@ -1755,7 +1758,7 @@ impl App {
                     }
                 })
                 .collect();
-            self.names.insert(line, names);
+            self.names.insert(named, names);
         }
         if !requests.is_empty() {
             ctx.request_repaint();
@@ -1845,7 +1848,7 @@ impl App {
         // what's wrong with it, if it's new or changed
         let draft_errors =
             (self.row_draft(row).and_then(|key| self.draft(key))).map(|d| d.errors.clone());
-        let names = self.names(&entry);
+        let names = self.names(record.as_ref().map(|r| r.id), &entry);
         let layout = model::layout_named(&entry, &names);
         let chars: Vec<char> = layout.text.chars().collect();
         let width = ui
@@ -2543,8 +2546,12 @@ impl App {
 
     /// What the references of the entry on a row are called, once the schema's been asked.
     pub fn row_names(&self, row: usize) -> Vec<Option<String>> {
+        let id = match self.row_ref(row) {
+            RowRef::Entry(i) => self.rows.get(i).map(|r| r.id),
+            RowRef::Draft(_) => None,
+        };
         let line = self.row_entry(row).map(|e| model::layout(e).text);
-        line.and_then(|line| self.names.get(&line).cloned())
+        line.and_then(|line| self.names.get(&(id, line)).cloned())
             .unwrap_or_default()
     }
 

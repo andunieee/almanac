@@ -147,8 +147,9 @@ Suggestions come from the state, read with `state_get`.
 `.reference()` marks a key whose values point at something in the state, like an id, which
 apps would otherwise show bare. `label()` (optional) names such a value: it's given
 `request.kind` and `request.key` (so it knows what the value refers to there),
-`request.value`, and `request.values` (the entry's other values), and answers `Some(name)` read
-from the state, or `None`. It's called for many values at once and the names are cached, so it
+`request.value`, and `request.entry` (the entry's `EntryId`, whose `.secs()` is when it
+happened; `None` for one not added yet), and answers `Some(name)` read from the state, or
+`None`. It's called for many values at once and the names are cached, so it
 only reads the state, cheaply. Names come from the current state, so give what's referred to
 ids that are never reused (a counter kept in the state, not list indexes, which shift when
 something is removed), or old entries end up named after something else.

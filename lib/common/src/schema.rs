@@ -16,6 +16,7 @@
 //! A schema only helps people make entries the state module takes: the state module still
 //! decides, in `process`.
 
+use crate::entry::EntryId;
 use crate::view::EntryValues;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -144,13 +145,13 @@ impl Suggestion {
     }
 }
 
-/// What to call `value`, of `key` of an entry of `kind`, which has `values` besides: the name of
-/// what it refers to, say, for an id.
+/// What to call `value`, of `key` of the entry `entry` of `kind`: the name of what it refers
+/// to, say, for an id. `entry` (whose id says when it happened) is none for one not added yet.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct LabelRequest {
     pub kind: String,
+    #[serde(default)]
+    pub entry: Option<EntryId>,
     pub key: String,
     pub value: Value,
-    #[serde(default)]
-    pub values: EntryValues,
 }
