@@ -13,6 +13,10 @@ use crate::book::{Book, Change, Row, Time};
 use crate::model::{self, Entry, Field, Filter, edit_text, parse_input, valid_key};
 use crate::node::Node;
 use crate::settings::{self, Appearance, LOOKS, Settings};
+use fastframe_ui::{
+    AlertDialog, AlertDialogAction, Button, ButtonGroup, Combobox, Input, SettingItem, Size,
+    StatusBar, Toggle, UiExt, button_styles,
+};
 
 const FONT_SIZE: f32 = 14.0;
 const MAX_SUGGESTIONS: usize = 8;
@@ -1753,15 +1757,17 @@ impl App {
                 Some(i) => ui.label(format!("{} / {total}", i + 1)),
                 None => ui.label(format!("{total} matches")),
             };
-            if ui.button("Prev").clicked() {
-                self.jump_match(false);
-            }
-            if ui.button("Next").clicked() {
-                self.jump_match(true);
-            }
-            if ui.button("Close").clicked() {
-                self.search.open = false;
-            }
+            ui.button_style(button_styles::Ghost, |ui| {
+                if ui.add(Button::new("Prev").small()).clicked() {
+                    self.jump_match(false);
+                }
+                if ui.add(Button::new("Next").small()).clicked() {
+                    self.jump_match(true);
+                }
+                if ui.add(Button::new("Close").small()).clicked() {
+                    self.search.open = false;
+                }
+            });
         });
     }
 
@@ -2246,32 +2252,30 @@ impl App {
 
     fn show_confirm(&mut self, ctx: &egui::Context, p: &Palette) {
         let Some(confirm) = &self.confirm else { return };
-        let mut answer = None;
-        egui::Modal::new(egui::Id::unique("confirm")).show(ctx, |ui| {
-            ui.set_max_width(640.0);
-            let what = match confirm.change {
-                Change::Add(..) | Change::Insert(..) => "Adding this entry",
-                Change::Edit(..) => "This change",
-                Change::Retime(..) => "Moving this entry",
-                Change::Delete(_) => "Deleting this entry",
-            };
-            ui.heading(format!("{what} breaks other entries"));
-            ui.label("They'd have no effect anymore, for every member:");
-            for line in &confirm.consequences {
-                ui.colored_label(p.warning, line);
-            }
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if ui.button("Do it anyway (Enter)").clicked() {
-                    answer = Some(true);
-                }
-                if ui.button("Cancel (Esc)").clicked() {
-                    answer = Some(false);
+        let what = match confirm.change {
+            Change::Add(..) | Change::Insert(..) => "Adding this entry",
+            Change::Edit(..) => "This change",
+            Change::Retime(..) => "Moving this entry",
+            Change::Delete(_) => "Deleting this entry",
+        };
+        // Enter and Esc answer it in handle_confirm_keys, before it sees them
+        let answer = AlertDialog::new("confirm")
+            .title(format!("{what} breaks other entries"))
+            .description("They'd have no effect anymore, for every member:")
+            .confirm()
+            .destructive()
+            .ok_text("Do it anyway (Enter)")
+            .cancel_text("Cancel (Esc)")
+            .width(640.0)
+            .show_with_body(ctx, &mut true, |ui| {
+                for line in &confirm.consequences {
+                    ui.colored_label(p.warning, line);
                 }
             });
-        });
-        if let Some(apply) = answer {
-            self.confirm_change(apply);
+        match answer.action {
+            Some(AlertDialogAction::Ok) => self.confirm_change(true),
+            Some(AlertDialogAction::Cancel) => self.confirm_change(false),
+            None => {}
         }
     }
 
@@ -2316,7 +2320,11 @@ impl App {
             if resp.changed() {
                 self.set_filter();
             }
-            if !self.filter.query.is_empty() && ui.small_button("x").clicked() {
+            if !self.filter.query.is_empty()
+                && ui
+                    .add(Button::ghost("x").small().tooltip("Clear the filter"))
+                    .clicked()
+            {
                 self.filter.query.clear();
                 self.set_filter();
             }
@@ -2325,18 +2333,19 @@ impl App {
                 self.show_draft_buttons(ui);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .selectable_label(self.forms.settings_open, "Settings")
-                    .clicked()
-                {
-                    self.forms.settings_open = !self.forms.settings_open;
-                }
-                if let Some(node) = &self.node {
-                    let peers = format!("Peers ({} connected)", node.connected());
-                    if ui.selectable_label(self.forms.peers_open, peers).clicked() {
-                        self.forms.peers_open = !self.forms.peers_open;
+                ui.button_style(button_styles::Ghost, |ui| {
+                    let settings = Button::new("Settings").selected(self.forms.settings_open);
+                    if ui.add(settings).clicked() {
+                        self.forms.settings_open = !self.forms.settings_open;
                     }
-                }
+                    if let Some(node) = &self.node {
+                        let peers = format!("Peers ({} connected)", node.connected());
+                        let peers = Button::new(peers).selected(self.forms.peers_open);
+                        if ui.add(peers).clicked() {
+                            self.forms.peers_open = !self.forms.peers_open;
+                        }
+                    }
+                });
             });
         });
         if let Some(ledger) = pick {
@@ -2367,17 +2376,17 @@ impl App {
         } else {
             ""
         };
-        if ui
-            .button(label)
-            .on_hover_text(format!("{shortcut}{hint}"))
-            .clicked()
-        {
+        let insert = Button::new(label).tooltip(format!("{shortcut}{hint}"));
+        if ui.add(insert).clicked() {
             self.insert_draft(row);
         }
         let Some(key) = selected else { return };
         let new = self.draft(key).is_some_and(|d| d.of.is_none());
         let save = if new { "Add entry" } else { "Save entry" };
-        if ui.button(save).on_hover_text("Ctrl+Enter").clicked() {
+        if ui
+            .add(Button::primary(save).tooltip("Ctrl+Enter"))
+            .clicked()
+        {
             // what's being typed goes in first
             if self.edit.is_some() {
                 self.commit_edit();
@@ -2386,7 +2395,7 @@ impl App {
                 self.commit_draft(key);
             }
         }
-        if ui.button("Discard").on_hover_text("Esc").clicked() {
+        if ui.add(Button::ghost("Discard").tooltip("Esc")).clicked() {
             self.discard(key);
         }
     }
@@ -2415,68 +2424,63 @@ impl App {
 
     fn show_settings(&mut self, ctx: &egui::Context) {
         let mut open = self.forms.settings_open;
-        let mut changed = false;
-        let mut restyled = false;
         let settings = &mut self.settings;
+        let (show_time, appearance) = (settings.show_time, settings.appearance);
+        let (look, theme) = (settings.look.clone(), settings.theme.clone());
         egui::Window::new("Settings")
             .open(&mut open)
+            .default_width(460.0)
             .show(ctx, |ui| {
-                changed |= ui
-                    .checkbox(
-                        &mut settings.show_time,
-                        "Entries happen at a time of day, not only on a day",
-                    )
-                    .changed();
-                ui.separator();
-                egui::Grid::new("style").num_columns(2).show(ui, |ui| {
-                    ui.label("Appearance");
-                    ui.horizontal(|ui| {
-                        for appearance in Appearance::ALL {
-                            restyled |= ui
-                                .selectable_value(
-                                    &mut settings.appearance,
-                                    appearance,
-                                    appearance.name(),
-                                )
-                                .changed();
+                SettingItem::new("Times of day")
+                    .description("Entries happen at a time of day, not only on a day")
+                    .show(ui, |ui| {
+                        ui.add(Toggle::without_label(&mut settings.show_time));
+                    });
+                SettingItem::new("Appearance")
+                    .description("Light or dark, or as the desktop is")
+                    .show(ui, |ui| {
+                        let mut chosen = (Appearance::ALL.iter())
+                            .position(|a| *a == settings.appearance)
+                            .into_iter()
+                            .collect();
+                        ButtonGroup::new()
+                            .buttons(Appearance::ALL.map(|a| Button::new(a.name())))
+                            .selection(&mut chosen)
+                            .size(Size::Small)
+                            .show(ui);
+                        if let Some(&i) = chosen.first() {
+                            settings.appearance = Appearance::ALL[i];
                         }
                     });
-                    ui.end_row();
-                    ui.label("Look");
-                    egui::ComboBox::from_id_salt("look")
-                        .selected_text(settings.look.as_str())
-                        .show_ui(ui, |ui| {
-                            for look in LOOKS {
-                                if ui.selectable_label(settings.look == look, look).clicked() {
-                                    settings.look = look.to_owned();
-                                    restyled = true;
-                                }
-                            }
-                        });
-                    ui.end_row();
-                    ui.label("Theme");
-                    egui::ComboBox::from_id_salt("theme")
-                        .selected_text(settings.theme.as_deref().unwrap_or("The look's own"))
-                        .height(400.0)
-                        .show_ui(ui, |ui| {
-                            if ui
-                                .selectable_label(settings.theme.is_none(), "The look's own")
-                                .clicked()
-                            {
-                                settings.theme = None;
-                                restyled = true;
-                            }
-                            for theme in settings::themes() {
-                                let chosen = settings.theme.as_deref() == Some(theme.name.as_str());
-                                if ui.selectable_label(chosen, theme.name.as_str()).clicked() {
-                                    settings.theme = Some(theme.name);
-                                    restyled = true;
-                                }
-                            }
-                        });
-                    ui.end_row();
-                });
+                SettingItem::new("Look")
+                    .description("How controls are shaped")
+                    .show(ui, |ui| {
+                        let mut chosen = Some(settings.look.clone());
+                        ui.add(
+                            Combobox::new("look", &mut chosen)
+                                .items(LOOKS.map(|l| (l.to_owned(), l)))
+                                .width(180.0),
+                        );
+                        if let Some(look) = chosen {
+                            settings.look = look;
+                        }
+                    });
+                SettingItem::new("Theme")
+                    .description("The colours, the look's own unless another is picked")
+                    .show(ui, |ui| {
+                        ui.add(
+                            Combobox::new("theme", &mut settings.theme)
+                                .items(settings::themes().map(|t| (t.name.clone(), t.name)))
+                                .placeholder("The look's own")
+                                .cleanable(true)
+                                .menu_max_height(400.0)
+                                .width(180.0),
+                        );
+                    });
             });
+        let changed = settings.show_time != show_time;
+        let restyled =
+            (settings.appearance, &settings.look, &settings.theme) != (appearance, &look, &theme);
         self.forms.settings_open = open;
         if restyled {
             self.apply_style(ctx);
@@ -2497,18 +2501,21 @@ impl App {
             ui.label("This peer's id, for a ledger's leader to add it:");
             ui.horizontal(|ui| {
                 ui.monospace(node.id().to_string());
-                if ui.button("Copy").clicked() {
+                if ui.add(Button::new("Copy").small()).clicked() {
                     ctx.copy_text(node.id().to_string());
                 }
-                if ui.button("Copy ticket").clicked() {
+                if ui.add(Button::new("Copy ticket").small()).clicked() {
                     ctx.copy_text(node.ticket());
                 }
             });
             ui.separator();
             ui.label("Connect to a peer (its id or ticket):");
             ui.horizontal(|ui| {
-                ui.text_edit_singleline(&mut forms.peer);
-                if ui.button("Connect").clicked() {
+                let typed = Input::new(&mut forms.peer)
+                    .placeholder("id or ticket")
+                    .width(320.0)
+                    .show(ui);
+                if ui.add(Button::primary("Connect")).clicked() || typed.submitted {
                     message = Some(match node.connect(&forms.peer) {
                         Ok(()) => ("connecting...".to_string(), false),
                         Err(err) => (format!("{err:#}"), true),
@@ -2562,14 +2569,17 @@ impl App {
         ui.label("Have a ledger's leader add this peer as a member, in a rigatonn app, by its id:");
         ui.horizontal(|ui| {
             ui.monospace(node.id().to_string());
-            if ui.button("Copy").clicked() {
+            if ui.add(Button::new("Copy").small()).clicked() {
                 ui.ctx().copy_text(node.id().to_string());
             }
         });
         ui.label("then connect to the leader (its id or ticket), and the ledger comes:");
         ui.horizontal(|ui| {
-            ui.text_edit_singleline(&mut forms.peer);
-            if ui.button("Connect").clicked() {
+            let typed = Input::new(&mut forms.peer)
+                .placeholder("id or ticket")
+                .width(320.0)
+                .show(ui);
+            if ui.add(Button::primary("Connect")).clicked() || typed.submitted {
                 message = node.connect(&forms.peer).err().map(|e| format!("{e:#}"));
             }
         });
@@ -2583,23 +2593,38 @@ impl App {
     }
 
     fn show_status(&mut self, ui: &mut egui::Ui, p: &Palette) {
-        let mut text = egui::RichText::new(&self.status.text);
-        if self.status.error {
-            text = text.color(p.error);
-        }
-        ui.label(text);
         let count = match self.filter.parsed.is_empty() {
             true => format!("{} entries", self.rows.len()),
             false => format!("{} of {} entries", self.shown.len(), self.rows.len()),
         };
-        ui.weak(format!(
-            "{count} · Up/Down rows · Left/Right/Tab fields and time · Enter edit · type to replace · \
-             Del remove field · Shift+Del delete entry · \
-             Ctrl+Enter new entry after this one, or save it · Esc discard its changes · \
-             Ctrl+C/V copy/paste rows · Ctrl+L filter",
-        ));
+        StatusBar::new().label("Status").show(ui, |bar| {
+            bar.left(|ui| {
+                let mut text = egui::RichText::new(&self.status.text);
+                if self.status.error {
+                    text = text.color(p.error);
+                }
+                ui.label(text);
+            });
+            bar.right(|ui| {
+                ui.label(count);
+                ui.label("Keys").on_hover_text(KEYS);
+            });
+        });
     }
 }
+
+/// What the keys do, for the status bar to say.
+const KEYS: &str = "Up/Down: rows\n\
+                    Left/Right/Tab: fields and time\n\
+                    Enter: edit\n\
+                    Typing: replace\n\
+                    Del: remove the field\n\
+                    Shift+Del: delete the entry\n\
+                    Ctrl+Enter: a new entry after this one, or save it\n\
+                    Esc: discard its changes\n\
+                    Ctrl+C/V: copy and paste rows\n\
+                    Ctrl+F: find\n\
+                    Ctrl+L: filter";
 
 /// Says what a change would break, by the entries' lines.
 fn describe(rows: &[Row], impact: &Impact, show_time: bool) -> Vec<String> {
@@ -2710,7 +2735,9 @@ impl eframe::App for App {
         self.handle_input(&ctx);
 
         egui::Panel::top("top").show(ui, |ui| self.show_top_bar(ui));
-        egui::Panel::bottom("status").show(ui, |ui| self.show_status(ui, &p));
+        egui::Panel::bottom("status")
+            .frame(egui::Frame::NONE)
+            .show(ui, |ui| self.show_status(ui, &p));
         if self.search.open {
             egui::Panel::top("search").show(ui, |ui| self.show_search_bar(ui));
         } else {
@@ -2761,7 +2788,10 @@ impl eframe::App for App {
             if n == 0 && self.rows.is_empty() {
                 ui.horizontal(|ui| {
                     ui.weak("No entries yet.");
-                    if ui.button("Add one").on_hover_text("Ctrl+Enter").clicked() {
+                    if ui
+                        .add(Button::primary("Add one").tooltip("Ctrl+Enter"))
+                        .clicked()
+                    {
                         self.new_draft();
                     }
                 });
