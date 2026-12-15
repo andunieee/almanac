@@ -1,15 +1,16 @@
-//! Reports: wasm modules that answer HTTP requests from what a ledger holds (see
-//! `rigatonn::ReportHost`), served at an address of a server's choosing, and the built-in query
-//! report's JSON. Who may open a report is the server's business; the helpers below are what it
-//! needs to tell: signed cookies, HTTP's basic authentication, and links that carry a token
-//! after their `#`.
+//! Reports: wasm modules that make files from what a ledger holds, given some parameters (see
+//! `rigatonn::ReportHost`), served at an address of a server's choosing: the parameters come
+//! from the query string (those its admin set are fixed), a form asks for those that are
+//! required and missing, and the file is the response. Also the built-in query report's JSON.
+//! Who may open a report is the server's business; the helpers below are what it needs to tell:
+//! signed cookies, HTTP's basic authentication, and links that carry a token after their `#`.
 
 use base64::Engine as _;
 use hmac::{Hmac, Mac};
-use rigatonn::{LedgerId, MdbxStore, ReportHost, ReportModule};
+use rigatonn::{LedgerId, MdbxStore, ReportError, ReportHost, ReportModule};
 use rigatonn_common::{
     entry::entry_to_json,
-    report::{EntriesQuery as ReportEntries, ReportRequest, ReportResponse},
+    report::{EntriesQuery as ReportEntries, Params, ReportFile, form_page},
 };
 use rigatonn_node::reports::LedgerSource;
 pub use rigatonn_node::reports::entries;
@@ -22,13 +23,18 @@ use std::{
 };
 
 use axum::{
-    body::{Body, Bytes},
-    http::{HeaderMap, Method, StatusCode, Uri, header},
+    body::Body,
+    http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
 
-/// The most a report's request body may be.
-pub const MAX_BODY: usize = 16 * 1024 * 1024;
+/// Where a report's module is.
+pub enum Module {
+    /// kept by the server, by its hash
+    Here(String),
+    /// named by its ledger's config, which this is the name of
+    Ledgers(String),
+}
 
 /// Runs the wasm reports, keeping their modules in a directory, by hash, and compiled.
 pub struct Reports {
@@ -67,68 +73,91 @@ impl Reports {
         std::fs::read_to_string(self.dir.join(format!("{hash}.rs"))).ok()
     }
 
-    /// Answers `request` with `wasm`, a report that isn't kept, reading `ledger`.
+    /// Answers a request for the report in `module`, reading `ledger`, headed `title` where it
+    /// asks for its parameters: `query` is the request's query string, and `fixed` the values
+    /// the report's admin set, which it can't change. Blocks while it runs. Says too how much
+    /// fuel it burned, answering or not.
+    pub fn serve(
+        &self,
+        module: &Module,
+        ledger: Arc<Ledger<MdbxStore>>,
+        title: &str,
+        query: Option<&str>,
+        fixed: &BTreeMap<String, String>,
+    ) -> (Response, u64) {
+        let report = match self.module_of(module, &ledger) {
+            Ok(report) => report,
+            Err(err) => return (failed(&err), 0),
+        };
+        let mut params = Params::from_query(query.unwrap_or_default());
+        for (name, value) in fixed {
+            params.set(name, value.clone());
+        }
+        let (wanted, asked) = self
+            .host
+            .params_metered(&report, LedgerSource(ledger.clone()));
+        let wanted = match wanted {
+            Ok(wanted) => wanted,
+            Err(err) => return (failed(&err.to_string()), asked),
+        };
+        if !params.missing(&wanted).is_empty() {
+            let open: Vec<_> = wanted
+                .into_iter()
+                .filter(|p| !fixed.contains_key(&p.name))
+                .collect();
+            let page = form_page(title, &open, &params);
+            let response =
+                ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], page).into_response();
+            return (response, asked);
+        }
+        let (made, spent) = self
+            .host
+            .run_metered(&report, LedgerSource(ledger), &params);
+        (response(made), asked + spent)
+    }
+
+    /// The file `wasm`, a report that isn't kept, makes from `params`, reading `ledger`.
     pub fn try_run(
         &self,
         wasm: &[u8],
         ledger: Arc<Ledger<MdbxStore>>,
-        request: &ReportRequest,
-    ) -> Result<ReportResponse, String> {
+        params: &Params,
+    ) -> Result<ReportFile, String> {
         let module = self.host.compile(wasm).map_err(|e| e.to_string())?;
         self.host
-            .run(&module, LedgerSource(ledger), request)
+            .run(&module, LedgerSource(ledger), params)
             .map_err(|e| e.to_string())
     }
 
-    /// Answers `request` with the report whose module is `hash`, reading `ledger`. Blocks while
-    /// it runs. Says too how much fuel it burned, answering or not.
-    pub fn run(
+    fn module_of(
         &self,
-        hash: &str,
-        ledger: Arc<Ledger<MdbxStore>>,
-        request: &ReportRequest,
-    ) -> (Result<ReportResponse, String>, u64) {
-        let module = match self.module(hash) {
-            Ok(module) => module,
-            Err(err) => return (Err(err), 0),
+        module: &Module,
+        ledger: &Ledger<MdbxStore>,
+    ) -> Result<ReportModule, String> {
+        let hash = match module {
+            Module::Here(hash) => hash.clone(),
+            Module::Ledgers(name) => ledger
+                .config()
+                .report(name)
+                .ok_or_else(|| format!("its ledger has no report called {name} anymore"))?
+                .module
+                .to_hex(),
         };
-        let (response, spent) = self
-            .host
-            .run_metered(&module, LedgerSource(ledger), request);
-        (response.map_err(|e| e.to_string()), spent)
-    }
-
-    /// Answers `request` with the report called `name` that `ledger`'s config names, reading
-    /// it; `None` if there's none. Blocks while it runs. Says too how much fuel it burned,
-    /// answering or not.
-    pub fn run_ledger(
-        &self,
-        ledger: Arc<Ledger<MdbxStore>>,
-        name: &str,
-        request: &ReportRequest,
-    ) -> Option<(Result<ReportResponse, String>, u64)> {
-        let hash = ledger.config().report(name)?.module;
-        let module = self.compiled.lock().unwrap().get(&hash.to_hex()).cloned();
-        let module = match module {
-            Some(module) => module,
-            None => {
-                let Some(wasm) = ledger.modules().get(&hash).cloned() else {
-                    return Some((Err("its module isn't here yet".into()), 0));
-                };
-                match self.host.compile(&wasm) {
-                    Ok(module) => {
-                        let mut compiled = self.compiled.lock().unwrap();
-                        compiled.insert(hash.to_hex(), module.clone());
-                        module
-                    }
-                    Err(err) => return Some((Err(err.to_string()), 0)),
-                }
-            }
+        if let Some(module) = self.compiled.lock().unwrap().get(&hash) {
+            return Ok(module.clone());
+        }
+        let wasm = match module {
+            Module::Here(_) => std::fs::read(self.dir.join(format!("{hash}.wasm")))
+                .map_err(|e| format!("its module is missing: {e}"))?,
+            Module::Ledgers(_) => ledger
+                .modules()
+                .get(&hash.parse().map_err(|_| "its module isn't here yet")?)
+                .cloned()
+                .ok_or("its module isn't here yet")?,
         };
-        let (response, spent) = self
-            .host
-            .run_metered(&module, LedgerSource(ledger), request);
-        Some((response.map_err(|e| e.to_string()), spent))
+        let compiled = self.host.compile(&wasm).map_err(|e| e.to_string())?;
+        self.compiled.lock().unwrap().insert(hash, compiled.clone());
+        Ok(compiled)
     }
 
     /// Deletes the modules not in `used` (their hashes), and their sources.
@@ -156,78 +185,27 @@ impl Reports {
             .map(|m| m.len())
             .unwrap_or(0)
     }
-
-    fn module(&self, hash: &str) -> Result<ReportModule, String> {
-        if let Some(module) = self.compiled.lock().unwrap().get(hash) {
-            return Ok(module.clone());
-        }
-        let wasm = std::fs::read(self.dir.join(format!("{hash}.wasm")))
-            .map_err(|e| format!("its module is missing: {e}"))?;
-        let module = self.host.compile(&wasm).map_err(|e| e.to_string())?;
-        self.compiled
-            .lock()
-            .unwrap()
-            .insert(hash.to_string(), module.clone());
-        Ok(module)
-    }
 }
 
 pub fn ledger_of(library: &Library<MdbxStore>, id: &str) -> Option<Arc<Ledger<MdbxStore>>> {
     library.get(&id.parse::<LedgerId>().ok()?)
 }
 
-/// The request a report at `base` gets, `path` under it: what was asked, without the
-/// credentials, which are the server's business.
-#[allow(clippy::too_many_arguments)]
-pub fn request(
-    method: &Method,
-    path: &str,
-    uri: &Uri,
-    headers: &HeaderMap,
-    body: Bytes,
-    params: BTreeMap<String, String>,
-    user: Option<String>,
-    base: String,
-) -> ReportRequest {
-    ReportRequest {
-        method: method.to_string(),
-        path: format!("/{path}"),
-        query: uri.query().map(url_decode_pairs).unwrap_or_default(),
-        headers: headers
-            .iter()
-            .filter(|(name, _)| {
-                !matches!(
-                    name.as_str(),
-                    "authorization" | "cookie" | "proxy-authorization"
-                )
-            })
-            .filter_map(|(name, value)| Some((name.to_string(), value.to_str().ok()?.to_string())))
-            .collect(),
-        body: body.to_vec(),
-        params,
-        user,
-        base,
-    }
-}
-
-/// What a report answered, as HTTP.
-pub fn response(answer: Result<ReportResponse, String>) -> Response {
-    match answer {
-        Ok(response) => {
-            let mut builder = Response::builder()
-                .status(StatusCode::from_u16(response.status).unwrap_or(StatusCode::OK));
-            for (name, value) in &response.headers {
-                // what reports can't set: who's signed in is the server's business
-                if name.eq_ignore_ascii_case("set-cookie") {
-                    continue;
-                }
-                builder = builder.header(name.as_str(), value.as_str());
-            }
-            builder
-                .body(Body::from(response.body))
-                .unwrap_or_else(|e| failed(&e.to_string()))
-        }
-        Err(err) => failed(&err),
+/// The file a report made, as HTTP: shown by the browser where it can be, under its name
+/// otherwise. What it refused to make from the values given is a bad request.
+pub fn response(made: Result<ReportFile, ReportError>) -> Response {
+    match made {
+        Ok(file) => Response::builder()
+            .header(header::CONTENT_TYPE, file.content_type.as_str())
+            .header(
+                header::CONTENT_DISPOSITION,
+                format!("inline; filename=\"{}\"", file.safe_name()),
+            )
+            .header(header::CACHE_CONTROL, "no-store")
+            .body(Body::from(file.body))
+            .unwrap_or_else(|e| failed(&e.to_string())),
+        Err(ReportError::Refused(why)) => (StatusCode::BAD_REQUEST, why).into_response(),
+        Err(err) => failed(&err.to_string()),
     }
 }
 
@@ -358,9 +336,7 @@ pub fn basic_auth(headers: &HeaderMap) -> Option<(String, String)> {
 
 /// The pairs of a query string, decoded.
 pub fn url_decode_pairs(query: &str) -> Vec<(String, String)> {
-    url::form_urlencoded::parse(query.as_bytes())
-        .into_owned()
-        .collect()
+    rigatonn_common::report::query_pairs(query)
 }
 
 /// The JSON the built-in query report's page reads, under its address: `api/ledgers` (those

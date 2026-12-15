@@ -70,7 +70,7 @@ android {
     }
 
     sourceSets["main"].jniLibs.srcDirs("src/main/jniLibs")
-    sourceSets["main"].res.srcDirs(repo.resolve("icons/android/res"))
+    sourceSets["main"].res.srcDirs(repo.resolve("icons/android/res"), "src/main/res")
     sourceSets["main"].java.srcDirs("blew-kt")
 
     compileOptions {

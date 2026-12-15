@@ -27,5 +27,4 @@ rigatonn_node = { path = "../../lib/node" }
 # founds and updates ledgers from directories of their programs
 rigatonn_write = { path = "../../lib/write" }
 tokio = { workspace = true }
-url = "2"
 iroh = "1.3"

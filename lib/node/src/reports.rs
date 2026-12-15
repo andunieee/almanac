@@ -4,7 +4,7 @@
 use crate::Ledger;
 use rigatonn::{Query, ReportError, ReportHost, ReportModule, ReportSource, Row, Store};
 use rigatonn_common::entry::Entry;
-use rigatonn_common::report::{EntriesQuery, ReportRequest, ReportResponse};
+use rigatonn_common::report::{EntriesQuery, Param, Params, ReportFile};
 use std::sync::Arc;
 
 /// What a report of a ledger reads: its state, and its entries.
@@ -63,17 +63,31 @@ pub fn report<S: Store + 'static>(
     })
 }
 
-/// Answers `request` with the ledger's report called `name`; `None` if it has none. Blocks while
-/// it runs.
+/// The file the ledger's report called `name` makes from `params`; `None` if it has none. Blocks
+/// while it runs.
 pub fn run<S: Store + Send + Sync + 'static>(
     host: &ReportHost,
     ledger: Arc<Ledger<S>>,
     name: &str,
-    request: &ReportRequest,
-) -> Option<Result<ReportResponse, ReportError>> {
+    params: &Params,
+) -> Option<Result<ReportFile, ReportError>> {
     let module = match report(host, &ledger, name)? {
         Ok(module) => module,
         Err(err) => return Some(Err(err)),
     };
-    Some(host.run(&module, LedgerSource(ledger), request))
+    Some(host.run(&module, LedgerSource(ledger), params))
+}
+
+/// The parameters the ledger's report called `name` takes; `None` if it has none. Blocks while
+/// it runs.
+pub fn params<S: Store + Send + Sync + 'static>(
+    host: &ReportHost,
+    ledger: Arc<Ledger<S>>,
+    name: &str,
+) -> Option<Result<Vec<Param>, ReportError>> {
+    let module = match report(host, &ledger, name)? {
+        Ok(module) => module,
+        Err(err) => return Some(Err(err)),
+    };
+    Some(host.params(&module, LedgerSource(ledger)))
 }

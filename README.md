@@ -4,7 +4,8 @@ Ledgers of signed entries, shared among their members' devices. Each ledger runs
 a WebAssembly module that reads every entry, in the order the events happened, and builds the
 ledger's **state** from them. Every peer runs the same state module over the same entries, so they
 all reach the same state. Other modules show it: **views**, which the apps show and which ask for
-new entries, **reports**, which answer HTTP requests, and a **schema**, which describes the entries
+new entries, **reports**, which make files (pages, CSVs, PDFs) from it given some parameters,
+and a **schema**, which describes the entries
 the state module takes.
 
 - **entry**: something that happened: a kind (`"expense"`), values (`amount=1200`) and when.
@@ -307,9 +308,12 @@ Item: ⟨⟩ (#item)
    the view. The CLI and the app render the same messages.
 
 A ledger names two other kinds of modules besides its state module: **reports** (`set-report`),
-which answer HTTP requests with pages of the state (`report <name> <path>` asks one; servers
-publish them), and a **schema** (`set-schema`), which describes the entries the state module
-takes, for apps that edit entries themselves.
+which make a file from the state (a page, a CSV, a PDF) given some parameters they say they take
+(`report <name> month=2026-12 --out .` makes one, and says which parameters it takes when none
+are given; the app's Reports tab asks for them in a form and opens the file in the browser, or
+shares it on Android; servers publish them at an address, the parameters in its query string),
+and a **schema** (`set-schema`), which describes the entries the state module takes, for apps
+that edit entries themselves.
 
 ### 7. Change the state module
 

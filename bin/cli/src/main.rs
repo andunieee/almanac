@@ -4,7 +4,7 @@ use mimalloc::MiMalloc;
 use rigatonn::{
     ApplyReport, Config, LedgerId, MdbxStore, Member, ModuleHash, Modules, Query, Role, Rule,
 };
-use rigatonn_common::report::ReportRequest;
+use rigatonn_common::report::Params;
 use rigatonn_common::{
     entry::{EntryId, from_hex, to_hex, values_to_json},
     rmp_json,
@@ -110,12 +110,15 @@ enum Commands {
     /// run one of the ledger's views in the terminal (its first, if it's not named): its
     /// elements are printed, and commands read from stdin act on them
     View { name: Option<String> },
-    /// answer a request with one of the ledger's reports, and print what it answers with
+    /// make the file one of the ledger's reports makes, and print it (or save it with
+    /// `--out`); without parameters, say which it takes
     Report {
         name: String,
-        /// the path under the report's, like `/2026-12?format=csv`
-        #[arg(default_value = "/")]
-        path: String,
+        /// the parameters' values, like `month=2026-12 format=csv`
+        params: Vec<String>,
+        /// where to save the file: a directory keeps the report's name for it
+        #[arg(long, short)]
+        out: Option<std::path::PathBuf>,
     },
     /// rebuild the state from scratch by running every entry through the state module again
     Replay,
@@ -492,25 +495,61 @@ fn main() -> anyhow::Result<()> {
             library.set_module(&ledger.id, &Role::Schema, wasm)?;
             return Ok(());
         }
-        Commands::Report { name, path } => {
-            let (path, query) = path.split_once('?').unwrap_or((&path, ""));
-            let request = ReportRequest {
-                method: "GET".into(),
-                path: path.to_string(),
-                query: url::form_urlencoded::parse(query.as_bytes())
-                    .into_owned()
-                    .collect(),
-                base: format!("/{name}"),
-                ..ReportRequest::default()
-            };
+        Commands::Report { name, params, out } => {
             let host = rigatonn::ReportHost::new()?;
-            let response = reports::run(&host, ledger, &name, &request)
+            let wanted = reports::params(&host, ledger.clone(), &name)
                 .ok_or_else(|| anyhow!("the ledger has no report called {name}"))??;
-            writeln!(std::io::stderr(), "{}", response.status)?;
-            for (header, value) in &response.headers {
-                writeln!(std::io::stderr(), "{header}: {value}")?;
+            let mut given = Params::default();
+            for param in &params {
+                let (param, value) = param
+                    .split_once('=')
+                    .ok_or_else(|| anyhow!("say parameters as name=value: {param}"))?;
+                given.set(param, value);
             }
-            std::io::stdout().write_all(&response.body)?;
+            if params.is_empty() && !wanted.is_empty() {
+                let mut stderr = std::io::stderr();
+                writeln!(stderr, "{name} takes:")?;
+                for param in &wanted {
+                    let choices: Vec<&str> =
+                        param.choices.iter().map(|c| c.value.as_str()).collect();
+                    writeln!(
+                        stderr,
+                        "  {}: {}, {:?}{}{}{}",
+                        param.name,
+                        param.shown(),
+                        param.kind,
+                        if param.required { ", required" } else { "" },
+                        param
+                            .default
+                            .as_ref()
+                            .map(|d| format!(", {d} if it's not given"))
+                            .unwrap_or_default(),
+                        if choices.is_empty() {
+                            String::new()
+                        } else {
+                            format!(", one of {}", choices.join(" "))
+                        },
+                    )?;
+                }
+                if !given.missing(&wanted).is_empty() {
+                    return Ok(());
+                }
+            }
+            let file = reports::run(&host, ledger, &name, &given)
+                .ok_or_else(|| anyhow!("the ledger has no report called {name}"))??;
+            writeln!(std::io::stderr(), "{} ({})", file.name, file.content_type)?;
+            match out {
+                Some(out) => {
+                    let out = if out.is_dir() {
+                        out.join(file.safe_name())
+                    } else {
+                        out
+                    };
+                    std::fs::write(&out, &file.body)?;
+                    writeln!(std::io::stderr(), "saved as {}", out.display())?;
+                }
+                None => std::io::stdout().write_all(&file.body)?,
+            }
             return Ok(());
         }
         _ => {}

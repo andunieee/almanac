@@ -12,8 +12,10 @@ programs, each a wasm module compiled from one file of Rust (edition 2024):
 - `view_<name>.rs`, its **views**: what the members' apps show of the state, and the entries
   they ask for. A view is a [hypereffect](https://andunieee.github.io/hypereffect/) server: it
   sends elements and signals, and hears actions. The apps draw it, on phones and desktops.
-- `report_<name>.rs`, its **reports**: what servers publish of the state, answering HTTP
-  requests with an HTML page (most often), CSV, JSON, an SVG… They never change anything.
+- `report_<name>.rs`, its **reports**: files made from the state, given some parameters (a
+  month, a member): an HTML page (most often), a CSV, a PDF, an SVG… The members' apps ask for
+  the parameters in a form and open or share the file; servers publish them at an address, the
+  parameters in its query string. They never change anything.
 
 Names are lowercase letters, digits and `_`. A ledger may have any number of views and reports,
 and no schema. The files are the ledger's own: when the leader publishes them, each is compiled,
@@ -250,24 +252,42 @@ labels.
 use rigatonn_common::{key::KeyPart, key_path, value};
 use rigatonn_wasm_shared::{
     StateError, state_get,
-    report::{EntriesQuery, ReportRequest, ReportResponse, entries},
+    report::{EntriesQuery, Param, Params, Report, ReportFile, entries, escape_html},
     report_app,
 };
 
-fn report(request: &ReportRequest) -> ReportResponse { /* … */ }
-report_app!(report);
+struct LedgerReport;
+
+report_app!(LedgerReport);
+
+impl Report for LedgerReport {
+    /// the parameters it takes, which the apps and servers ask for
+    fn params() -> Vec<Param> {
+        vec![Param::month("month").label("Month").required()]
+    }
+
+    /// the file it makes from their values, or why it can't
+    fn report(params: &Params) -> Result<ReportFile, String> { /* … */ }
+}
 ```
 
-`ReportRequest` has `method: String`, `path: String` (under the report's address, starting
-with `/`), `query: Vec<(String, String)>` and `query(name) -> Option<&str>`, `headers`,
-`body: Vec<u8>`, `params` and `param(name) -> Option<&str>` (settings the server's admin gives
-it), `user: Option<String>` (who signed in, when it's only for some users) and `base: String`
-(where it's served, without a trailing slash: make links with it).
+**Parameters**: `Param::text(name)`, `::number(name)`, `::date(name)` (`yyyy-mm-dd`),
+`::month(name)` (`yyyy-mm`) and `::choice(name, choices)` (values, or `(value, label)` pairs),
+with `.label("…")` (what people are asked for), `.required()` and `.default(value)`. `params()`
+may read the state: the months there are entries in, as a choice, say, the latest as its
+default. Values are strings, as typed: `params.get(name) -> Option<&str>` (`None` when it's not
+given or empty). Those with a default have it when they're not given, and the report isn't run
+without its required ones. Return `Err(why)` for values it can't make a file from ("There are
+no expenses in 2026-13."): whoever gave them sees it. Name parameters in lowercase letters,
+digits and `_`, as they go in addresses (`?month=2026-12&format=pdf`).
 
-`ReportResponse`: `ReportResponse::html(String)`, `::text(String)`, `::new(content_type, bytes)`,
-`::not_found()`, and `.status(u16)`, `.header(name, value)`, `.download(filename)`.
+**The file**: `ReportFile::html(name, page)`, `::csv(name, text)`, `::text(name, text)`,
+`::pdf(name, bytes)` and `::new(name, content_type, bytes)`. `name` is what it's saved or
+shared as (`expenses-2026-12`: the extension is added): say what's in it. One report can make
+several formats, with a `format` choice. A file stands alone: it's shared, saved or opened
+anywhere, so don't link to other files or addresses.
 
-Entries: `entries(&EntriesQuery { since, until, limit, kinds }) -> Result<Vec<Entry>, String>`
+**Entries**: `entries(&EntriesQuery { since, until, limit, kinds }) -> Result<Vec<Entry>, String>`
 gives the live entries that happened at `since <= when < until` (unix seconds, `Option<u64>`)
 of the given kinds (`Vec<String>`, any if empty), oldest first; with `limit`
 (`Option<usize>`), the oldest ones if `since` is given, the newest otherwise. Most reports read
@@ -275,5 +295,5 @@ the state, which the state module already worked out; read entries for what it d
 
 Make pages that read well on a phone and on a computer: a `<meta name="viewport">`, a small
 stylesheet in the page (system fonts, a readable width, tables that scroll sideways), light and
-dark (`prefers-color-scheme`). Escape everything from the data you put in HTML, and answer with
-a 404 for paths the report doesn't have.
+dark (`prefers-color-scheme`). Escape everything from the data you put in HTML
+(`escape_html`).

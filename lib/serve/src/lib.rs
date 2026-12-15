@@ -2,8 +2,9 @@
 //! `rigatonn_server`, and hosted ones):
 //!
 //! - [`ledgers`]: the operations behind the HTTP API, on the ledgers a [`ledgers::Peer`] holds;
-//! - [`views`]: wasm modules answering HTTP from a ledger, the built-in query view's JSON, and the
-//!   cookies and links that say who may open them;
+//! - [`reports`]: wasm reports served over HTTP (their parameters from the query string, their
+//!   files as responses), the built-in query view's JSON, and the cookies and links that say who
+//!   may open them;
 //! - [`assets`]: pages built into a server's binary.
 //!
 //! Models writing programs, and compiling them, are `rigatonn_write`'s, re-exported here for the

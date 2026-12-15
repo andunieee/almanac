@@ -14,6 +14,7 @@ pub mod ask;
 pub mod dictate;
 mod engine;
 mod peers;
+pub mod reports;
 #[doc(hidden)]
 pub mod testing;
 pub mod time;
@@ -24,6 +25,7 @@ pub use dictate::Mode as DictateMode;
 pub use engine::Engine;
 pub use hypereffect;
 pub use rigatonn::Role;
+pub use rigatonn_common::report::{Choice, Param, ParamKind, Params, ReportFile};
 pub use rigatonn_llm as llm;
 pub use view::{Input, ViewTree, Widget};
 
@@ -78,7 +80,7 @@ impl From<RunError> for AppError {
     }
 }
 
-fn failed(msg: impl Into<String>) -> AppError {
+pub(crate) fn failed(msg: impl Into<String>) -> AppError {
     AppError::Failed(msg.into())
 }
 
@@ -128,7 +130,7 @@ pub struct LedgerView {
     pub state: String,
     /// its views, by name
     pub views: Vec<String>,
-    /// its reports, by name, which answer HTTP requests
+    /// its reports, by name, which make files from its state (see [`reports`])
     pub reports: Vec<String>,
     /// it has a schema, which describes its entries for apps that edit them themselves
     pub schema: bool,
@@ -386,6 +388,7 @@ struct Shared {
     ask: Mutex<Option<Arc<ask::Ask>>>,
     /// the selected ledger's schema, running, once it's been asked something
     schema: Mutex<Option<SchemaSession>>,
+    reports: Arc<reports::Reports>,
     listener: Arc<dyn AppListener>,
 }
 
@@ -630,8 +633,13 @@ impl RigatonnApp {
             llm: Arc::new(rigatonn_llm::Client::new("rigatonn-app")),
             ask: Mutex::new(None),
             schema: Mutex::new(None),
+            reports: Arc::new(reports::Reports::new(library.clone())?),
             listener,
         });
+        // on the desktop, each ledger's reports are served for the browser to open
+        if !cfg!(target_os = "android") {
+            shared.reports.serve_all();
+        }
 
         // the ledger's id, and the view's name on the next line
         let selected = std::fs::read_to_string(data_dir.join("selected")).unwrap_or_default();
@@ -1696,6 +1704,58 @@ where
     }
 }
 
+/// The selected ledger's reports (see [`reports`]).
+impl RigatonnApp {
+    /// The names of the selected ledger's reports.
+    pub fn reports(&self) -> Vec<String> {
+        self.shared
+            .current()
+            .map(|(ledger, _)| reports::Reports::names(&ledger))
+            .unwrap_or_default()
+    }
+
+    fn selected(&self) -> Result<Arc<Ledger>, AppError> {
+        self.shared
+            .current()
+            .map(|(ledger, _)| ledger)
+            .ok_or_else(|| failed("There's no ledger."))
+    }
+
+    /// The parameters the selected ledger's report called `name` takes, which may come from its
+    /// state.
+    pub fn report_params(
+        &self,
+        name: String,
+    ) -> impl Future<Output = Result<Vec<Param>, AppError>> + use<> {
+        let (ledger, reports) = (self.selected(), self.shared.reports.clone());
+        async move {
+            let ledger = ledger?;
+            in_background(move || async move { reports.params(&ledger, &name) }).await?
+        }
+    }
+
+    /// The file the selected ledger's report called `name` makes from `params`.
+    pub fn make_report(
+        &self,
+        name: String,
+        params: Params,
+    ) -> impl Future<Output = Result<ReportFile, AppError>> + use<> {
+        let (ledger, reports) = (self.selected(), self.shared.reports.clone());
+        async move {
+            let ledger = ledger?;
+            in_background(move || async move { reports.make(&ledger, &name, &params) }).await?
+        }
+    }
+
+    /// Where the selected ledger's report called `name` is served with `params`, for a browser
+    /// on this device to open (on the desktop).
+    pub fn report_address(&self, name: &str, params: &Params) -> Result<String, AppError> {
+        self.shared
+            .reports
+            .address(&*self.selected()?, name, params)
+    }
+}
+
 fn name_of(shared: &Shared, ledger: &LedgerId) -> String {
     shared
         .library
@@ -1736,7 +1796,7 @@ fn entries_shown(
     shared: &Shared,
     ledger: &Ledger,
     entries: &[rigatonn_common::entry::Entry],
-) -> Vec<HashMap<String, String>> {
+) -> Vec<HashMap<Vec<PathKey>, String>> {
     let none = || vec![HashMap::new(); entries.len()];
     shared
         .with_schema(ledger, |schema, session| {
@@ -1749,7 +1809,7 @@ fn entries_shown_by(
     schema: &EntrySchema,
     session: &mut ViewSession<RedbStore>,
     entries: &[rigatonn_common::entry::Entry],
-) -> Result<Vec<HashMap<String, String>>, ViewError> {
+) -> Result<Vec<HashMap<Vec<PathKey>, String>>, ViewError> {
     let mut shown = vec![HashMap::new(); entries.len()];
     let mut requests = Vec::new();
     for (n, entry) in entries.iter().enumerate() {

@@ -35,6 +35,7 @@ import androidx.camera.core.resolutionselector.ResolutionSelector;
 import androidx.camera.core.resolutionselector.ResolutionStrategy;
 import androidx.camera.lifecycle.ProcessCameraProvider;
 import androidx.core.content.ContextCompat;
+import androidx.core.content.FileProvider;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
@@ -283,6 +284,34 @@ public class RigatonnActivity extends NativeActivity {
                 moveTaskToBack(true);
                 reply(id, new byte[0]);
                 break;
+            case "share": {
+                // a report's file: its name and media type, each after its length, then the file
+                ByteBuffer buffer = ByteBuffer.wrap(data);
+                String name = readString(buffer);
+                String type = readString(buffer).split(";")[0].trim();
+                byte[] body = new byte[buffer.remaining()];
+                buffer.get(body);
+                File dir = new File(getCacheDir(), "reports");
+                File[] old = dir.listFiles();
+                if (old != null) for (File file : old) file.delete();
+                dir.mkdirs();
+                File file = new File(dir, name);
+                Files.write(file.toPath(), body);
+                Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".reports", file);
+                Intent send = new Intent(Intent.ACTION_SEND);
+                send.setType(type.isEmpty() ? "application/octet-stream" : type);
+                send.putExtra(Intent.EXTRA_STREAM, uri);
+                send.setClipData(ClipData.newRawUri(name, uri));
+                send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                startActivity(Intent.createChooser(send, name));
+                reply(id, new byte[0]);
+                break;
+            }
+            case "open_address":
+                startActivity(new Intent(Intent.ACTION_VIEW,
+                        Uri.parse(new String(data, StandardCharsets.UTF_8))));
+                reply(id, new byte[0]);
+                break;
             default:
                 fail(id, "Unknown request " + op);
         }
@@ -457,6 +486,13 @@ public class RigatonnActivity extends NativeActivity {
             default:
                 return "Speech recognition failed (" + error + ").";
         }
+    }
+
+    /** A string after its length (4 bytes, big endian). */
+    private static String readString(ByteBuffer buffer) {
+        byte[] bytes = new byte[buffer.getInt()];
+        buffer.get(bytes);
+        return new String(bytes, StandardCharsets.UTF_8);
     }
 
     private static void reply(long id, byte[] data) {

@@ -110,8 +110,8 @@ pub struct Config {
     /// [hypereffect](https://andunieee.github.io/hypereffect/) views of the state, which the apps
     /// show and which may ask for entries (see [`crate::ViewSession`])
     pub views: Vec<Module>,
-    /// read-only reports of the state and the entries, which answer HTTP requests (see
-    /// [`crate::ReportHost`])
+    /// read-only reports of the state and the entries, which make files from them given some
+    /// parameters (see [`crate::ReportHost`])
     pub reports: Vec<Module>,
     /// what describes the entries the state module takes and suggests values for them, for apps
     /// that edit entries themselves (see [`rigatonn_common::schema`])

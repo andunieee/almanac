@@ -568,7 +568,7 @@ impl Dashboard {
         if deletable {
             children.push(
                 vtree::input(el("params"))
-                    .label("Its settings, a name = value a line")
+                    .label("Parameters it always has, a name = value a line")
                     .variant("multiline")
                     .bind(format!("{at}.params")),
             );

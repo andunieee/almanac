@@ -10,8 +10,7 @@
 
 use axum::{
     Router,
-    extract::DefaultBodyLimit,
-    routing::{any, get, post},
+    routing::{get, post},
 };
 use rigatonn::MdbxStore;
 use rigatonn_node::{Library, net};
@@ -187,18 +186,9 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/{ledger}/entry", post(api::entry))
         .route("/api/{ledger}/state", get(api::state))
         .route("/api/{ledger}/entries", get(api::entries))
-        .route(
-            "/v/{id}",
-            any(reports::root).layer(DefaultBodyLimit::max(reports::MAX_BODY)),
-        )
-        .route(
-            "/v/{id}/",
-            any(reports::root).layer(DefaultBodyLimit::max(reports::MAX_BODY)),
-        )
-        .route(
-            "/v/{id}/{*path}",
-            any(reports::under).layer(DefaultBodyLimit::max(reports::MAX_BODY)),
-        )
+        .route("/v/{id}", get(reports::root))
+        .route("/v/{id}/", get(reports::root))
+        .route("/v/{id}/{*path}", get(reports::under))
         .with_state(state);
 
     let listener = tokio::net::TcpListener::bind(addr).await?;

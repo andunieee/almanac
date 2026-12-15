@@ -8,7 +8,7 @@
 use axum::{
     Router,
     extract::DefaultBodyLimit,
-    routing::{any, get, post, put},
+    routing::{get, post, put},
 };
 use rigatonn::MdbxStore;
 use rigatonn_node::{Library, net};
@@ -107,7 +107,6 @@ fn start(config: config::Config) -> anyhow::Result<Arc<AppState>> {
 
 fn router(state: Arc<AppState>) -> Router {
     let wasm = DefaultBodyLimit::max(MAX_WASM_SIZE);
-    let view_body = DefaultBodyLimit::max(rigatonn_serve::reports::MAX_BODY);
     Router::new()
         // the pages
         .route("/", get(web::page))
@@ -181,9 +180,9 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/app/api/limit", put(api::set_limit))
         .layer(DefaultBodyLimit::max(MAX_JSON))
         // the views
-        .route("/v/{id}", any(views::root).layer(view_body))
-        .route("/v/{id}/", any(views::root).layer(view_body))
-        .route("/v/{id}/{*path}", any(views::under).layer(view_body))
+        .route("/v/{id}", get(views::root))
+        .route("/v/{id}/", get(views::root))
+        .route("/v/{id}/{*path}", get(views::under))
         .with_state(state)
 }
 

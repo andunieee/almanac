@@ -10,6 +10,7 @@ mod ledgers;
 pub mod model;
 mod peers;
 pub mod platform;
+mod reports;
 mod scan;
 mod state;
 pub mod theme;
@@ -26,6 +27,7 @@ use crate::{
     model::{Model, Snapshot, use_model},
     peers::PeersScreen,
     platform::use_insets,
+    reports::ReportsScreen,
     state::StateScreen,
     theme::{use_init_palette, use_palette},
     widgets::*,
@@ -102,15 +104,17 @@ enum Section {
     Views,
     Entries,
     State,
+    Reports,
     Ask,
     Peers,
 }
 
 impl Section {
-    const ALL: [Section; 5] = [
+    const ALL: [Section; 6] = [
         Section::Views,
         Section::Entries,
         Section::State,
+        Section::Reports,
         Section::Ask,
         Section::Peers,
     ];
@@ -120,6 +124,7 @@ impl Section {
             Section::Views => "Views",
             Section::Entries => "Entries",
             Section::State => "State",
+            Section::Reports => "Reports",
             Section::Ask => "Ask",
             Section::Peers => "Peers",
         }
@@ -205,6 +210,7 @@ impl Component for Shell {
                 Section::Views => ViewScreen.into(),
                 Section::Entries => EntriesScreen.into(),
                 Section::State => StateScreen.into(),
+                Section::Reports => ReportsScreen.into(),
                 Section::Ask => AskScreen.into(),
                 Section::Peers => PeersScreen.into(),
             };

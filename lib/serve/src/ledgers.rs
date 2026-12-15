@@ -58,7 +58,7 @@ pub struct LedgerOutput {
     /// the names of its views, which show its state and ask for entries
     #[serde(default)]
     pub views: Vec<String>,
-    /// the names of its reports, which answer HTTP requests with what it holds
+    /// the names of its reports, which make files of what it holds
     #[serde(default)]
     pub reports: Vec<String>,
     /// it has a schema, which describes the entries its state module takes

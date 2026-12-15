@@ -1,6 +1,6 @@
 //! What differs between the desktop and Android: where data lives, what the device is called,
 //! the system bars, Bluetooth's permissions, VPNs, picking files, the camera, the microphone,
-//! speech recognition, the clipboard, the Back key.
+//! speech recognition, the clipboard, the Back key, and what becomes of reports' files.
 
 use freya::prelude::*;
 
@@ -195,6 +195,59 @@ pub fn copy(text: String) {
                 log::warn!("couldn't copy: {err}");
             }
         });
+    }
+}
+
+/// Whether the ledgers' reports are served for a browser here to open (see
+/// `rigatonn_app_core::reports`): on the desktop. On Android their files are shared instead.
+pub fn serves_reports() -> bool {
+    !cfg!(target_os = "android")
+}
+
+/// Opens `address` in the system's browser.
+pub fn open_address(address: &str) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        android::send("open_address", address.as_bytes());
+        Ok(())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let mut command = if cfg!(target_os = "macos") {
+            std::process::Command::new("open")
+        } else if cfg!(windows) {
+            let mut command = std::process::Command::new("cmd");
+            command.args(["/C", "start", ""]);
+            command
+        } else {
+            std::process::Command::new("xdg-open")
+        };
+        command
+            .arg(address)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("Couldn't open the browser ({e}): open {address}"))
+    }
+}
+
+/// Shares a report's file through the system's share menu (on Android).
+pub async fn share(file: rigatonn_app_core::ReportFile) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        // the name and the media type, each after its length (4 bytes, big endian), then the
+        // file
+        let mut data = Vec::new();
+        for part in [file.safe_name(), file.content_type.clone()] {
+            data.extend_from_slice(&(part.len() as u32).to_be_bytes());
+            data.extend_from_slice(part.as_bytes());
+        }
+        data.extend_from_slice(&file.body);
+        android::request("share", &data).await.map(|_| ())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = file;
+        Err("There's no share menu here.".into())
     }
 }
 

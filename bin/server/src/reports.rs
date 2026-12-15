@@ -1,6 +1,7 @@
 //! The public side: reports, at `/v/<id>`, which the admins choose and set up in the dashboard.
-//! Some are built in (they can be turned off, not deleted); the others are wasm modules that
-//! answer HTTP requests from what a ledger holds (see `rigatonn::ReportHost`).
+//! Some are built in (they can be turned off, not deleted); the others are wasm modules that make
+//! a file from what a ledger holds, given parameters from the query string (see
+//! `rigatonn_serve::reports`): `/v/<id>?month=2026-12`.
 //!
 //! A report is open to anyone, to anyone with its link (`/v/<id>#<token>`), or to some users
 //! only: they sign in with HTTP's basic authentication, and get a cookie that keeps them signed
@@ -12,17 +13,13 @@ use crate::{
     settings::{self, Report, ReportKind},
 };
 use axum::{
-    body::Bytes,
     extract::{Path, State as AxumState},
-    http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header},
+    http::{HeaderMap, HeaderValue, StatusCode, Uri, header},
     response::{IntoResponse, Response},
 };
-use rigatonn_common::report::ReportRequest;
 pub use rigatonn_serve::reports::ledger_of;
-use rigatonn_serve::reports::{self as served, basic_auth, cookie_user, sign_cookie};
+use rigatonn_serve::reports::{self as served, Module, basic_auth, cookie_user, sign_cookie};
 use std::sync::Arc;
-
-pub use rigatonn_serve::reports::MAX_BODY;
 
 const COOKIE: &str = "rigatonn_session";
 
@@ -30,34 +27,28 @@ const COOKIE: &str = "rigatonn_session";
 pub(crate) async fn root(
     state: AxumState<Arc<AppState>>,
     Path(id): Path<String>,
-    method: Method,
     uri: Uri,
     headers: HeaderMap,
-    body: Bytes,
 ) -> Response {
-    serve(state, id, String::new(), method, uri, headers, body).await
+    serve(state, id, String::new(), uri, headers).await
 }
 
 /// `/v/<id>/<path>`
 pub(crate) async fn under(
     state: AxumState<Arc<AppState>>,
     Path((id, path)): Path<(String, String)>,
-    method: Method,
     uri: Uri,
     headers: HeaderMap,
-    body: Bytes,
 ) -> Response {
-    serve(state, id, path, method, uri, headers, body).await
+    serve(state, id, path, uri, headers).await
 }
 
 async fn serve(
     AxumState(state): AxumState<Arc<AppState>>,
     id: String,
     path: String,
-    method: Method,
     uri: Uri,
     headers: HeaderMap,
-    body: Bytes,
 ) -> Response {
     let Some(report) = state
         .settings
@@ -69,7 +60,7 @@ async fn serve(
     else {
         return (StatusCode::NOT_FOUND, "No such report").into_response();
     };
-    let (user, cookie) = match signed_in(&state, &report, &headers) {
+    let (_user, cookie) = match signed_in(&state, &report, &headers) {
         Ok(signed) => signed,
         Err(response) => return response,
     };
@@ -79,31 +70,13 @@ async fn serve(
             "query" => query_report(&state, &report, &base, &path, uri.query()).await,
             _ => (StatusCode::NOT_FOUND, "No such report").into_response(),
         },
-        ReportKind::Wasm(hash) => {
-            let request = served::request(
-                &method,
-                &path,
-                &uri,
-                &headers,
-                body,
-                report.params.clone(),
-                user.clone(),
-                base.clone(),
-            );
-            wasm_report(state.clone(), report, Module::Here(hash), request).await
+        // a report makes one file: there's nothing under its address
+        ReportKind::Wasm(_) | ReportKind::Ledger(_) if !path.is_empty() => {
+            (StatusCode::NOT_FOUND, "Not found").into_response()
         }
+        ReportKind::Wasm(hash) => wasm_report(state.clone(), report, Module::Here(hash), uri).await,
         ReportKind::Ledger(name) => {
-            let request = served::request(
-                &method,
-                &path,
-                &uri,
-                &headers,
-                body,
-                report.params.clone(),
-                user.clone(),
-                base.clone(),
-            );
-            wasm_report(state.clone(), report, Module::Ledgers(name), request).await
+            wasm_report(state.clone(), report, Module::Ledgers(name), uri).await
         }
     };
     if let Some(cookie) = cookie
@@ -177,35 +150,24 @@ fn signed_in(
         .into_response())
 }
 
-/// Where a report's module is.
-enum Module {
-    /// kept here, by its hash
-    Here(String),
-    /// named by its ledger's config, which this is the name of
-    Ledgers(String),
-}
-
-async fn wasm_report(
-    state: Arc<AppState>,
-    report: Report,
-    module: Module,
-    request: ReportRequest,
-) -> Response {
-    let run = tokio::task::spawn_blocking(move || {
+async fn wasm_report(state: Arc<AppState>, report: Report, module: Module, uri: Uri) -> Response {
+    let served = tokio::task::spawn_blocking(move || {
         let ledger = match &report.ledger {
             Some(id) => ledger_of(&state.peer.library, id).ok_or("its ledger isn't here")?,
             None => return Err("it isn't set up with a ledger".to_string()),
         };
-        match module {
-            Module::Here(hash) => state.reports.run(&hash, ledger, &request).0,
-            Module::Ledgers(name) => match state.reports.run_ledger(ledger, &name, &request) {
-                Some((response, _)) => response,
-                None => Err(format!("its ledger has no report called {name} anymore")),
-            },
-        }
+        let (response, _) =
+            state
+                .reports
+                .serve(&module, ledger, report.title(), uri.query(), &report.params);
+        Ok(response)
     })
     .await;
-    served::response(run.unwrap_or_else(|err| Err(err.to_string())))
+    match served {
+        Ok(Ok(response)) => response,
+        Ok(Err(err)) => served::failed(&err),
+        Err(err) => served::failed(&err.to_string()),
+    }
 }
 
 // The built-in query report: a page (a leptos app, built into `web/query`) and the JSON it reads

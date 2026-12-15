@@ -12,12 +12,11 @@ use crate::{
     web,
 };
 use axum::{
-    body::Bytes,
     extract::{Path, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, StatusCode, Uri},
     response::{IntoResponse, Response},
 };
-use rigatonn_serve::reports::{self as served, ledger_of};
+use rigatonn_serve::reports::{self as served, Module, ledger_of};
 use std::sync::Arc;
 
 /// Whether `id` can be a view's address: lowercase letters, digits and dashes, 2 to 40 of them,
@@ -41,34 +40,28 @@ pub fn keep_used(state: &AppState) {
 pub async fn root(
     state: State<Arc<AppState>>,
     Path(id): Path<String>,
-    method: Method,
     uri: Uri,
     headers: HeaderMap,
-    body: Bytes,
 ) -> Response {
-    serve(state, id, String::new(), method, uri, headers, body).await
+    serve(state, id, String::new(), uri, headers).await
 }
 
 /// `/v/<id>/<path>`
 pub async fn under(
     state: State<Arc<AppState>>,
     Path((id, path)): Path<(String, String)>,
-    method: Method,
     uri: Uri,
     headers: HeaderMap,
-    body: Bytes,
 ) -> Response {
-    serve(state, id, path, method, uri, headers, body).await
+    serve(state, id, path, uri, headers).await
 }
 
 async fn serve(
     State(state): State<Arc<AppState>>,
     id: String,
     path: String,
-    method: Method,
     uri: Uri,
     headers: HeaderMap,
-    body: Bytes,
 ) -> Response {
     let Some(view) = state.db.view(&id).ok().flatten().filter(|v| v.enabled) else {
         return (StatusCode::NOT_FOUND, "No such view").into_response();
@@ -125,67 +118,41 @@ async fn serve(
                 _ => web::serve("query", &path, &base),
             }
         }
-        ViewKind::Wasm(hash) => {
-            let request = served::request(
-                &method,
-                &path,
-                &uri,
-                &headers,
-                body,
-                view.params.clone(),
-                None,
-                base,
-            );
-            wasm_view(state, view, Module::Here(hash), request).await
+        // a report makes one file: there's nothing under its address
+        ViewKind::Wasm(_) | ViewKind::Ledger(_) if !path.is_empty() => {
+            (StatusCode::NOT_FOUND, "Not found").into_response()
         }
-        ViewKind::Ledger(name) => {
-            let request = served::request(
-                &method,
-                &path,
-                &uri,
-                &headers,
-                body,
-                view.params.clone(),
-                None,
-                base,
-            );
-            wasm_view(state, view, Module::Ledgers(name), request).await
-        }
+        ViewKind::Wasm(hash) => wasm_view(state, view, title, Module::Here(hash), uri).await,
+        ViewKind::Ledger(name) => wasm_view(state, view, title, Module::Ledgers(name), uri).await,
     }
-}
-
-/// Where a view's module is.
-enum Module {
-    /// kept here, by its hash
-    Here(String),
-    /// named by its ledger's config, which this is the name of
-    Ledgers(String),
 }
 
 async fn wasm_view(
     state: Arc<AppState>,
     view: View,
+    title: String,
     module: Module,
-    request: rigatonn_common::report::ReportRequest,
+    uri: Uri,
 ) -> Response {
-    let run = tokio::task::spawn_blocking(move || {
+    let served = tokio::task::spawn_blocking(move || {
         let Some(ledger) = ledger_of(&state.peer.library, &view.ledger) else {
             return Err("its ledger isn't here".to_string());
         };
-        let (answer, burned) = match module {
-            Module::Here(hash) => state.views.run(&hash, ledger, &request),
-            Module::Ledgers(name) => state
+        let (response, burned) =
+            state
                 .views
-                .run_ledger(ledger, &name, &request)
-                .unwrap_or_else(|| (Err(format!("its ledger has no view called {name}")), 0)),
-        };
+                .serve(&module, ledger, &title, uri.query(), &view.params);
         let _ = state
             .db
             .add_usage(view.user, &view.ledger, Metric::ViewFuel, burned as i64);
-        answer
+        Ok(response)
     })
     .await;
-    served::response(run.unwrap_or_else(|err| Err(err.to_string())))
+    match served {
+        Ok(Ok(response)) => response,
+        Ok(Err(err)) => served::failed(&err),
+        Err(err) => served::failed(&err.to_string()),
+    }
 }
 
 #[cfg(test)]

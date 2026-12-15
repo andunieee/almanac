@@ -323,9 +323,14 @@ mod tests {
         assert_eq!(std::fs::read_to_string(sdk.join("bundled")).unwrap(), STAMP);
         // and the compiler the SDK was built by can compile with it
         let code = r#"
-            use rigatonn_wasm_shared::{report::{ReportRequest, ReportResponse}, report_app};
-            fn hello(_: &ReportRequest) -> ReportResponse { ReportResponse::text("hello") }
-            report_app!(hello);
+            use rigatonn_wasm_shared::{report::{Params, Report, ReportFile}, report_app};
+            struct Hello;
+            impl Report for Hello {
+                fn report(_: &Params) -> Result<ReportFile, String> {
+                    Ok(ReportFile::text("hello", "hello"))
+                }
+            }
+            report_app!(Hello);
         "#;
         let wasm = module(code, &toolchain).unwrap();
         rigatonn::ReportHost::new().unwrap().compile(&wasm).unwrap();
@@ -337,14 +342,21 @@ mod tests {
             return;
         };
         let code = r#"
-            use rigatonn_wasm_shared::{report::{ReportRequest, ReportResponse}, report_app};
+            use rigatonn_wasm_shared::{report::{Param, Params, Report, ReportFile}, report_app};
             #[derive(serde::Deserialize, Default)]
             struct Tally { total: i64 }
-            fn hello(request: &ReportRequest) -> ReportResponse {
-                let tally: Tally = serde_json::from_str("{\"total\": 1}").unwrap_or_default();
-                ReportResponse::text(format!("hello {} {}", request.path, tally.total))
+            struct Hello;
+            impl Report for Hello {
+                fn params() -> Vec<Param> {
+                    vec![Param::text("who").required()]
+                }
+                fn report(params: &Params) -> Result<ReportFile, String> {
+                    let tally: Tally = serde_json::from_str("{\"total\": 1}").unwrap_or_default();
+                    let who = params.get("who").unwrap_or_default();
+                    Ok(ReportFile::text("hello", format!("hello {who} {}", tally.total)))
+                }
             }
-            report_app!(hello);
+            report_app!(Hello);
         "#;
         let wasm = module(code, &toolchain).unwrap();
         let host = rigatonn::ReportHost::new().unwrap();

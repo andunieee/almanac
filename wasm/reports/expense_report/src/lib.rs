@@ -1,19 +1,17 @@
-//! A report of the `expenses` example's state, for a server to publish: the months there are
-//! expenses in, and for each a page listing them, with their subtotals, to read in a browser or
-//! to download as CSV or PDF.
+//! A report of the `expenses` example's state: a month's expenses, with their subtotals, as a
+//! page to read in a browser, a CSV or a PDF.
 //!
-//! - `/` lists the months;
-//! - `/<yyyy-mm>` is a month's report; `?format=csv` and `?format=pdf` download it.
-//!
-//! Its settings: `title`, what the pages are headed with ("Expenses" if it's not set), and
-//! `currency`, written after the amounts (none if it's not set).
+//! Its parameters: `month` (`yyyy-mm`, one of those there are expenses in, the latest if it's
+//! not given), `format` (`html`, `csv` or `pdf`), and `title` and `currency`, which the pages are
+//! headed with ("Expenses" if it's not set) and written after the amounts (nothing if it's not
+//! set), for whoever serves it to set.
 
 mod pdf;
 
 use rigatonn_common::{key::KeyPart, key_path, value};
 use rigatonn_wasm_shared::{
     StateError,
-    report::{ReportRequest, ReportResponse},
+    report::{Param, Params, Report, ReportFile},
     report_app, state_get,
 };
 use std::collections::BTreeMap;
@@ -45,44 +43,75 @@ fn get_or_default<T: serde::de::DeserializeOwned + Default>(
     }
 }
 
-report_app!(handle);
+/// The months there are expenses in.
+fn months() -> Result<BTreeMap<String, Tally>, String> {
+    get_or_default(key_path!("months")).map_err(|err| {
+        format!(
+            "Couldn't read the expenses ({err}). Is this report run with the expenses state \
+             module?"
+        )
+    })
+}
 
-fn handle(request: &ReportRequest) -> ReportResponse {
-    let settings = Settings::of(request);
-    let months: BTreeMap<String, Tally> = match get_or_default(key_path!("months")) {
-        Ok(months) => months,
-        Err(err) => {
-            return ReportResponse::text(format!(
-                "Couldn't read the expenses ({err}). Is this report set up with the expense report \
-                 program?"
-            ))
-            .status(500);
+struct ExpenseReport;
+
+report_app!(ExpenseReport);
+
+impl Report for ExpenseReport {
+    fn params() -> Vec<Param> {
+        let months = months().unwrap_or_default();
+        let mut month = Param::choice(
+            "month",
+            months
+                .keys()
+                .rev()
+                .map(|key| (key.clone(), month_name(key))),
+        )
+        .label("Month")
+        .required();
+        if let Some(latest) = months.keys().next_back() {
+            month = month.default(latest.clone());
         }
-    };
-    let path = request.path.trim_matches('/');
-    if path.is_empty() {
-        return ReportResponse::html(index(request, &settings, &months));
+        vec![
+            month,
+            Param::choice(
+                "format",
+                [("html", "A page"), ("csv", "CSV"), ("pdf", "PDF")],
+            )
+            .label("As")
+            .default("html"),
+            Param::text("title").label("Title").default("Expenses"),
+            Param::text("currency").label("Currency"),
+        ]
     }
-    let Some(tally) = months.get(path) else {
-        return ReportResponse::html(page(
-            &settings.title,
-            &format!("<p>There are no expenses in {}.</p>", escape(path)),
-        ))
-        .status(404);
-    };
-    let mut lines: Vec<Line> = get_or_default(key_path!("lines", path)).unwrap_or_default();
-    lines.sort_by_key(|line| line.when);
-    let month = Month {
-        key: path,
-        tally: *tally,
-        lines: &lines,
-    };
-    match request.query("format") {
-        Some("csv") => ReportResponse::new("text/csv; charset=utf-8", month.csv())
-            .download(&format!("expenses-{path}.csv")),
-        Some("pdf") => ReportResponse::new("application/pdf", month.pdf(&settings))
-            .download(&format!("expenses-{path}.pdf")),
-        _ => ReportResponse::html(month.html(request, &settings)),
+
+    fn report(params: &Params) -> Result<ReportFile, String> {
+        let settings = Settings {
+            title: params.get("title").unwrap_or("Expenses").trim().to_string(),
+            currency: params
+                .get("currency")
+                .unwrap_or_default()
+                .trim()
+                .to_string(),
+        };
+        let months = months()?;
+        let key = params.get("month").ok_or("Which month?")?;
+        let tally = months
+            .get(key)
+            .ok_or_else(|| format!("There are no expenses in {key}."))?;
+        let mut lines: Vec<Line> = get_or_default(key_path!("lines", key)).unwrap_or_default();
+        lines.sort_by_key(|line| line.when);
+        let month = Month {
+            key,
+            tally: *tally,
+            lines: &lines,
+        };
+        let name = format!("expenses-{key}");
+        Ok(match params.get("format") {
+            Some("csv") => ReportFile::csv(&name, month.csv()),
+            Some("pdf") => ReportFile::pdf(&name, month.pdf(&settings)),
+            _ => ReportFile::html(&name, month.html(&settings)),
+        })
     }
 }
 
@@ -92,14 +121,6 @@ struct Settings {
 }
 
 impl Settings {
-    fn of(request: &ReportRequest) -> Self {
-        let set = |name| request.param(name).map(str::trim).filter(|v| !v.is_empty());
-        Settings {
-            title: set("title").unwrap_or("Expenses").to_string(),
-            currency: set("currency").unwrap_or_default().to_string(),
-        }
-    }
-
     fn money(&self, cents: i64) -> String {
         let amount = format!("{}.{:02}", cents / 100, (cents % 100).abs());
         if self.currency.is_empty() {
@@ -108,26 +129,6 @@ impl Settings {
             format!("{amount} {}", self.currency)
         }
     }
-}
-
-fn index(request: &ReportRequest, settings: &Settings, months: &BTreeMap<String, Tally>) -> String {
-    let mut body = String::new();
-    if months.is_empty() {
-        body.push_str("<p>No expenses yet.</p>");
-    } else {
-        body.push_str("<table><thead><tr><th>Month</th><th>Expenses</th><th class=n>Total</th></tr></thead><tbody>");
-        for (key, tally) in months.iter().rev() {
-            body.push_str(&format!(
-                "<tr><td><a href=\"{base}/{key}\">{name}</a></td><td>{count}</td><td class=n>{total}</td></tr>",
-                base = request.base,
-                name = month_name(key),
-                count = tally.count,
-                total = escape(&settings.money(tally.total)),
-            ));
-        }
-        body.push_str("</tbody></table>");
-    }
-    page(&settings.title, &body)
 }
 
 struct Month<'a> {
@@ -153,13 +154,10 @@ impl Month<'_> {
         groups
     }
 
-    fn html(&self, request: &ReportRequest, settings: &Settings) -> String {
-        let here = format!("{}/{}", request.base, self.key);
+    fn html(&self, settings: &Settings) -> String {
         let mut body = format!(
-            "<p><a href=\"{base}/\">All months</a> · <a href=\"{here}?format=csv\">CSV</a> · \
-             <a href=\"{here}?format=pdf\">PDF</a></p><h2>{name}: {total} in {count}</h2>",
-            base = request.base,
-            name = month_name(self.key),
+            "<h2>{name}: {total} in {count}</h2>",
+            name = escape(&month_name(self.key)),
             total = escape(&settings.money(self.tally.total)),
             count = expenses(self.tally.count as usize),
         );
@@ -330,7 +328,7 @@ const MONTHS: [&str; 12] = [
 fn month_name(key: &str) -> String {
     let (year, month) = key.split_once('-').unwrap_or((key, "1"));
     let month = month.parse::<usize>().unwrap_or(1).clamp(1, 12);
-    format!("{} {}", MONTHS[month - 1], escape(year))
+    format!("{} {year}", MONTHS[month - 1])
 }
 
 /// "3 Dec, 14:05"
