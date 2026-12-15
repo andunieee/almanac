@@ -8,7 +8,6 @@ use std::sync::OnceLock;
 use eframe::egui::{Event, Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use serde_json::json;
 
 use crate::app::App;
 use crate::book::Book;
@@ -135,8 +134,11 @@ fn entries_of_a_ledger() {
     add_item(&mut h, "Penne", "390");
     let rows = h.state().rows();
     assert_eq!(rows.len(), 2, "{}", h.state().status());
-    assert_eq!(rows[0].entry.get("name"), Some(&json!("Rigatoni")));
-    assert_eq!(rows[0].entry.get("price"), Some(&json!(827)));
+    assert_eq!(
+        rows[0].entry.get("name"),
+        Some(&rmpv::Value::from("Rigatoni"))
+    );
+    assert_eq!(rows[0].entry.get("price"), Some(&rmpv::Value::from(827)));
 
     // a sale: the forms suggest items by name, and what they add up to
     ctrl(&mut h, Key::Enter);
@@ -256,7 +258,7 @@ fn inserts_after_an_entry() {
     ctrl(&mut h, Key::Enter);
     let rows = h.state().rows();
     assert_eq!(rows.len(), 2, "{}", h.state().status());
-    assert_eq!(rows[1].entry.get("name"), Some(&json!("Penne")));
+    assert_eq!(rows[1].entry.get("name"), Some(&rmpv::Value::from("Penne")));
     assert_eq!(rows[1].when, rows[0].when);
     assert!(rows[0].id < rows[1].id);
 }
@@ -272,7 +274,10 @@ fn several_entries_pending_at_once() {
     keys(&mut h, &[Key::Home, Key::ArrowRight, Key::ArrowRight]);
     type_text(&mut h, "900");
     keys(&mut h, &[Key::Enter]);
-    assert_eq!(h.state().rows()[0].entry.get("price"), Some(&json!(827)));
+    assert_eq!(
+        h.state().rows()[0].entry.get("price"),
+        Some(&rmpv::Value::from(827))
+    );
     assert!(h.query_by_label("Discard").is_some());
 
     // while a new one is started after it
@@ -291,7 +296,7 @@ fn several_entries_pending_at_once() {
     ctrl(&mut h, Key::Enter);
     let rows = h.state().rows();
     assert_eq!(rows.len(), 1, "{}", h.state().status());
-    assert_eq!(rows[0].entry.get("price"), Some(&json!(900)));
+    assert_eq!(rows[0].entry.get("price"), Some(&rmpv::Value::from(900)));
     assert!(h.query_by_label("Discard").is_none());
     keys(&mut h, &[Key::ArrowDown]);
     assert!(h.query_by_label("Discard").is_some());
@@ -308,7 +313,10 @@ fn several_entries_pending_at_once() {
     h.get_by_label("Discard").click();
     h.run();
     assert!(h.query_by_label("Discard").is_none());
-    assert_eq!(h.state().rows()[0].entry.get("price"), Some(&json!(900)));
+    assert_eq!(
+        h.state().rows()[0].entry.get("price"),
+        Some(&rmpv::Value::from(900))
+    );
 
     // what's being typed stays pending when another entry is started
     type_text(&mut h, "1000");
@@ -317,7 +325,10 @@ fn several_entries_pending_at_once() {
     keys(&mut h, &[Key::Escape, Key::ArrowUp]);
     assert!(h.query_by_label("Discard").is_some());
     ctrl(&mut h, Key::Enter);
-    assert_eq!(h.state().rows()[0].entry.get("price"), Some(&json!(1000)));
+    assert_eq!(
+        h.state().rows()[0].entry.get("price"),
+        Some(&rmpv::Value::from(1000))
+    );
 }
 
 /// Waits up to 30 seconds for `done`.
@@ -362,11 +373,11 @@ fn joins_a_ledger_and_syncs() {
         fields: vec![
             Field {
                 key: "name".into(),
-                value: json!("Rigatoni"),
+                value: "Rigatoni".into(),
             },
             Field {
                 key: "price".into(),
-                value: json!(827),
+                value: 827.into(),
             },
         ],
     };

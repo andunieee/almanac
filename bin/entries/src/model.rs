@@ -1,8 +1,9 @@
 //! Entries as lines of text: `kind / key=value key=value`, values being JSON (strings quoted,
-//! numbers and the rest as they are).
+//! numbers and the rest as they are). Entries keep their values as rigatonn does, as `rmpv`
+//! values, and JSON is only how they're written and typed.
 
-use rigatonn_common::rmp_json;
-use serde_json::Value;
+use rigatonn_common::rmp_json::{json_value_to_rmp_value as from_json, rmp_value_to_json_value};
+use rmpv::Value;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Field {
@@ -30,7 +31,7 @@ impl Entry {
                 .iter()
                 .map(|(key, value)| Field {
                     key: key.clone(),
-                    value: rmp_json::rmp_value_to_json_value(value),
+                    value: value.clone(),
                 })
                 .collect(),
         }
@@ -39,28 +40,31 @@ impl Entry {
     pub fn values(&self) -> Vec<(String, rmpv::Value)> {
         self.fields
             .iter()
-            .map(|f| (f.key.clone(), rmp_json::json_value_to_rmp_value(&f.value)))
+            .map(|f| (f.key.clone(), f.value.clone()))
             .collect()
     }
 }
 
 /// How a value shows in a line.
 pub fn value_text(value: &Value) -> String {
-    value.to_string()
+    rmp_value_to_json_value(value).to_string()
 }
 
 /// How a value shows while it's edited: strings without their quotes, unless they'd read as
 /// something else then.
 pub fn edit_text(value: &Value) -> String {
-    match value {
-        Value::String(s) if matches!(parse_input(s), Value::String(_)) => s.clone(),
-        other => other.to_string(),
+    match value.as_str() {
+        Some(s) if matches!(parse_input(s), Value::String(_)) => s.to_string(),
+        _ => value_text(value),
     }
 }
 
 /// What typed text means: JSON if it is, a string otherwise.
 pub fn parse_input(text: &str) -> Value {
-    serde_json::from_str(text.trim()).unwrap_or_else(|_| Value::String(text.to_string()))
+    match serde_json::from_str(text.trim()) {
+        Ok(json) => from_json(&json),
+        Err(_) => Value::from(text),
+    }
 }
 
 /// Where each part of a formatted line starts and ends, in chars.
@@ -148,11 +152,11 @@ pub fn parse_line(line: &str) -> Result<Entry, String> {
 
 /// A value at the start of `text` (JSON, or else a word), and what follows it.
 fn read_value(text: &str) -> (Value, &str) {
-    let mut json = serde_json::Deserializer::from_str(text).into_iter::<Value>();
+    let mut json = serde_json::Deserializer::from_str(text).into_iter::<serde_json::Value>();
     if let Some(Ok(value)) = json.next() {
         let end = json.byte_offset();
         if text[end..].chars().next().is_none_or(char::is_whitespace) {
-            return (value, &text[end..]);
+            return (from_json(&value), &text[end..]);
         }
     }
     let end = text.find(char::is_whitespace).unwrap_or(text.len());
@@ -250,8 +254,8 @@ fn read_term(term: &str) -> Term {
 
 /// The text in quotes, if it's quoted.
 fn unquote(text: &str) -> String {
-    match serde_json::from_str::<Value>(text) {
-        Ok(Value::String(s)) => s,
+    match serde_json::from_str::<serde_json::Value>(text) {
+        Ok(serde_json::Value::String(s)) => s,
         _ => text.to_string(),
     }
 }
@@ -259,8 +263,11 @@ fn unquote(text: &str) -> String {
 /// Whether values are the same, but for case, and for how numbers are written.
 fn same(a: &Value, b: &Value) -> bool {
     match (a, b) {
-        (Value::String(a), Value::String(b)) => a.to_lowercase() == b.to_lowercase(),
-        (Value::Number(a), Value::Number(b)) => a.as_f64() == b.as_f64(),
+        (Value::String(a), Value::String(b)) => match (a.as_str(), b.as_str()) {
+            (Some(a), Some(b)) => a.to_lowercase() == b.to_lowercase(),
+            _ => a == b,
+        },
+        _ if a.is_number() && b.is_number() => a.as_f64() == b.as_f64(),
         _ => a == b,
     }
 }
@@ -270,17 +277,21 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn v(json: serde_json::Value) -> Value {
+        from_json(&json)
+    }
+
     #[test]
     fn roundtrip() {
         let line = r#"sale / item="Item \"name\"" amount=2 note="" x=bare map={"a":"b c"} ok=true"#;
         let e = parse_line(line).unwrap();
         assert_eq!(e.kind, "sale");
-        assert_eq!(e.get("item"), Some(&json!(r#"Item "name""#)));
-        assert_eq!(e.get("amount"), Some(&json!(2)));
-        assert_eq!(e.get("note"), Some(&json!("")));
-        assert_eq!(e.get("x"), Some(&json!("bare")));
-        assert_eq!(e.get("map"), Some(&json!({"a": "b c"})));
-        assert_eq!(e.get("ok"), Some(&json!(true)));
+        assert_eq!(e.get("item"), Some(&v(json!(r#"Item "name""#))));
+        assert_eq!(e.get("amount"), Some(&v(json!(2))));
+        assert_eq!(e.get("note"), Some(&v(json!(""))));
+        assert_eq!(e.get("x"), Some(&v(json!("bare"))));
+        assert_eq!(e.get("map"), Some(&v(json!({"a": "b c"}))));
+        assert_eq!(e.get("ok"), Some(&v(json!(true))));
         assert_eq!(parse_line(&layout(&e).text).unwrap(), e);
     }
 
@@ -299,13 +310,13 @@ mod tests {
 
     #[test]
     fn typed_text() {
-        assert_eq!(parse_input("12"), json!(12));
-        assert_eq!(parse_input("Penne rigate"), json!("Penne rigate"));
-        assert_eq!(parse_input("\"12\""), json!("12"));
-        assert_eq!(edit_text(&json!("Penne")), "Penne");
-        assert_eq!(edit_text(&json!("12")), "\"12\"");
-        assert_eq!(edit_text(&json!(12)), "12");
-        assert_eq!(parse_input(&edit_text(&json!("true"))), json!("true"));
+        assert_eq!(parse_input("12"), v(json!(12)));
+        assert_eq!(parse_input("Penne rigate"), v(json!("Penne rigate")));
+        assert_eq!(parse_input("\"12\""), v(json!("12")));
+        assert_eq!(edit_text(&v(json!("Penne"))), "Penne");
+        assert_eq!(edit_text(&v(json!("12"))), "\"12\"");
+        assert_eq!(edit_text(&v(json!(12))), "12");
+        assert_eq!(parse_input(&edit_text(&v(json!("true")))), v(json!("true")));
     }
 
     #[test]
@@ -335,7 +346,7 @@ mod tests {
     #[test]
     fn rigatonn_values() {
         let e = Entry::from_values("k", &[("n".into(), 5.into()), ("s".into(), "x".into())]);
-        assert_eq!(e.get("n"), Some(&json!(5)));
+        assert_eq!(e.get("n"), Some(&v(json!(5))));
         assert_eq!(Entry::from_values("k", &e.values()), e);
     }
 }

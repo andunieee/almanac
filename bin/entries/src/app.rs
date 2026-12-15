@@ -7,7 +7,6 @@ use eframe::egui::{
 };
 use rigatonn::Impact;
 use rigatonn_common::entry::EntryId;
-use rigatonn_common::rmp_json::{json_value_to_rmp_value, rmp_value_to_json_value as rmp_json};
 use rigatonn_common::schema::LabelRequest;
 
 use crate::book::{Book, Change, Row, Time};
@@ -964,7 +963,7 @@ impl App {
             Target::Key => String::new(),
             Target::Value { field, .. } => field
                 .and_then(|i| entry.fields.get(i))
-                .filter(|f| !f.value.is_null())
+                .filter(|f| !f.value.is_nil())
                 .map_or_else(String::new, |f| edit_text(&f.value)),
         });
         self.edit = Some(Edit {
@@ -1132,7 +1131,7 @@ impl App {
                     Some(choices) => {
                         constrained = true;
                         for c in &choices {
-                            push(&mut suggestions, plain(&edit_text(&rmp_json(c)), "allowed"));
+                            push(&mut suggestions, plain(&edit_text(c), "allowed"));
                         }
                     }
                     None => {
@@ -1143,7 +1142,7 @@ impl App {
                         for s in from_forms {
                             // the state module filtered them already
                             let s = Suggestion {
-                                text: edit_text(&rmp_json(&s.value)),
+                                text: edit_text(&s.value),
                                 label: s.label,
                                 hint: "forms",
                             };
@@ -1296,7 +1295,7 @@ impl App {
                         .flatten()
                         .map(|k| Field {
                             key: k.name.clone(),
-                            value: serde_json::Value::Null,
+                            value: rmpv::Value::Nil,
                         })
                         .collect();
                 }
@@ -1369,7 +1368,7 @@ impl App {
         let start = after.map_or(0, |i| i + 1);
         let next = d.entry.fields[start..]
             .iter()
-            .position(|f| f.value.is_null())
+            .position(|f| f.value.is_nil())
             .map(|i| i + start);
         match next {
             Some(i) => {
@@ -1727,7 +1726,7 @@ impl App {
             .map(|(_, e)| {
                 (e.fields.iter())
                     .map(|f| {
-                        !f.value.is_null()
+                        !f.value.is_nil()
                             && book
                                 .schema
                                 .key(&e.kind, &f.key)
@@ -1744,7 +1743,7 @@ impl App {
                         kind: e.kind.clone(),
                         entry: *id,
                         key: f.key.clone(),
-                        value: json_value_to_rmp_value(&f.value),
+                        value: f.value.clone(),
                     })
             })
             .collect();
@@ -1774,11 +1773,7 @@ impl App {
         for (f, &(start, key_end, value_end, end)) in entry.fields.iter().zip(&layout.fields) {
             let known = spec.is_none_or(|s| s.keys.iter().any(|k| k.name == f.key));
             colors[start..key_end].fill(if known { p.key } else { p.unknown_key });
-            let color = if f.value.is_string() {
-                p.string
-            } else {
-                p.number
-            };
+            let color = if f.value.is_str() { p.string } else { p.number };
             colors[key_end + 1..value_end].fill(color);
             // what it refers to
             colors[value_end..end].fill(p.gutter);
