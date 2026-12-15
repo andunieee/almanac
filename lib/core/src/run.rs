@@ -379,17 +379,48 @@ fn state_modify<S: Store>(
         Opcode::Delete => data.pending.clear(path),
         Opcode::Push => {
             // append under the next free index of the sequence at `path`
-            let mut next = 0u32;
-            for (rel_key, _) in scan_relative(data, path)? {
-                match key::decode_part(&rel_key, &mut 0)? {
-                    KeyPart::Index(i) => next = next.max(i + 1),
-                    KeyPart::Field(_) => anyhow::bail!("push target is a map, not a sequence"),
-                }
-            }
+            let next = match list_elements(data, path, "push")?.last_key_value() {
+                Some((last, _)) => last + 1,
+                None => 0,
+            };
             let index = key::to_bytes(&[KeyPart::Index(next)]);
             for (rel_key, value) in rows {
                 data.pending
                     .put([path, &index, rel_key].concat(), value.to_vec());
+            }
+        }
+        Opcode::Pop => {
+            // drop the last element of the sequence at `path`, if there is one
+            if let Some((last, _)) = list_elements(data, path, "pop")?.last_key_value() {
+                data.pending
+                    .clear(&[path, &key::to_bytes(&[KeyPart::Index(*last)])].concat());
+            }
+        }
+        Opcode::Remove | Opcode::SwapRemove => {
+            // `path` names an element of a sequence, which is taken out of it like `Vec::remove`
+            // (the ones after move down) or `Vec::swap_remove` (the last one takes its place)
+            let (list, at) = split_index(path)?;
+            let mut elements = list_elements(data, list, "remove")?;
+            let Some(&last) = elements.keys().next_back() else {
+                anyhow::bail!("remove target {at} is past the end of an empty sequence");
+            };
+            if !elements.contains_key(&at) {
+                anyhow::bail!("remove target {at} isn't in the sequence");
+            }
+            let element = |i: u32| [list, &key::to_bytes(&[KeyPart::Index(i)])].concat();
+            let moved: Vec<(u32, u32)> = match opcode {
+                Opcode::Remove => (at + 1..=last).map(|i| (i, i - 1)).collect(),
+                _ if at == last => Vec::new(),
+                _ => vec![(last, at)],
+            };
+            data.pending.clear(&element(at));
+            for &(from, _) in &moved {
+                data.pending.clear(&element(from));
+            }
+            for (from, to) in moved {
+                for (rel_key, value) in elements.remove(&from).unwrap_or_default() {
+                    data.pending.put([element(to), rel_key].concat(), value);
+                }
             }
         }
         Opcode::Incr | Opcode::Decr => {
@@ -413,6 +444,41 @@ fn state_modify<S: Store>(
         other => anyhow::bail!("unsupported state opcode {other:?}"),
     }
     Ok(())
+}
+
+/// The elements of the sequence at `path` by index, each as its rows with keys relative to it.
+fn list_elements<S: Store>(
+    data: &WasmData<S>,
+    path: &[u8],
+    op: &str,
+) -> anyhow::Result<BTreeMap<u32, Vec<Row>>> {
+    let mut elements: BTreeMap<u32, Vec<Row>> = BTreeMap::new();
+    for (rel_key, value) in scan_relative(data, path)? {
+        let mut at = 0;
+        match key::decode_part(&rel_key, &mut at)? {
+            KeyPart::Index(i) => elements
+                .entry(i)
+                .or_default()
+                .push((rel_key[at..].to_vec(), value)),
+            KeyPart::Field(_) => anyhow::bail!("{op} target is a map, not a sequence"),
+        }
+    }
+    Ok(elements)
+}
+
+/// Splits a path that ends in an index into the sequence's path and the index.
+fn split_index(path: &[u8]) -> anyhow::Result<(&[u8], u32)> {
+    let (mut at, mut last) = (0, None);
+    while at < path.len() {
+        let start = at;
+        last = Some((start, key::decode_part(path, &mut at)?));
+    }
+    match last {
+        Some((start, KeyPart::Index(i))) => Ok((&path[..start], i)),
+        _ => anyhow::bail!(
+            "remove target isn't an element of a sequence (its path must end in an index)"
+        ),
+    }
 }
 
 fn build_linker<S: Store + 'static>(engine: &Engine) -> Result<Linker<WasmData<S>>, RunError> {

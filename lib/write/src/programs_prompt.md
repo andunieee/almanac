@@ -90,7 +90,9 @@ An `Entry` has `kind: String`, `when() -> u64` (unix seconds, UTC), and values r
 Paths are built with `key_path!("items", name.as_str(), 3)`: string parts are map keys,
 numbers list indexes. Write with `state_set(path, value)` (any serde value, replacing what was
 there), `state_incr(path, n)` / `state_decr(path, n)` (add to an integer, missing is 0),
-`state_push(path, value)` (append to a list), `state_pop(path, ())`, `state_remove(path, ())`,
+`state_push(path, value)` (append to a list), `state_pop(path, ())` (drop a list's last
+element), `state_remove(path, ())` / `state_swap_remove(path, ())` (take out the element a path
+ending in an index names, moving the ones after it down, or the last one into its place),
 `state_delete(path, ())`. Read with `state_get::<T>(path) -> Result<T, StateError>`
 (deserialized with serde); a path where nothing was written yet fails: use `.ok()` or
 `.unwrap_or_default()` for those. Keep the state shaped for what people will want to read from

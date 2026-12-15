@@ -145,6 +145,7 @@ declare_state_modifier_fn!(state_delete, Opcode::Delete);
 declare_state_modifier_fn!(state_push, Opcode::Push);
 declare_state_modifier_fn!(state_pop, Opcode::Pop);
 declare_state_modifier_fn!(state_remove, Opcode::Remove);
+declare_state_modifier_fn!(state_swap_remove, Opcode::SwapRemove);
 declare_state_modifier_fn!(state_incr, Opcode::Incr);
 declare_state_modifier_fn!(state_decr, Opcode::Decr);
 
