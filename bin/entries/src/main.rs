@@ -56,7 +56,16 @@ fn main() -> anyhow::Result<()> {
         options,
         Box::new(|cc| {
             node.set_ctx(cc.egui_ctx.clone());
-            Ok(Box::new(app::App::new(Some(node), book, settings)))
+            // the desktop's interface font, its monospace one for entries, and installed fonts
+            // for other scripts, hinted and antialiased as the desktop does
+            let rendering = fastframe_text::detect();
+            let mut fonts = fastframe_fonts::FontSetup::default()
+                .monospace(fastframe_fonts::Monospace::System)
+                .definitions();
+            rendering.apply_to(&mut fonts);
+            cc.egui_ctx.set_fonts(fonts);
+            let app = app::App::new(Some(node), book, settings).with_rendering(rendering);
+            Ok(Box::new(app))
         }),
     )
     .map_err(|e| anyhow::anyhow!("{e}"))

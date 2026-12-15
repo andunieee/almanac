@@ -12,7 +12,7 @@ use rigatonn_common::schema::{LabelRequest, TimeShown};
 use crate::book::{Book, Change, Row, Time};
 use crate::model::{self, Entry, Field, Filter, edit_text, parse_input, valid_key};
 use crate::node::Node;
-use crate::settings::Settings;
+use crate::settings::{self, Appearance, LOOKS, Settings};
 
 const FONT_SIZE: f32 = 14.0;
 const MAX_SUGGESTIONS: usize = 8;
@@ -172,43 +172,34 @@ struct Palette {
 }
 
 impl Palette {
-    fn new(dark: bool) -> Self {
-        if dark {
-            Self {
-                kind: Color32::from_rgb(0x6c, 0xb6, 0xff),
-                punct: Color32::from_gray(0x70),
-                key: Color32::from_rgb(0xd2, 0xa8, 0xff),
-                unknown_key: Color32::from_rgb(0x9a, 0x86, 0xb0),
-                string: Color32::from_rgb(0xa5, 0xd6, 0x8f),
-                number: Color32::from_rgb(0xf0, 0xb3, 0x6c),
-                gutter: Color32::from_gray(0x5a),
-                cursor_bg: Color32::from_rgb(0x26, 0x4f, 0x78),
-                selected_bg: Color32::from_rgb(0x22, 0x2c, 0x3a),
-                draft_bg: Color32::from_rgb(0x1f, 0x2a, 0x1f),
-                edited_bg: Color32::from_rgb(0x2e, 0x29, 0x18),
-                match_bg: Color32::from_rgb(0x5a, 0x4a, 0x10),
-                current_match_bg: Color32::from_rgb(0x9a, 0x7a, 0x10),
-                error: Color32::from_rgb(0xff, 0x7b, 0x72),
-                warning: Color32::from_rgb(0xe3, 0xb3, 0x41),
+    /// The colours of the theme in `t`: its hues for the parts of entries and behind the rows,
+    /// deepened on light backgrounds so text stays readable.
+    fn new(t: &fastframe_ui::Tokens) -> Self {
+        let h = t.hues;
+        let ink = |c: Color32| {
+            if t.dark {
+                c
+            } else {
+                c.lerp_to_gamma(t.foreground, 0.35)
             }
-        } else {
-            Self {
-                kind: Color32::from_rgb(0x05, 0x50, 0xae),
-                punct: Color32::from_gray(0x99),
-                key: Color32::from_rgb(0x82, 0x50, 0xdf),
-                unknown_key: Color32::from_rgb(0xa0, 0x8c, 0xc0),
-                string: Color32::from_rgb(0x11, 0x63, 0x29),
-                number: Color32::from_rgb(0xb3, 0x50, 0x00),
-                gutter: Color32::from_gray(0xaa),
-                cursor_bg: Color32::from_rgb(0xc8, 0xe1, 0xff),
-                selected_bg: Color32::from_rgb(0xe8, 0xf0, 0xfa),
-                draft_bg: Color32::from_rgb(0xe9, 0xf7, 0xe6),
-                edited_bg: Color32::from_rgb(0xfb, 0xf2, 0xd9),
-                match_bg: Color32::from_rgb(0xff, 0xec, 0x99),
-                current_match_bg: Color32::from_rgb(0xff, 0xc8, 0x3d),
-                error: Color32::from_rgb(0xcf, 0x22, 0x2e),
-                warning: Color32::from_rgb(0x9a, 0x67, 0x00),
-            }
+        };
+        let tint = |c: Color32, amount: f32| t.background.lerp_to_gamma(c, amount);
+        Self {
+            kind: ink(h.blue),
+            punct: t.muted_foreground,
+            key: ink(h.magenta),
+            unknown_key: ink(h.magenta).lerp_to_gamma(t.muted_foreground, 0.5),
+            string: ink(h.green),
+            number: ink(h.yellow),
+            gutter: t.muted_foreground,
+            cursor_bg: tint(h.blue, 0.35),
+            selected_bg: tint(h.blue, 0.12),
+            draft_bg: tint(h.green, 0.12),
+            edited_bg: tint(h.yellow, 0.14),
+            match_bg: tint(h.yellow, 0.3),
+            current_match_bg: tint(h.yellow, 0.6),
+            error: ink(h.red),
+            warning: ink(h.yellow),
         }
     }
 }
@@ -247,6 +238,10 @@ pub struct App {
     view_height: f32,
     char_w: f32,
     row_h: f32,
+    /// how the desktop renders text, which tests go without
+    rendering: Option<fastframe_text::TextRendering>,
+    /// whether the look, theme and appearance in the settings are given to egui yet
+    styled: bool,
 }
 
 /// Removes the key presses for `wanted` from this frame's input, so that
@@ -442,11 +437,29 @@ impl App {
             view_height: 0.0,
             char_w: 8.0,
             row_h: 18.0,
+            rendering: None,
+            styled: false,
         };
         app.reload();
         app.unselect();
         app.scroll_to = app.row_count().checked_sub(1);
         app
+    }
+
+    /// Renders text as the desktop does, as `rendering` says.
+    pub fn with_rendering(mut self, rendering: fastframe_text::TextRendering) -> Self {
+        self.rendering = Some(rendering);
+        self
+    }
+
+    /// Gives egui the look, theme and appearance in the settings.
+    fn apply_style(&mut self, ctx: &egui::Context) {
+        self.settings.apply(ctx);
+        // after the look's visuals, which it adjusts
+        if let Some(rendering) = &self.rendering {
+            ctx.all_styles_mut(|style| rendering.apply_to_visuals(&mut style.visuals));
+        }
+        self.styled = true;
     }
 
     /// Reads the entries again, keeping the cursor on the same one.
@@ -2403,6 +2416,7 @@ impl App {
     fn show_settings(&mut self, ctx: &egui::Context) {
         let mut open = self.forms.settings_open;
         let mut changed = false;
+        let mut restyled = false;
         let settings = &mut self.settings;
         egui::Window::new("Settings")
             .open(&mut open)
@@ -2413,9 +2427,63 @@ impl App {
                         "Entries happen at a time of day, not only on a day",
                     )
                     .changed();
+                ui.separator();
+                egui::Grid::new("style").num_columns(2).show(ui, |ui| {
+                    ui.label("Appearance");
+                    ui.horizontal(|ui| {
+                        for appearance in Appearance::ALL {
+                            restyled |= ui
+                                .selectable_value(
+                                    &mut settings.appearance,
+                                    appearance,
+                                    appearance.name(),
+                                )
+                                .changed();
+                        }
+                    });
+                    ui.end_row();
+                    ui.label("Look");
+                    egui::ComboBox::from_id_salt("look")
+                        .selected_text(settings.look.as_str())
+                        .show_ui(ui, |ui| {
+                            for look in LOOKS {
+                                if ui.selectable_label(settings.look == look, look).clicked() {
+                                    settings.look = look.to_owned();
+                                    restyled = true;
+                                }
+                            }
+                        });
+                    ui.end_row();
+                    ui.label("Theme");
+                    egui::ComboBox::from_id_salt("theme")
+                        .selected_text(settings.theme.as_deref().unwrap_or("The look's own"))
+                        .height(400.0)
+                        .show_ui(ui, |ui| {
+                            if ui
+                                .selectable_label(settings.theme.is_none(), "The look's own")
+                                .clicked()
+                            {
+                                settings.theme = None;
+                                restyled = true;
+                            }
+                            for theme in settings::themes() {
+                                let chosen = settings.theme.as_deref() == Some(theme.name.as_str());
+                                if ui.selectable_label(chosen, theme.name.as_str()).clicked() {
+                                    settings.theme = Some(theme.name);
+                                    restyled = true;
+                                }
+                            }
+                        });
+                    ui.end_row();
+                });
             });
         self.forms.settings_open = open;
-        if changed && let Err(err) = self.settings.save() {
+        if restyled {
+            self.apply_style(ctx);
+        }
+        if (changed || restyled)
+            && let Err(err) = self.settings.save()
+        {
             self.set_status(format!("couldn't save the settings: {err:#}"), true);
         }
     }
@@ -2621,7 +2689,10 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        let p = Palette::new(ui.visuals().dark_mode);
+        if !self.styled {
+            self.apply_style(&ctx);
+        }
+        let p = Palette::new(&fastframe_ui::tokens(&ctx));
         let font = FontId::monospace(FONT_SIZE);
         self.char_w = ctx.fonts_mut(|f| f.glyph_width(&font, 'x'));
         self.row_h = ctx.fonts_mut(|f| f.row_height(&font)) + 4.0;
