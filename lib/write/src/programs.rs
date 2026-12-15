@@ -24,8 +24,9 @@ use std::{
 
 /// What `try_view` says it does, and what its scripts can do.
 const TRY_VIEW: &str = "Tries a view out as it is in the files now, on a simulation of the \
-    ledger: a copy of it, with its entries (or `entries`), running the files' state.rs, schema.rs \
-    and the view, all compiled. Nothing done there reaches the ledger. A JavaScript `script` then \
+    ledger as it is (or one with only `entries`), running the files' state.rs, schema.rs and the \
+    view, all compiled: a state.rs other than the published one runs over all of the ledger's \
+    entries first. Nothing done there reaches the ledger. A JavaScript `script` then \
     uses the view as a person would, and says what it printed, with `·` lines for what happened \
     along the way: the entries the view asked for, added or skipped, what the view reported, and \
     the expressions the renderer couldn't evaluate. Every helper does what it does at once: \
@@ -35,7 +36,8 @@ const TRY_VIEW: &str = "Tries a view out as it is in the files now, on a simulat
     children, attrs, value, handlers}`; a filter is a function or an object like `{type: \
     \"button\", action: \"add\"}`, other keys matching attributes), `press(id)`, `input(id, \
     value)` (writes the bound signal and runs onChange), `trigger(id, event)`, `write(path, \
-    value)`, `action(name, payload?, signals?)`, `state(path?)`, `entries()`, `addEntry(kind, \
+    value)`, `action(name, payload?, signals?)`, `state(path?)`, `entries(limit?)` (the newest, \
+    20 unless `limit` says), `addEntry(kind, \
     values?, when?)` (as another member would) and `assert(condition, message?)`.";
 
 /// What the sources are written in, as configs tag them.
@@ -421,23 +423,31 @@ impl<S: LedgerStore> Bench<S> {
         let ledger = self.ledger.clone();
         let burned = self.burned.clone();
         blocking(move || {
-            let (mut simulation, seeded) = match (entries, &ledger) {
-                (Some(entries), _) => Simulation::new(&programs, &entries)?,
-                (None, Some(ledger)) => Simulation::of_ledger(&programs, ledger)?,
-                (None, None) => Simulation::new(&programs, &[])?,
+            let (mut simulation, mut report) = match (entries, &ledger) {
+                (Some(entries), _) => made_up(&programs, &entries)?,
+                (None, Some(ledger)) => {
+                    let (simulation, replayed) = Simulation::of_ledger(&programs, ledger)?;
+                    let report = match replayed {
+                        None => "A simulation of the ledger as it is, with its state.".to_string(),
+                        Some(replayed) => format!(
+                            "A simulation of the ledger, the files' state.rs run over its {} \
+                             entries{}.",
+                            replayed.applied,
+                            skips(
+                                replayed.failed.len(),
+                                replayed.failed.first().map(|(_, why)| why.as_str()),
+                                replayed
+                                    .halted
+                                    .as_ref()
+                                    .map(|(id, why)| (id.to_string(), why)),
+                            )
+                        ),
+                    };
+                    (simulation, report)
+                }
+                (None, None) => made_up(&programs, &[])?,
             };
-            let mut report = format!("A simulation with {} entries", simulation.entries()?.len());
-            if !seeded.skipped.is_empty() {
-                report.push_str(&format!(
-                    " (the state module skipped {} of them, the first because: {})",
-                    seeded.skipped.len(),
-                    seeded.skipped[0].1
-                ));
-            }
-            if let Some((at, why)) = &seeded.halted {
-                report.push_str(&format!(" (the state module halted at entry {at}: {why})"));
-            }
-            report.push_str(".\n");
+            report.push('\n');
             let opened = simulation.open_view(&name, &serde_json::Map::new());
             let ran = opened.map(|view| crate::script::run(simulation, view, &script));
             let fuel = match &ran {
@@ -678,6 +688,39 @@ impl<S: LedgerStore> agent::Tools for Bench<S> {
             name => read_step(name, &call.arguments).unwrap_or_else(|| format!("Used {name}")),
         }
     }
+}
+
+/// A simulation with only `entries`, and what it says of them.
+fn made_up(programs: &Programs, entries: &[TryEntry]) -> Result<(Simulation, String), String> {
+    let (simulation, seeded) = Simulation::new(programs, entries)?;
+    let report = format!(
+        "A simulation with {} entries{}.",
+        entries.len().min(crate::simulation::MAX_SEEDED),
+        skips(
+            seeded.skipped.len(),
+            seeded.skipped.first().map(|(_, why)| why.as_str()),
+            seeded
+                .halted
+                .as_ref()
+                .map(|(at, why)| (format!("number {at}"), why)),
+        )
+    );
+    Ok((simulation, report))
+}
+
+/// What the state module made of the entries a simulation started with, if they weren't all
+/// fine.
+fn skips(skipped: usize, first: Option<&str>, halted: Option<(String, &String)>) -> String {
+    let mut said = String::new();
+    if let Some(first) = first {
+        said.push_str(&format!(
+            " (the state module skipped {skipped} of them, the first because: {first})"
+        ));
+    }
+    if let Some((at, why)) = halted {
+        said.push_str(&format!(" (the state module halted at entry {at}: {why})"));
+    }
+    said
 }
 
 #[cfg(test)]

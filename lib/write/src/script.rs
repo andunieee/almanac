@@ -375,9 +375,14 @@ fn state(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
     to_js(&v, ctx)
 }
 
-/// `entries()`: the simulated ledger's live entries, oldest first: `{kind, values, when}`.
-fn entries(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let v = with(|h| h.simulation.entries()).map_err(failed)?;
+/// `entries(limit?)`: the simulated ledger's newest live entries (20 unless `limit` says),
+/// oldest first: `{kind, values, when}`.
+fn entries(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let limit = match args.get_or_undefined(0) {
+        v if v.is_null_or_undefined() => 20,
+        v => v.to_number(ctx)?.max(0.0) as usize,
+    };
+    let v = with(|h| h.simulation.entries(Some(limit))).map_err(failed)?;
     to_js(&serde_json::to_value(v).unwrap_or_default(), ctx)
 }
 

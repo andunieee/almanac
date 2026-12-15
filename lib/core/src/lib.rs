@@ -5,6 +5,7 @@ mod report;
 mod run;
 mod store;
 mod store_mem;
+mod store_overlay;
 pub mod sync;
 mod view;
 
@@ -27,6 +28,7 @@ pub use run::{
 };
 pub use store::{ReadTxn, Row, Store, Table, WriteTxn};
 pub use store_mem::MemStore;
+pub use store_overlay::OverlayStore;
 pub use view::{ViewError, ViewOutput, ViewSession, entry_values};
 
 #[cfg(feature = "backend-libmdbx")]

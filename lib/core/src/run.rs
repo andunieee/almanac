@@ -1,6 +1,6 @@
 use crate::author::{self, Author};
 use crate::ids::{LedgerId, ModuleHash};
-use crate::ledger::{self, Config, InvalidConfig, Lineage, Rule};
+use crate::ledger::{self, Config, InvalidConfig, Lineage, Rule, SignedConfig};
 use crate::store::{ReadTxn, Row, Store, Table, WriteTxn};
 use crate::sync::{Key, KeySource};
 use log::{trace, warn};
@@ -23,6 +23,8 @@ pub const DEFAULT_MAX_MEMORY: usize = 256 * 1024 * 1024;
 pub const DEFAULT_SNAPSHOT_INTERVAL: u64 = 1000;
 /// Snapshots kept; inserting an entry older than all of them replays the whole log.
 pub const DEFAULT_MAX_SNAPSHOTS: usize = 8;
+/// The snapshots a simulated ledger keeps (see [`RunEnvironment::simulate`]).
+const SIMULATED_SNAPSHOTS: usize = 2;
 
 /// What a state module exports; views and schemas export their handlers instead of `process` (see
 /// [`crate::ViewSession`]).
@@ -909,7 +911,8 @@ impl<S: Store + 'static> RunEnvironment<S> {
         let db = S::open(db_path).map_err(RunError::Store)?;
         let lineage = stored_lineage(&db)?
             .ok_or_else(|| anyhow::anyhow!("there's no ledger in {}", db_path.display()))?;
-        Self::start_with(db, modules, author, lineage)
+        ledger::verify_lineage(&lineage)?;
+        Self::start_with(db, modules, author, lineage, DEFAULT_MAX_SNAPSHOTS)
     }
 
     /// Puts a ledger in a new store in `db_path`: `lineage` is its config and the handovers
@@ -927,7 +930,31 @@ impl<S: Store + 'static> RunEnvironment<S> {
                 anyhow::anyhow!("there's a ledger in {} already", db_path.display()).into(),
             );
         }
-        Self::start_with(db, modules, author, lineage)
+        ledger::verify_lineage(&lineage)?;
+        Self::start_with(db, modules, author, lineage, DEFAULT_MAX_SNAPSHOTS)
+    }
+
+    /// Runs the ledger in `db` under `config` as it is, which nobody signed: a simulation of
+    /// it, with programs its leader didn't publish (see [`crate::OverlayStore`], to run it over
+    /// a ledger's store without changing it). Its state is rebuilt from the entries in `db`
+    /// unless `config` has the version of the config the state there was built under. Versions
+    /// made here are `author`'s, for the ledger `config` names: give it an id of its own, so
+    /// they're never another ledger's. It keeps fewer snapshots than a ledger, as they're in
+    /// memory when `db` is.
+    pub fn simulate(
+        db: S,
+        modules: &Modules,
+        author: Author,
+        config: Config,
+    ) -> Result<Self, RunError> {
+        let lineage = Lineage {
+            handovers: Vec::new(),
+            config: SignedConfig {
+                config,
+                signature: [0; 64],
+            },
+        };
+        Self::start_with(db, modules, author, lineage, SIMULATED_SNAPSHOTS)
     }
 
     /// The config in effect of the ledger whose store is in `db_path`, to find the WASM of its
@@ -942,8 +969,9 @@ impl<S: Store + 'static> RunEnvironment<S> {
         modules: &Modules,
         author: Author,
         lineage: Lineage,
+        max_snapshots: usize,
     ) -> Result<Self, RunError> {
-        let config = ledger::verify_lineage(&lineage)?;
+        let config = &lineage.config.config;
         let mut wasm_config = wasmtime::Config::new();
         wasm_config.consume_fuel(true);
         let engine = Engine::new(&wasm_config).map_err(RunError::Wasm)?;
@@ -972,7 +1000,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
             clock,
             fuel_per_entry: DEFAULT_FUEL_PER_ENTRY,
             snapshot_interval: DEFAULT_SNAPSHOT_INTERVAL,
-            max_snapshots: DEFAULT_MAX_SNAPSHOTS,
+            max_snapshots,
             fuel_spent: Arc::default(),
         };
         env.save_lineage()?;

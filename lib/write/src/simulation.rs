@@ -1,7 +1,8 @@
-//! A simulated ledger: a throwaway one, in memory, running programs that may not be published (or
-//! even saved) anywhere, over entries copied from a real ledger or made up. Nothing done to it
-//! reaches any real ledger: its entries are signed by an author of its own, and it's gone once
-//! dropped.
+//! A simulated ledger: a throwaway one, running programs that may not be published (or even
+//! saved) anywhere, over a real ledger as it is or over entries made up. Nothing done to it
+//! reaches any real ledger: a real one is read as it was when the simulation started, and what
+//! the simulation writes stays in memory (see [`OverlayStore`]), its entries signed by an author
+//! of its own for a ledger of its own. It's gone once dropped.
 //!
 //! Its views run as they do in the apps, against a headless renderer ([`ViewSim`]): elements are
 //! resolved, handlers run, and the entries a view asks for are added to the simulation, as the
@@ -15,8 +16,8 @@ use hypereffect::client::{Client, ResolvedTree};
 use hypereffect::component::{AttrType, Component};
 use hypereffect::{Map, RendererMessage, Value};
 use rigatonn::{
-    Author, Config, Lineage, MemStore, Member, ModuleHash, Modules, Query, RunEnvironment,
-    ViewOutput, ViewSession,
+    ApplyReport, Author, Config, LedgerId, Lineage, Member, ModuleHash, Modules, OverlayStore,
+    Query, RunEnvironment, ViewOutput, ViewSession,
 };
 use rigatonn_common::{
     entry::{Entry, EntryId, PeerPrefix},
@@ -28,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
 use std::sync::atomic::Ordering;
 
-/// The most entries a simulation starts with: the newest, when there are more.
+/// The most entries made up a simulation starts with: the first ones, when there are more.
 pub const MAX_SEEDED: usize = 1000;
 
 /// An entry to put in a simulation.
@@ -75,8 +76,41 @@ pub struct Seeded {
     pub halted: Option<(usize, String)>,
 }
 
+/// An author nobody else has, which signs what's made in a simulation.
+fn throwaway_author() -> Author {
+    let mut secret = [0u8; 32];
+    rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut secret);
+    Author::from_secret(secret)
+}
+
+/// A first config naming `programs`, and their WASM by hash.
+fn configured(programs: &Programs) -> (Config, Modules) {
+    let state = ModuleHash::of(&programs.state);
+    let mut modules = Modules::from([(state, programs.state.clone())]);
+    let mut config = Config::first(
+        Member {
+            key: [0; 32],
+            name: String::new(),
+        },
+        "Simulation",
+        state,
+    );
+    if let Some(schema) = &programs.schema {
+        config.schema = Some(ModuleHash::of(schema));
+        modules.insert(ModuleHash::of(schema), schema.clone());
+    }
+    for (name, wasm) in &programs.views {
+        config.views.push(rigatonn::Module {
+            name: name.clone(),
+            module: ModuleHash::of(wasm),
+        });
+        modules.insert(ModuleHash::of(wasm), wasm.clone());
+    }
+    (config, modules)
+}
+
 pub struct Simulation {
-    env: RunEnvironment<MemStore>,
+    env: RunEnvironment<OverlayStore>,
     fuel: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
@@ -84,36 +118,24 @@ impl Simulation {
     /// A simulated ledger running `programs`, with `entries` (at most [`MAX_SEEDED`], the first
     /// ones) applied in order. Blocks while they run.
     pub fn new(programs: &Programs, entries: &[TryEntry]) -> Result<(Simulation, Seeded), String> {
-        let mut secret = [0u8; 32];
-        rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut secret);
-        let author = Author::from_secret(secret);
-        let mut modules =
-            Modules::from([(ModuleHash::of(&programs.state), programs.state.clone())]);
-        let mut config = Config::first(
+        let author = throwaway_author();
+        let (mut config, modules) = configured(programs);
+        let first = Config::first(
             Member {
                 key: author.public(),
                 name: String::new(),
             },
             "Simulation",
-            ModuleHash::of(&programs.state),
+            config.state,
         );
-        if let Some(schema) = &programs.schema {
-            config.schema = Some(ModuleHash::of(schema));
-            modules.insert(ModuleHash::of(schema), schema.clone());
-        }
-        for (name, wasm) in &programs.views {
-            config.views.push(rigatonn::Module {
-                name: name.clone(),
-                module: ModuleHash::of(wasm),
-            });
-            modules.insert(ModuleHash::of(wasm), wasm.clone());
-        }
+        (config.ledger, config.seed, config.leader, config.members) =
+            (first.ledger, first.seed, first.leader, first.members);
         let ledger = config.ledger;
         let lineage = Lineage {
             handovers: Vec::new(),
             config: author.sign_config(config),
         };
-        let mut env = RunEnvironment::<MemStore>::join(
+        let mut env = RunEnvironment::<OverlayStore>::join(
             std::path::Path::new(""),
             &modules,
             author.clone(),
@@ -167,18 +189,46 @@ impl Simulation {
         Ok((Simulation { env, fuel }, seeded))
     }
 
-    /// Like [`Simulation::new`], with the newest entries of `ledger` (at most [`MAX_SEEDED`]).
+    /// A simulation of `ledger` as it is now, running `programs` instead of what it publishes:
+    /// its entries, config, members and rule, and its state if `programs` has the state module
+    /// it runs. With another state module, that one is run over all of its entries, as
+    /// publishing it would, which takes as long, and what came of them is returned. Blocks while
+    /// it runs.
+    ///
+    /// Nothing is copied: the simulation reads the ledger's store as it was when it started, so
+    /// it keeps a read transaction of it open while it lives (on the thread that made it).
     pub fn of_ledger<S: LedgerStore>(
         programs: &Programs,
         ledger: &Ledger<S>,
-    ) -> Result<(Simulation, Seeded), String> {
-        let entries = ledger
-            .env()
-            .entries(Query::ALL)
-            .map_err(|e| e.to_string())?;
-        let newest = &entries[entries.len().saturating_sub(MAX_SEEDED)..];
-        let entries: Vec<TryEntry> = newest.iter().map(TryEntry::of).collect();
-        Simulation::new(programs, &entries)
+    ) -> Result<(Simulation, Option<ApplyReport>), String> {
+        let author = throwaway_author();
+        // the store as the config in effect built it
+        let (db, mut config) = {
+            let env = ledger.env();
+            let db = OverlayStore::over(env.shared_db()).map_err(|e| e.to_string())?;
+            (db, env.config().clone())
+        };
+        let state = ModuleHash::of(&programs.state);
+        let replay = config.state != state;
+        let mut seed = [0u8; 16];
+        rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut seed);
+        config.ledger = LedgerId::founded(&author.public(), &seed);
+        config.members.push(Member {
+            key: author.public(),
+            name: "simulation".into(),
+        });
+        let (programs_config, modules) = configured(programs);
+        config.state = state;
+        config.schema = programs_config.schema;
+        config.views = programs_config.views;
+        let mut env =
+            RunEnvironment::simulate(db, &modules, author, config).map_err(|e| e.to_string())?;
+        let fuel = env.fuel_meter();
+        let report = match replay {
+            true => Some(env.replay().map_err(|e| e.to_string())?),
+            false => None,
+        };
+        Ok((Simulation { env, fuel }, report))
     }
 
     /// The state under a dotted path (like `"items.3"`), as JSON; the whole state for `""`.
@@ -186,9 +236,14 @@ impl Simulation {
         self.env.state_json(path).map_err(|e| format!("{e:#}"))
     }
 
-    /// Its live entries, oldest first.
-    pub fn entries(&self) -> Result<Vec<TryEntry>, String> {
-        let entries = self.env.entries(Query::ALL).map_err(|e| e.to_string())?;
+    /// Its live entries, oldest first: the newest `limit` of them, if it's given.
+    pub fn entries(&self, limit: Option<usize>) -> Result<Vec<TryEntry>, String> {
+        let query = Query::ByTime {
+            since: None,
+            until: None,
+            limit,
+        };
+        let entries = self.env.entries(query).map_err(|e| e.to_string())?;
         Ok(entries.iter().map(TryEntry::of).collect())
     }
 
@@ -248,7 +303,7 @@ impl Simulation {
 /// A session with one of a simulation's views, drawn by a renderer that shows nothing: what it
 /// would show is in [`ViewSim::client`], and what happened along the way in its notes.
 pub struct ViewSim {
-    session: ViewSession<MemStore>,
+    session: ViewSession<OverlayStore>,
     pub client: Client,
     notes: Vec<String>,
     /// the view crashed: it can't be called anymore
@@ -341,7 +396,7 @@ impl ViewSim {
 
     fn call(
         &mut self,
-        f: impl FnOnce(&mut ViewSession<MemStore>) -> Result<ViewOutput, rigatonn::ViewError>,
+        f: impl FnOnce(&mut ViewSession<OverlayStore>) -> Result<ViewOutput, rigatonn::ViewError>,
     ) -> Result<ViewOutput, String> {
         if self.crashed {
             return Err("The view crashed before: open it again.".into());
