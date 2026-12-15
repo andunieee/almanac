@@ -1,7 +1,7 @@
 //! What the admin app does, behind its UI: it's a peer like the others (it holds ledgers and syncs
 //! them with their members over iroh), which founds ledgers and leads them. For each it keeps the
 //! files of its programs as they're being written (see [`rigatonn_write::programs`]), which a
-//! model edits too, in a conversation, until they're published: compiled, and named in a new
+//! agent edits too, in a conversation, until they're published: compiled, and named in a new
 //! config with their sources. Its own accounts with providers of models are in `ai.json`, and a
 //! ledger's leader lends its members one of them for dictation, in the ledger's config.
 //!
@@ -29,7 +29,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-/// Replies the model may take to answer one message.
+/// Replies the agent may take to answer one message.
 const MAX_TURNS: usize = 80;
 
 /// What the UI hears when anything changed, from any thread.
@@ -107,7 +107,7 @@ pub struct Newcomer {
 pub struct FileView {
     pub name: String,
     pub text: String,
-    /// goes up when it's changed other than by typing (the model, a reset), for an editor to
+    /// goes up when it's changed other than by typing (the agent, a reset), for an editor to
     /// take what it has now
     pub revision: u64,
     /// it's as it was published; new and changed files aren't
@@ -117,7 +117,7 @@ pub struct FileView {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ChatView {
     pub lines: Vec<ChatLine>,
-    /// the model is answering
+    /// the agent is answering
     pub busy: bool,
 }
 
@@ -131,8 +131,8 @@ pub struct ChatLine {
 pub enum LineKind {
     /// what the leader said
     User,
-    /// what the model said
-    Model,
+    /// what the agent said
+    Agent,
     /// a tool it used
     Step,
     Error,
@@ -198,7 +198,7 @@ struct Workspace {
 #[derive(Default)]
 struct Chat {
     lines: Vec<ChatLine>,
-    /// what the model was told and answered, for it to follow
+    /// what the agent was told and answered, for it to follow
     history: Vec<Turn>,
     /// told to the provider with every request of the conversation
     id: String,
@@ -793,7 +793,7 @@ impl Admin {
 
     // the agent
 
-    /// Has the model answer `said` about a ledger's programs, editing their files as it goes.
+    /// Has the agent answer `said` about a ledger's programs, editing their files as it goes.
     pub fn ask(self: &Arc<Self>, id: &str, said: &str) -> Result<(), String> {
         let said = said.trim().to_string();
         if said.is_empty() {
@@ -801,7 +801,7 @@ impl Admin {
         }
         let provider = lock(&self.ai)
             .provider()
-            .ok_or("Pick a model for the agent first.")?;
+            .ok_or("Pick the model the agent works with first.")?;
         let ledger = self.ledger(id)?;
         let work = self.workspace(&ledger);
         let (mut history, conversation) = {
@@ -837,7 +837,7 @@ impl Admin {
             let heard = |event: Event| {
                 let line = match event {
                     Event::Said(text) => ChatLine {
-                        kind: LineKind::Model,
+                        kind: LineKind::Agent,
                         text,
                     },
                     Event::Step(text) => ChatLine {

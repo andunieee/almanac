@@ -1,6 +1,6 @@
 //! A ledger's programs, as the admin app has them: the files of its state module, schema, views
-//! and reports on one side, the one picked in an editor, and the conversation with a model that
-//! edits them all beside them. What's typed is kept as it's typed; publishing compiles what
+//! and reports on one side, the one picked in an editor, and the conversation with the agent
+//! that edits them all beside them. What's typed is kept as it's typed; publishing compiles what
 //! changed and has every member run it.
 
 use crate::{Problem, api};
@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 /// How long typing pauses before what's typed is kept.
 const KEEP_AFTER_MS: u32 = 700;
-/// How often the conversation is asked after while the model answers.
+/// How often the conversation is asked after while the agent answers.
 const FOLLOW_MS: u32 = 1500;
 
 #[component]
@@ -55,7 +55,7 @@ pub fn Programs(ledger: api::Ledger, reload: RwSignal<u32>) -> impl IntoView {
             }
         });
     };
-    // asks after the model until it's done, the editor following what it writes
+    // asks after the agent until it's done, the editor following what it writes
     let follow = move || {
         spawn_local(async move {
             loop {
@@ -273,9 +273,9 @@ pub fn Programs(ledger: api::Ledger, reload: RwSignal<u32>) -> impl IntoView {
                 <Problem error=error/>
             </div>
             <aside class="chat panel">
-                <h3>"Model"</h3>
-                <Show when=models fallback=|| view! { <p class="muted small">"This service has no model to write with."</p> }>
-                    <p class="muted small">"It reads and edits the ledger's files, and compiles them; you publish them. Models are charged by the token."</p>
+                <h3>"Agent"</h3>
+                <Show when=models fallback=|| view! { <p class="muted small">"This service has no agent: it has no model to work with."</p> }>
+                    <p class="muted small">"It reads and edits the ledger's files, and compiles them; you publish them. It's charged by the token."</p>
                 </Show>
                 <ol class="steps">
                     {move || programs.with(|p| p.as_ref().map(|p| p.chat.clone()).unwrap_or_default()).into_iter().map(|line| {

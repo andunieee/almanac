@@ -396,7 +396,7 @@ pub fn ask(
         let heard = |event: Event| {
             let line = match event {
                 Event::Said(text) => Line {
-                    kind: "model",
+                    kind: "agent",
                     text,
                 },
                 Event::Step(text) => Line { kind: "step", text },

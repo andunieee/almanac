@@ -1,6 +1,6 @@
-//! The conversation with the model about a ledger's programs: what's said, what the model says
+//! The conversation with the agent about a ledger's programs: what's said, what the agent says
 //! and does (it edits the files as it goes, for the editor to show), saying more, and which
-//! model it is.
+//! model it works with.
 
 use freya::prelude::*;
 use rigatonn_app::{theme::use_palette, widgets::*};
@@ -47,7 +47,7 @@ impl Component for Chat {
                 LineKind::User => tinted_card(p.accent, p.on_accent)
                     .child(text(line.text.clone()))
                     .into(),
-                LineKind::Model => said_by_model(line.text.clone()).into(),
+                LineKind::Agent => said_by_agent(line.text.clone()).into(),
                 LineKind::Step => small(line.text.clone(), p.text_muted).into(),
                 LineKind::Error => small(line.text.clone(), p.error).into(),
             };
@@ -67,7 +67,7 @@ impl Component for Chat {
                             "It reads and edits the ledger's files, and compiles them; you \
                              publish them."
                         } else {
-                            "Pick a model for it below."
+                            "Pick the model it works with below."
                         },
                         p.text_muted,
                     )),
@@ -126,8 +126,8 @@ impl Component for Chat {
     }
 }
 
-/// What the model says, in the markdown it writes.
-fn said_by_model(said: String) -> MarkdownViewer {
+/// What the agent says, in the markdown it writes.
+fn said_by_agent(said: String) -> MarkdownViewer {
     MarkdownViewer::new(said)
         .width(Size::fill())
         .code_editor_font_family(MONO)
@@ -160,7 +160,7 @@ impl Component for AgentPick {
         let mut problem = use_state(|| None::<String>);
         if self.ai.accounts.is_empty() {
             return rect().child(small(
-                "Add an account in Models to pick its model.",
+                "Add an account in Models to pick the model the agent works with.",
                 p.text_muted,
             ));
         }

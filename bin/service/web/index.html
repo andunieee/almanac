@@ -118,7 +118,7 @@ tfoot tr.due td { font-weight: 700; font-size: 1.05rem; border-top: 2px solid va
 .meter { height: .5rem; border-radius: 1rem; background: var(--line); overflow: hidden; margin-bottom: .75rem; }
 .meter div { height: 100%; background: var(--accent); }
 
-/* a ledger's programs: the files, the one picked, and the conversation with a model */
+/* a ledger's programs: the files, the one picked, and the conversation with the agent */
 .programs { display: grid; grid-template-columns: 13rem minmax(0, 1fr) 22rem; gap: 1rem; align-items: start; }
 .programs .panel { margin: 0; }
 .programs .files ul { list-style: none; margin: 0 0 1rem; padding: 0; display: flex; flex-direction: column; gap: .15rem; }
@@ -130,10 +130,10 @@ tfoot tr.due td { font-weight: 700; font-size: 1.05rem; border-top: 2px solid va
 .programs pre.error { white-space: pre-wrap; font-size: .8rem; }
 @media (max-width: 70rem) { .programs { grid-template-columns: minmax(0, 1fr); } }
 
-/* a model at work */
+/* the agent at work */
 .steps { margin: 0; padding-left: 1.1rem; display: flex; flex-direction: column; gap: .3rem; font-size: .9rem; }
 .steps li { color: var(--muted); }
-.steps li.user, .steps li.model { color: var(--text); list-style: none; margin-left: -1.1rem; white-space: pre-wrap; }
+.steps li.user, .steps li.agent { color: var(--text); list-style: none; margin-left: -1.1rem; white-space: pre-wrap; }
 .steps li.user { background: var(--accent-soft); border-radius: var(--radius); padding: .4rem .6rem; }
 .steps li.error { color: var(--error); }
 .working::after { content: ""; display: inline-block; width: .6rem; height: .6rem; margin-left: .5rem; border-radius: 50%; background: var(--accent); animation: pulse 1s infinite alternate; }
