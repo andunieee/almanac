@@ -40,23 +40,46 @@ pub trait Schema {
     }
 }
 
-/// Answers the host's call.
+/// Answers the host's call, in MessagePack with structs as maps.
 #[doc(hidden)]
 pub fn reply(value: &impl serde::Serialize) {
-    let json = serde_json::to_vec(value).expect("schema answers always serialize");
-    unsafe { crate::schema_reply(json.as_ptr(), json.len()) }
+    let encoded = rmp_serde::to_vec_named(value).expect("schema answers always serialize");
+    unsafe { crate::schema_reply(encoded.as_ptr(), encoded.len()) }
+}
+
+/// Reads what the host passed to a call, in MessagePack, and frees it.
+///
+/// # Safety
+///
+/// `ptr` and `len` must be what the host passed to the export, and be used only once.
+#[doc(hidden)]
+pub unsafe fn take<T: serde::de::DeserializeOwned>(ptr: *mut u8, len: usize) -> Option<T> {
+    let bytes = unsafe { core::slice::from_raw_parts(ptr, len) };
+    let parsed = rmp_serde::from_slice(bytes);
+    if len > 0 {
+        // the host allocated it with our `malloc`, which uses an alignment of 1
+        unsafe { std::alloc::dealloc(ptr, std::alloc::Layout::from_size_align_unchecked(len, 1)) };
+    }
+    match parsed {
+        Ok(value) => Some(value),
+        Err(err) => {
+            let err = format!("bad input from the host: {err}");
+            unsafe { crate::return_err(err.as_ptr(), err.len()) };
+            None
+        }
+    }
 }
 
 /// Exports a [`Schema`] as the module's schema, with the `init` export (which sets up the
 /// logger). The host calls `schema_describe()`, `schema_suggest(ptr, len)` with a
-/// [`SuggestRequest`] as JSON, and `schema_label(ptr, len)` with a list of [`LabelRequest`]s,
-/// allocated with the module's `malloc` and freed here.
+/// [`SuggestRequest`], and `schema_label(ptr, len)` with a list of [`LabelRequest`]s, in
+/// MessagePack, allocated with the module's `malloc` and freed here.
 #[macro_export]
 macro_rules! schema_app {
     ($schema:ty) => {
         mod __rigatonn_schema {
             use super::*;
-            use $crate::schema::{Schema, reply};
+            use $crate::schema::{Schema, reply, take};
 
             static LOGGER: $crate::logger::Logger = $crate::logger::Logger;
 
@@ -76,7 +99,7 @@ macro_rules! schema_app {
             /// `ptr` and `len` must be a buffer the host allocated for this call.
             #[unsafe(no_mangle)]
             pub unsafe extern "C" fn schema_suggest(ptr: *mut u8, len: usize) {
-                if let Some(request) = unsafe { $crate::view::take(ptr, len) } {
+                if let Some(request) = unsafe { take(ptr, len) } {
                     reply(&<$schema as Schema>::suggest(&request));
                 }
             }
@@ -87,7 +110,7 @@ macro_rules! schema_app {
             #[unsafe(no_mangle)]
             pub unsafe extern "C" fn schema_label(ptr: *mut u8, len: usize) {
                 if let Some(requests) =
-                    unsafe { $crate::view::take::<Vec<$crate::schema::LabelRequest>>(ptr, len) }
+                    unsafe { take::<Vec<$crate::schema::LabelRequest>>(ptr, len) }
                 {
                     let labels: Vec<_> = requests.iter().map(<$schema as Schema>::label).collect();
                     reply(&labels);

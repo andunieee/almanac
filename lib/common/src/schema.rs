@@ -3,13 +3,14 @@
 //! config may name a module that describes them, its schema, which exports `memory`, `malloc`,
 //! `init` and:
 //!
-//! - `schema_describe()`: answers with a [`EntrySchema`] as JSON;
-//! - `schema_suggest(ptr, len)` (optional): called with a [`SuggestRequest`] as JSON, answers with a
-//!   list of [`Suggestion`]s as JSON, best first;
-//! - `schema_label(ptr, len)` (optional): called with a list of [`LabelRequest`]s as JSON, answers
-//!   with a list as long, of what to call each value (a string), or null if it has no name.
+//! - `schema_describe()`: answers with a [`EntrySchema`];
+//! - `schema_suggest(ptr, len)` (optional): called with a [`SuggestRequest`], answers with a list
+//!   of [`Suggestion`]s, best first;
+//! - `schema_label(ptr, len)` (optional): called with a list of [`LabelRequest`]s, answers with a
+//!   list as long, of what to call each value (a string), or nil if it has no name.
 //!
-//! They answer by calling `schema_reply(ptr, len)`. Like view handlers, they can read the state
+//! Calls and answers are MessagePack, with structs as maps (as `rmp_serde::to_vec_named` writes
+//! them), so that fields can be added. They answer by calling `schema_reply(ptr, len)`. Like view handlers, they can read the state
 //! but not change it, so suggestions and names can come from it (the names of the items sold so
 //! far, say). Names come from the state as it is now, which may not be what a value referred to
 //! when its entry was made: references that are never reused name the same thing always.

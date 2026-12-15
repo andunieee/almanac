@@ -236,7 +236,7 @@ impl<S: Store + 'static> ViewSession<S> {
         {
             return Ok(Vec::new());
         }
-        reply(self.call_with_json(schema::SUGGEST_EXPORT, request)?)
+        reply(self.call_with_rmp(schema::SUGGEST_EXPORT, request)?)
     }
 
     /// What to call each value, as the schema names them (see
@@ -252,7 +252,7 @@ impl<S: Store + 'static> ViewSession<S> {
             return Ok(none);
         }
         let mut labels: Vec<Option<String>> =
-            reply(self.call_with_json(schema::LABEL_EXPORT, &requests)?)?;
+            reply(self.call_with_rmp(schema::LABEL_EXPORT, &requests)?)?;
         // one for each, whatever the module answered
         labels.resize(requests.len(), None);
         Ok(labels)
@@ -300,18 +300,33 @@ impl<S: Store + 'static> ViewSession<S> {
         export: &str,
         value: &impl serde::Serialize,
     ) -> Result<ViewOutput, ViewError> {
+        let json = serde_json::to_vec(value).map_err(|e| RunError::Store(e.into()))?;
+        self.call_with_bytes(export, &json)
+    }
+
+    /// Runs a schema handler, which takes MessagePack (with structs as maps), if the module
+    /// has it.
+    fn call_with_rmp(
+        &mut self,
+        export: &str,
+        value: &impl serde::Serialize,
+    ) -> Result<ViewOutput, ViewError> {
+        let encoded = rmp_serde::to_vec_named(value).map_err(|e| RunError::Store(e.into()))?;
+        self.call_with_bytes(export, &encoded)
+    }
+
+    fn call_with_bytes(&mut self, export: &str, bytes: &[u8]) -> Result<ViewOutput, ViewError> {
         if self.instance.get_export(&mut self.store, export).is_none() {
             return Ok(ViewOutput {
                 errors: vec![format!("the module has no {export}")],
                 ..Default::default()
             });
         }
-        let json = serde_json::to_vec(value).map_err(|e| RunError::Store(e.into()))?;
         self.call(|instance, store| {
-            let ptr = give_guest_from_instance(instance, &mut *store, &json)?;
+            let ptr = give_guest_from_instance(instance, &mut *store, bytes)?;
             instance
                 .get_typed_func::<(i32, i32), ()>(&mut *store, export)?
-                .call(&mut *store, (ptr, json.len() as i32))
+                .call(&mut *store, (ptr, bytes.len() as i32))
         })
     }
 
@@ -343,13 +358,13 @@ impl<S: Store + 'static> ViewSession<S> {
     }
 }
 
-/// The answer of a schema handler, as JSON: the last reply, if it gave one.
+/// The answer of a schema handler, as MessagePack: the last reply, if it gave one.
 fn reply<T: serde::de::DeserializeOwned>(output: ViewOutput) -> Result<T, ViewError> {
     let bytes = output.replies.last().ok_or_else(|| {
         let why = output.errors.join("; ");
         RunError::BadWasm(format!("the module didn't answer: {why}"))
     })?;
-    serde_json::from_slice(bytes)
+    rmp_serde::from_slice(bytes)
         .map_err(|e| RunError::BadWasm(format!("the module's answer isn't valid: {e}")).into())
 }
 
@@ -672,8 +687,10 @@ mod tests {
   (import "env" "schema_reply" (func $reply (param i32 i32)))
   (memory (export "memory") 2)
   (global $heap (mut i32) (i32.const 4096))
-  (data (i32.const 0) "{\"kinds\":[{\"name\":\"k\",\"keys\":[{\"name\":\"a\",\"choices\":[1,2]}]}]}")
-  (data (i32.const 128) "[{\"value\":1,\"label\":\"one\"}]")
+  ;; in MessagePack: {"kinds":[{"name":"k","keys":[{"name":"a","choices":[1,2]}]}]}
+  (data (i32.const 0) "\81\a5\6b\69\6e\64\73\91\82\a4\6e\61\6d\65\a1\6b\a4\6b\65\79\73\91\82\a4\6e\61\6d\65\a1\61\a7\63\68\6f\69\63\65\73\92\01\02")
+  ;; [{"value":1,"label":"one"}]
+  (data (i32.const 128) "\91\82\a5\76\61\6c\75\65\01\a5\6c\61\62\65\6c\a3\6f\6e\65")
   (func (export "malloc") (param $size i32) (result i32)
     (local $p i32)
     (local.set $p (global.get $heap))
@@ -682,9 +699,9 @@ mod tests {
   (func (export "init"))
   (func (export "process") (param $ptr i32) (param $len i32))
   (func (export "schema_describe")
-    (call $reply (i32.const 0) (i32.const 62)))
+    (call $reply (i32.const 0) (i32.const 41)))
   (func (export "schema_suggest") (param $ptr i32) (param $len i32)
-    (call $reply (i32.const 128) (i32.const 27))))
+    (call $reply (i32.const 128) (i32.const 19))))
 "#;
 
     #[test]
