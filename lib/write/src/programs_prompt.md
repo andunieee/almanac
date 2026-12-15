@@ -93,9 +93,12 @@ it: totals and counts kept up to date as entries come, rather than lists to add 
 ## The schema
 
 ```rust
+use rigatonn_common::{key::KeyPart, key_path};
 use rigatonn_wasm_shared::{
-    schema::{EntrySchema, KeySchema, KindSchema, Schema, SuggestRequest, Suggestion},
-    schema_app,
+    schema::{
+        EntrySchema, KeySchema, KindSchema, LabelRequest, Schema, SuggestRequest, Suggestion,
+    },
+    schema_app, state_get,
 };
 
 struct LedgerSchema;
@@ -110,12 +113,25 @@ impl Schema for LedgerSchema {
                     .key(KeySchema::new("amount").required())
                     .key(KeySchema::new("category").choices(["food", "rent", "other"]))
                     .key(KeySchema::new("note")),
+                KindSchema::new("payment")
+                    .key(KeySchema::new("member").required().reference())
+                    .key(KeySchema::new("amount").required()),
             ],
         }
     }
 
     fn suggest(request: &SuggestRequest) -> Vec<Suggestion> {
         Vec::new()
+    }
+
+    fn label(request: &LabelRequest) -> Option<String> {
+        match (request.kind.as_str(), request.key.as_str()) {
+            ("payment", "member") => {
+                let id = request.value.as_u64()?;
+                state_get(key_path!("members", id, "name")).ok()
+            }
+            _ => None,
+        }
     }
 }
 ```
@@ -128,6 +144,14 @@ takes some values, and `.open()` on the kind when it takes keys besides those li
 `EntryValues`, its `.0` the `(key, serde_json::Value)` pairs) the entry has so far, best first:
 `Suggestion::new(value)`, with `.label("…")` when the value doesn't say enough by itself.
 Suggestions come from the state, read with `state_get`.
+`.reference()` marks a key whose values point at something in the state, like an id, which
+apps would otherwise show bare. `label()` (optional) names such a value: it's given
+`request.kind` and `request.key` (so it knows what the value refers to there),
+`request.value`, and `request.values` (the entry's other values), and answers `Some(name)` read
+from the state, or `None`. It's called for many values at once and the names are cached, so it
+only reads the state, cheaply. Names come from the current state, so give what's referred to
+ids that are never reused (a counter kept in the state, not list indexes, which shift when
+something is removed), or old entries end up named after something else.
 
 ## A view
 
