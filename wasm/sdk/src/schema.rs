@@ -21,7 +21,7 @@
 pub use rigatonn_common::schema::{
     EntrySchema, KeySchema, KindSchema, LabelRequest, SuggestRequest, Suggestion,
 };
-pub use serde_json::Value;
+pub use rmpv::Value;
 
 /// What entries a ledger's state module takes, for apps that make and edit them themselves.
 pub trait Schema {

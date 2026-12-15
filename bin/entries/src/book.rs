@@ -190,7 +190,7 @@ impl Book {
             kind: entry.kind.clone(),
             key: key.to_string(),
             prefix: prefix.to_string(),
-            values: entry.json_values(),
+            values: entry.values(),
         };
         match form.suggest(&request) {
             Ok(suggestions) => suggestions,

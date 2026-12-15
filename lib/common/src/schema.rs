@@ -18,9 +18,8 @@
 //! decides, in `process`.
 
 use crate::entry::EntryId;
-use crate::view::EntryValues;
+use rmpv::Value;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 pub const SCHEMA_EXPORT: &str = "schema_describe";
 pub const SUGGEST_EXPORT: &str = "schema_suggest";
@@ -112,7 +111,7 @@ impl KeySchema {
 }
 
 /// What to suggest for a value being typed: for `key` of an entry of `kind`, which has
-/// `values` so far, starting with `prefix`.
+/// `values` so far (in order, keys may repeat), starting with `prefix`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SuggestRequest {
     pub kind: String,
@@ -120,12 +119,12 @@ pub struct SuggestRequest {
     #[serde(default)]
     pub prefix: String,
     #[serde(default)]
-    pub values: EntryValues,
+    pub values: Vec<(String, Value)>,
 }
 
 /// A value to suggest, and what to show for it if the value doesn't say enough by itself (an
 /// item's name for its id, say).
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Suggestion {
     pub value: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -148,7 +147,7 @@ impl Suggestion {
 
 /// What to call `value`, of `key` of the entry `entry` of `kind`: the name of what it refers
 /// to, say, for an id. `entry` (whose id says when it happened) is none for one not added yet.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LabelRequest {
     pub kind: String,
     #[serde(default)]

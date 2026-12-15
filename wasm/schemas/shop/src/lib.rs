@@ -5,11 +5,10 @@ use rigatonn_common::{key::KeyPart, key_path, value};
 use rigatonn_wasm_shared::{
     StateError,
     schema::{
-        EntrySchema, KeySchema, KindSchema, LabelRequest, Schema, SuggestRequest, Suggestion,
+        EntrySchema, KeySchema, KindSchema, LabelRequest, Schema, SuggestRequest, Suggestion, Value,
     },
     schema_app, state_get,
 };
-use serde_json::json;
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 struct Item {
@@ -64,7 +63,11 @@ impl Schema for ShopSchema {
                     .enumerate()
                     .filter(|(_, item)| item.name.to_lowercase().contains(&prefix))
                     .map(|(id, item)| {
-                        Suggestion::new(json!({ "id": id, "quantity": 1 })).label(format!(
+                        let sold = Value::Map(vec![
+                            ("id".into(), (id as u64).into()),
+                            ("quantity".into(), 1.into()),
+                        ]);
+                        Suggestion::new(sold).label(format!(
                             "{} {}",
                             item.name,
                             money(item.price as u64)
@@ -76,7 +79,6 @@ impl Schema for ShopSchema {
             ("sale", "actual_paid") => {
                 let total: u64 = request
                     .values
-                    .0
                     .iter()
                     .filter(|(key, _)| key == "item")
                     .filter_map(|(_, item)| {

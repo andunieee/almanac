@@ -7,6 +7,7 @@ use eframe::egui::{
 };
 use rigatonn::Impact;
 use rigatonn_common::entry::EntryId;
+use rigatonn_common::rmp_json::{json_value_to_rmp_value, rmp_value_to_json_value as rmp_json};
 use rigatonn_common::schema::LabelRequest;
 
 use crate::book::{Book, Change, Row, Time};
@@ -1131,7 +1132,7 @@ impl App {
                     Some(choices) => {
                         constrained = true;
                         for c in &choices {
-                            push(&mut suggestions, plain(&edit_text(c), "allowed"));
+                            push(&mut suggestions, plain(&edit_text(&rmp_json(c)), "allowed"));
                         }
                     }
                     None => {
@@ -1142,7 +1143,7 @@ impl App {
                         for s in from_forms {
                             // the state module filtered them already
                             let s = Suggestion {
-                                text: edit_text(&s.value),
+                                text: edit_text(&rmp_json(&s.value)),
                                 label: s.label,
                                 hint: "forms",
                             };
@@ -1743,7 +1744,7 @@ impl App {
                         kind: e.kind.clone(),
                         entry: *id,
                         key: f.key.clone(),
-                        value: f.value.clone(),
+                        value: json_value_to_rmp_value(&f.value),
                     })
             })
             .collect();

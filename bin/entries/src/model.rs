@@ -42,15 +42,6 @@ impl Entry {
             .map(|f| (f.key.clone(), rmp_json::json_value_to_rmp_value(&f.value)))
             .collect()
     }
-
-    pub fn json_values(&self) -> rigatonn_common::view::EntryValues {
-        rigatonn_common::view::EntryValues(
-            self.fields
-                .iter()
-                .map(|f| (f.key.clone(), f.value.clone()))
-                .collect(),
-        )
-    }
 }
 
 /// How a value shows in a line.

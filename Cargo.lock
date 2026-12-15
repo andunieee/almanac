@@ -8529,7 +8529,6 @@ dependencies = [
  "rigatonn_common",
  "rigatonn_wasm_shared",
  "serde",
- "serde_json",
 ]
 
 [[package]]

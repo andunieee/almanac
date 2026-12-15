@@ -140,10 +140,12 @@ impl Schema for LedgerSchema {
 `.required()` when the state module skips entries without it, `.choices([...])` when it only
 takes some values, and `.open()` on the kind when it takes keys besides those listed.
 `suggest()` (optional) answers what to suggest for the value of `request.key` in an entry of
-`request.kind` being made, with `request.prefix` typed so far and `request.values` (an
-`EntryValues`, its `.0` the `(key, serde_json::Value)` pairs) the entry has so far, best first:
-`Suggestion::new(value)`, with `.label("…")` when the value doesn't say enough by itself.
-Suggestions come from the state, read with `state_get`.
+`request.kind` being made, with `request.prefix` typed so far and `request.values` (the
+`(key, Value)` pairs the entry has so far, in order), best first: `Suggestion::new(value)`, with
+`.label("…")` when the value doesn't say enough by itself. Suggestions come from the state,
+read with `state_get`. Values in the schema are `rmpv::Value`s, as entries keep them
+(`schema::Value`): read them with `.as_u64()`, `.as_str()`, `value["id"]` and so on, and make
+them with `.into()` (`Value::Map(vec![("id".into(), 3.into())])` for a map).
 `.reference()` marks a key whose values point at something in the state, like an id, which
 apps would otherwise show bare. `label()` (optional) names such a value: it's given
 `request.kind` and `request.key` (so it knows what the value refers to there),
