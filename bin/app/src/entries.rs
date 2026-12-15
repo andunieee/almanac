@@ -116,7 +116,9 @@ fn entry_card(p: &Palette, entry: &FoundEntry) -> Rect {
             name: None,
             at: entry.id.clone(),
             depth: 1,
-            path: None,
+            // paths in its values, for what shows as something else
+            path: Some(String::new()),
             on_focus: None,
+            shown: std::rc::Rc::new(entry.shown.clone()),
         })
 }

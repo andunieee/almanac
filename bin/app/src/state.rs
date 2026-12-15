@@ -1,8 +1,10 @@
 //! The selected ledger's state at a path, as the server's query view has it, shown as a tree
 //! to unfold.
 
+use std::{collections::HashMap, rc::Rc};
+
 use freya::prelude::*;
-use rigatonn_app_core::hypereffect::Value;
+use rigatonn_app_core::{StateRead, hypereffect::Value};
 
 use crate::{model::use_model, theme::use_palette, widgets::*};
 
@@ -17,7 +19,7 @@ impl Component for StateScreen {
         let model = use_model();
         let mut path = use_state(String::new);
         // what was read, and at which path
-        let mut result = use_state(|| None::<(String, Result<Value, String>)>);
+        let mut result = use_state(|| None::<(String, Result<StateRead, String>)>);
         // the paths read before it, the latest last
         let mut back = use_state(Vec::<String>::new);
         let generation = model.read().as_ref().map_or(0, |s| s.generation);
@@ -105,18 +107,21 @@ impl Component for StateScreen {
                     .maybe_child(up)
                     .child(match result {
                         Err(err) => small(err.clone(), p.error).into_element(),
-                        Ok(Value::Null) => small("Nothing there.", p.text_muted).into_element(),
-                        Ok(value) => rect()
+                        Ok(read) if read.value == Value::Null => {
+                            small("Nothing there.", p.text_muted).into_element()
+                        }
+                        Ok(read) => rect()
                             .width(Size::fill())
                             .spacing(8.)
                             .child(small("Click a key to focus on it.", p.text_muted))
                             .child(Tree {
-                                value: value.clone(),
+                                value: read.value.clone(),
                                 name: None,
                                 at: format!("state/{at}"),
                                 depth: 0,
                                 path: Some(at.to_string()),
                                 on_focus: Some(on_focus),
+                                shown: Rc::new(read.shown.clone()),
                             })
                             .into_element(),
                     })
@@ -136,6 +141,9 @@ pub struct Tree {
     /// its dotted path in the state, to focus on it by pressing its key, if it's in the state
     pub path: Option<String>,
     pub on_focus: Option<EventHandler<String>>,
+    /// how the values at some of the paths show instead (see [`StateRead::shown`]), with what
+    /// they are in a tooltip
+    pub shown: Rc<HashMap<String, String>>,
 }
 
 /// How wide the arrow that folds a tree is, which a leaf leaves blank to line up with it.
@@ -165,9 +173,26 @@ impl Component for Tree {
                 .map(|(i, v)| (i.to_string(), v.clone()))
                 .collect(),
             leaf => {
-                let (shown, color) = match leaf {
-                    Value::String(s) => (s.clone(), p.accent),
-                    other => (other.to_string(), p.text),
+                let instead = self.path.as_ref().and_then(|path| self.shown.get(path));
+                let (shown, color) = match (instead, leaf) {
+                    (Some(instead), _) => (instead.clone(), p.text),
+                    (None, Value::String(s)) => (s.clone(), p.accent),
+                    (None, other) => (other.to_string(), p.text),
+                };
+                let value = SelectableText::new()
+                    .span(shown)
+                    .width(Size::flex(1.))
+                    .font_family(MONO)
+                    .color(color);
+                // what it is, when it shows as something else
+                let value = match instead {
+                    Some(_) => rect()
+                        .width(Size::flex(1.))
+                        .child(
+                            TooltipContainer::new(Tooltip::new_text(leaf.to_string())).child(value),
+                        )
+                        .into_element(),
+                    None => value.into_element(),
                 };
                 return rect()
                     .horizontal()
@@ -178,13 +203,7 @@ impl Component for Tree {
                         el.child(rect().width(Size::px(ARROW)))
                     })
                     .maybe_child(key)
-                    .child(
-                        SelectableText::new()
-                            .span(shown)
-                            .width(Size::flex(1.))
-                            .font_family(MONO)
-                            .color(color),
-                    )
+                    .child(value)
                     .into_element();
             }
         };
@@ -236,6 +255,7 @@ impl Component for Tree {
                                     path => format!("{path}.{name}"),
                                 }),
                                 on_focus: on_focus.clone(),
+                                shown: self.shown.clone(),
                                 value,
                                 name: Some(name),
                                 depth: depth + 1,

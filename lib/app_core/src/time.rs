@@ -34,6 +34,21 @@ pub fn label_in<Tz: TimeZone>(tz: &Tz, when: u64, until: Option<u64>) -> String 
         .unwrap_or_else(|| span(&start, &end))
 }
 
+/// A value that's a time (seconds since the unix epoch), as a schema says to show it: its
+/// local day, or to the minute (or the second, if it has some).
+pub fn shown(secs: u64, how: rigatonn_common::schema::TimeShown) -> String {
+    use rigatonn_common::schema::TimeShown;
+    let Some(at) = chrono::Local.timestamp_opt(secs as i64, 0).earliest() else {
+        return secs.to_string();
+    };
+    let format = match how {
+        TimeShown::Date => "%Y-%m-%d",
+        TimeShown::DateTime if at.second() == 0 => "%Y-%m-%d %H:%M",
+        TimeShown::DateTime => "%Y-%m-%d %H:%M:%S",
+    };
+    at.format(format).to_string()
+}
+
 /// When the local day `date` (`yyyy-mm-dd`) starts, in seconds since the unix epoch.
 pub fn day_start(date: &str) -> Option<u64> {
     let day = NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()?;

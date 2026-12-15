@@ -31,6 +31,7 @@ use iroh::PublicKey;
 use peers::{PeerBook, SourceKind};
 use rigatonn::{LedgerId, Member, Modules, Query, RedbStore, RunError, entry_values, now_secs};
 use rigatonn_common::entry::{EntryId, PeerPrefix, StoredEntry};
+use rigatonn_common::schema::{EntrySchema, LabelRequest, PathSchema, StateLabelRequest};
 use rigatonn_common::{rmp_json, view::EntryValues};
 use rigatonn_node::{
     library::lock,
@@ -42,7 +43,7 @@ pub type Ledger = rigatonn_node::Ledger<RedbStore>;
 /// The view of a state module the app runs.
 pub type LedgerEngine = Engine<RedbStore>;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     future::Future,
     path::PathBuf,
     sync::{Arc, Mutex, mpsc},
@@ -198,6 +199,18 @@ pub struct FoundEntry {
     pub author: String,
     /// an object, or a list of `[key, value]` pairs when keys repeat
     pub values: serde_json::Value,
+    /// how some of `values` show, as the ledger's schema says (see [`StateRead::shown`]): by
+    /// their dotted path in `values`, the key or else the pair's `i.1`
+    pub shown: HashMap<String, String>,
+}
+
+/// The state at a path, and how some of its values show.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StateRead {
+    pub value: serde_json::Value,
+    /// how the values at some dotted paths (from the state's root) show instead of as they are,
+    /// as the ledger's schema says: the names of what references refer to, and times as dates
+    pub shown: HashMap<String, String>,
 }
 
 /// The conversation with a model about the selected ledger.
@@ -963,9 +976,47 @@ impl RigatonnApp {
     // queries of the selected ledger
 
     /// Its state at a dotted path (like `months.2026-12`), the whole of it with an empty one.
-    pub fn state_at(&self, path: String) -> Result<serde_json::Value, AppError> {
+    pub fn state_at(&self, path: String) -> Result<StateRead, AppError> {
         let ledger = self.shared.current_ledger()?;
-        Ok(ledger.env().state_json(path.trim())?)
+        let path = path.trim();
+        let (value, session) = {
+            let env = ledger.env();
+            (env.state_json(path)?, env.schema_session().ok().flatten())
+        };
+        let mut shown = HashMap::new();
+        let Some(mut session) = session else {
+            return Ok(StateRead { value, shown });
+        };
+        let Ok(schema) = session.schema() else {
+            return Ok(StateRead { value, shown });
+        };
+        // the values the schema says something about, by their keys from the root
+        let mut found = Vec::new();
+        let mut keys: Vec<String> = match path {
+            "" => Vec::new(),
+            path => path.split('.').map(String::from).collect(),
+        };
+        described(&schema, &value, &mut keys, &mut found);
+        let mut requests = Vec::new();
+        for (keys, value, about) in found {
+            let at = keys.join(".");
+            if let Some(time) = about.time {
+                if let Some(text) = value.as_u64().map(|secs| time::shown(secs, time)) {
+                    shown.insert(at, text);
+                }
+            } else if about.reference {
+                let value = rmp_json::json_value_to_rmp_value(value);
+                requests.push((at, StateLabelRequest { path: keys, value }));
+            }
+        }
+        let asked: Vec<StateLabelRequest> = requests.iter().map(|(_, r)| r.clone()).collect();
+        let labels = session.state_labels(&asked).unwrap_or_default();
+        for ((at, _), label) in requests.into_iter().zip(labels) {
+            if let Some(label) = label {
+                shown.insert(at, label);
+            }
+        }
+        Ok(StateRead { value, shown })
     }
 
     /// Its live entries of `kinds` (separated by commas; any, if there's none) that happened
@@ -1001,6 +1052,7 @@ impl RigatonnApp {
                 .collect(),
         };
         let entries = rigatonn_node::reports::entries(&ledger, &query)?;
+        let mut shown = entries_shown(&ledger, &entries).into_iter();
         Ok(entries
             .into_iter()
             .map(|entry| {
@@ -1016,6 +1068,7 @@ impl RigatonnApp {
                         name
                     },
                     values: values_value(&entry.values),
+                    shown: shown.next().unwrap_or_default(),
                     kind: entry.kind,
                 }
             })
@@ -1626,6 +1679,91 @@ fn parse_peer(id: &str) -> Result<PublicKey, AppError> {
 
 fn values_json(values: &[(String, rmpv::Value)]) -> String {
     serde_json::to_string(&entry_values_json(values)).unwrap_or_default()
+}
+
+/// How the values of each of `entries` show, as the ledger's schema says (see
+/// [`FoundEntry::shown`]): times as dates, and references by the names of what they refer to,
+/// asked for all at once.
+fn entries_shown(
+    ledger: &Ledger,
+    entries: &[rigatonn_common::entry::Entry],
+) -> Vec<HashMap<String, String>> {
+    let mut shown = vec![HashMap::new(); entries.len()];
+    let Some(mut session) = ledger.env().schema_session().ok().flatten() else {
+        return shown;
+    };
+    let Ok(schema) = session.schema() else {
+        return shown;
+    };
+    let mut requests = Vec::new();
+    for (n, entry) in entries.iter().enumerate() {
+        // as `values_value` writes them: an object, unless keys repeat
+        let unique = entry
+            .values
+            .iter()
+            .map(|(k, _)| k)
+            .collect::<HashSet<_>>()
+            .len()
+            == entry.values.len();
+        for (i, (key, value)) in entry.values.iter().enumerate() {
+            let Some(about) = schema.key(&entry.kind, key) else {
+                continue;
+            };
+            let at = if unique {
+                key.clone()
+            } else {
+                format!("{i}.1")
+            };
+            if let Some(time) = about.time {
+                if let Some(secs) = value.as_u64() {
+                    shown[n].insert(at, time::shown(secs, time));
+                }
+            } else if about.reference && !value.is_nil() {
+                let request = LabelRequest {
+                    kind: entry.kind.clone(),
+                    entry: Some(entry.id),
+                    key: key.clone(),
+                    value: value.clone(),
+                };
+                requests.push(((n, at), request));
+            }
+        }
+    }
+    let asked: Vec<LabelRequest> = requests.iter().map(|(_, r)| r.clone()).collect();
+    let labels = session.labels(&asked).unwrap_or_default();
+    for (((n, at), _), label) in requests.into_iter().zip(labels) {
+        if let Some(label) = label {
+            shown[n].insert(at, label);
+        }
+    }
+    shown
+}
+
+/// The values in `value` (at `keys` in the state) that `schema` says something about, and what.
+fn described<'v>(
+    schema: &'v EntrySchema,
+    value: &'v serde_json::Value,
+    keys: &mut Vec<String>,
+    found: &mut Vec<(Vec<String>, &'v serde_json::Value, &'v PathSchema)>,
+) {
+    let parts: Vec<&str> = keys.iter().map(String::as_str).collect();
+    if let Some(about) = schema.state_path(&parts) {
+        found.push((keys.clone(), value, about));
+        return;
+    }
+    let mut visit = |key: String, value: &'v serde_json::Value| {
+        keys.push(key);
+        described(schema, value, keys, found);
+        keys.pop();
+    };
+    match value {
+        serde_json::Value::Object(map) => map.iter().for_each(|(k, v)| visit(k.clone(), v)),
+        serde_json::Value::Array(items) => items
+            .iter()
+            .enumerate()
+            .for_each(|(i, v)| visit(i.to_string(), v)),
+        _ => {}
+    }
 }
 
 fn values_value(values: &[(String, rmpv::Value)]) -> serde_json::Value {

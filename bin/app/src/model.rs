@@ -7,7 +7,7 @@ use futures_channel::mpsc;
 use futures_util::StreamExt;
 use rigatonn_app_core::{
     AppError, AppView, AskView, DictateMode, FoundEntry, LedgerView, PeersView, RigatonnApp, Role,
-    hypereffect::Value,
+    StateRead,
 };
 
 /// The views, all fetched at once.
@@ -167,8 +167,8 @@ impl Model {
         self.attempt(|a| a.sync_now())
     }
 
-    /// The selected ledger's state at a dotted path.
-    pub fn state_at(&self, path: &str) -> Result<Value, String> {
+    /// The selected ledger's state at a dotted path, and how some of its values show.
+    pub fn state_at(&self, path: &str) -> Result<StateRead, String> {
         self.app.state_at(path.into()).map_err(|e| e.to_string())
     }
 
