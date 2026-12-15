@@ -23,6 +23,7 @@ impl Schema for Entries {
                     .key(KeySchema::new("from").required())
                     .key(KeySchema::new("to").required()),
             ],
+            state: Vec::new(),
         }
     }
 }

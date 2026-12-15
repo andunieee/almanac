@@ -19,6 +19,7 @@ impl Schema for Entries {
                 by_sku("stock").key(KeySchema::new("n").required()),
                 by_sku("sale").key(KeySchema::new("n")),
             ],
+            state: Vec::new(),
         }
     }
 }

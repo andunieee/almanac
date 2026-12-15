@@ -12,6 +12,7 @@ impl Schema for Entries {
     fn schema() -> EntrySchema {
         EntrySchema {
             kinds: vec![KindSchema::new("check").key(KeySchema::new("habit").required())],
+            state: Vec::new(),
         }
     }
 }

@@ -15,6 +15,7 @@ impl Schema for Entries {
                 KindSchema::new("increase").key(KeySchema::new("amount")),
                 KindSchema::new("decrease").key(KeySchema::new("amount")),
             ],
+            state: Vec::new(),
         }
     }
 }

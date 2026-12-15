@@ -26,7 +26,9 @@ use crate::run::{Compiled, RunEnvironment, RunError, give_rows, guest_bytes, sto
 use crate::store::Store;
 use hypereffect::{Action, LineBuffer, Map, ServerMessage, Value};
 use rigatonn_common::rmp_json;
-use rigatonn_common::schema::{self, EntrySchema, LabelRequest, SuggestRequest, Suggestion};
+use rigatonn_common::schema::{
+    self, EntrySchema, LabelRequest, StateLabelRequest, SuggestRequest, Suggestion,
+};
 use rigatonn_common::view::{EntryOutcome, EntryRequest, EntryResult, EntryValues};
 use std::sync::Arc;
 use wasmtime::{Caller, Instance, Linker, StoreLimits, StoreLimitsBuilder};
@@ -243,16 +245,27 @@ impl<S: Store + 'static> ViewSession<S> {
     /// [`rigatonn_common::schema::LabelRequest`]): none for those it doesn't, or for all if it
     /// names none.
     pub fn labels(&mut self, requests: &[LabelRequest]) -> Result<Vec<Option<String>>, ViewError> {
-        let none = vec![None; requests.len()];
-        if requests.is_empty()
-            || (self.instance)
-                .get_export(&mut self.store, schema::LABEL_EXPORT)
-                .is_none()
-        {
-            return Ok(none);
+        self.call_labels(schema::LABEL_EXPORT, requests)
+    }
+
+    /// What to call each value in the state, as the schema names them (see
+    /// [`rigatonn_common::schema::StateLabelRequest`]), like [`Self::labels`].
+    pub fn state_labels(
+        &mut self,
+        requests: &[StateLabelRequest],
+    ) -> Result<Vec<Option<String>>, ViewError> {
+        self.call_labels(schema::STATE_LABEL_EXPORT, requests)
+    }
+
+    fn call_labels(
+        &mut self,
+        export: &str,
+        requests: &[impl serde::Serialize],
+    ) -> Result<Vec<Option<String>>, ViewError> {
+        if requests.is_empty() || self.instance.get_export(&mut self.store, export).is_none() {
+            return Ok(vec![None; requests.len()]);
         }
-        let mut labels: Vec<Option<String>> =
-            reply(self.call_with_rmp(schema::LABEL_EXPORT, &requests)?)?;
+        let mut labels: Vec<Option<String>> = reply(self.call_with_rmp(export, &requests)?)?;
         // one for each, whatever the module answered
         labels.resize(requests.len(), None);
         Ok(labels)

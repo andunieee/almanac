@@ -20,6 +20,7 @@ impl Schema for Entries {
                 by_id("reopen"),
                 by_id("drop"),
             ],
+            state: Vec::new(),
         }
     }
 }

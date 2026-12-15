@@ -19,7 +19,8 @@
 //! Like view handlers, these can read the state but not change it.
 
 pub use rigatonn_common::schema::{
-    EntrySchema, KeySchema, KindSchema, LabelRequest, SuggestRequest, Suggestion,
+    EntrySchema, KeySchema, KindSchema, LabelRequest, PathSchema, StateLabelRequest,
+    SuggestRequest, Suggestion, TimeShown,
 };
 pub use rmpv::Value;
 
@@ -36,6 +37,12 @@ pub trait Schema {
     /// What to call a value, if it has a name: what it refers to, for the values of keys that
     /// are [references](KeySchema::reference).
     fn label(_request: &LabelRequest) -> Option<String> {
+        None
+    }
+
+    /// What to call a value in the state, if it has a name: what it refers to, for the values
+    /// at paths that are [references](PathSchema::reference).
+    fn state_label(_request: &StateLabelRequest) -> Option<String> {
         None
     }
 }
@@ -72,8 +79,9 @@ pub unsafe fn take<T: serde::de::DeserializeOwned>(ptr: *mut u8, len: usize) -> 
 
 /// Exports a [`Schema`] as the module's schema, with the `init` export (which sets up the
 /// logger). The host calls `schema_describe()`, `schema_suggest(ptr, len)` with a
-/// [`SuggestRequest`], and `schema_label(ptr, len)` with a list of [`LabelRequest`]s, in
-/// MessagePack, allocated with the module's `malloc` and freed here.
+/// [`SuggestRequest`], `schema_label(ptr, len)` with a list of [`LabelRequest`]s and
+/// `schema_state_label(ptr, len)` with a list of [`StateLabelRequest`]s, in MessagePack,
+/// allocated with the module's `malloc` and freed here.
 #[macro_export]
 macro_rules! schema_app {
     ($schema:ty) => {
@@ -113,6 +121,22 @@ macro_rules! schema_app {
                     unsafe { take::<Vec<$crate::schema::LabelRequest>>(ptr, len) }
                 {
                     let labels: Vec<_> = requests.iter().map(<$schema as Schema>::label).collect();
+                    reply(&labels);
+                }
+            }
+
+            /// # Safety
+            ///
+            /// `ptr` and `len` must be a buffer the host allocated for this call.
+            #[unsafe(no_mangle)]
+            pub unsafe extern "C" fn schema_state_label(ptr: *mut u8, len: usize) {
+                if let Some(requests) =
+                    unsafe { take::<Vec<$crate::schema::StateLabelRequest>>(ptr, len) }
+                {
+                    let labels: Vec<_> = requests
+                        .iter()
+                        .map(<$schema as Schema>::state_label)
+                        .collect();
                     reply(&labels);
                 }
             }

@@ -10,7 +10,10 @@ struct LedgerSchema;
 
 impl Schema for LedgerSchema {
     fn schema() -> EntrySchema {
-        EntrySchema { kinds: Vec::new() }
+        EntrySchema {
+            kinds: Vec::new(),
+            state: Vec::new(),
+        }
     }
 }
 

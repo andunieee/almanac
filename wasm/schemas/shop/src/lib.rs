@@ -1,11 +1,13 @@
 //! The shop example's schema, for apps that edit entries themselves: items by name and price,
-//! and sales of items by their id, which the suggestions and labels name.
+//! and sales of items by their id, which the suggestions and labels name, in entries and in the
+//! state.
 
 use rigatonn_common::{key::KeyPart, key_path, value};
 use rigatonn_wasm_shared::{
     StateError,
     schema::{
-        EntrySchema, KeySchema, KindSchema, LabelRequest, Schema, SuggestRequest, Suggestion, Value,
+        EntrySchema, KeySchema, KindSchema, LabelRequest, PathSchema, Schema, StateLabelRequest,
+        SuggestRequest, Suggestion, Value,
     },
     schema_app, state_get,
 };
@@ -49,6 +51,10 @@ impl Schema for ShopSchema {
                 KindSchema::new("sale")
                     .key(KeySchema::new("item").required().reference())
                     .key(KeySchema::new("actual_paid").required()),
+            ],
+            state: vec![
+                PathSchema::new("sales.*.date").datetime(),
+                PathSchema::new("sales.*.entries.*.item_ref").reference(),
             ],
         }
     }
@@ -97,6 +103,17 @@ impl Schema for ShopSchema {
         match (request.kind.as_str(), request.key.as_str()) {
             ("sale", "item") => {
                 let id = request.value["id"].as_u64()? as usize;
+                items().get(id).map(|item| item.name.clone())
+            }
+            _ => None,
+        }
+    }
+
+    /// The items sold by their name.
+    fn state_label(request: &StateLabelRequest) -> Option<String> {
+        match request.parts().as_slice() {
+            ["sales", _, "entries", _, "item_ref"] => {
+                let id = request.value.as_u64()? as usize;
                 items().get(id).map(|item| item.name.clone())
             }
             _ => None,

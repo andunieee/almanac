@@ -96,7 +96,8 @@ it: totals and counts kept up to date as entries come, rather than lists to add 
 use rigatonn_common::{key::KeyPart, key_path};
 use rigatonn_wasm_shared::{
     schema::{
-        EntrySchema, KeySchema, KindSchema, LabelRequest, Schema, SuggestRequest, Suggestion,
+        EntrySchema, KeySchema, KindSchema, LabelRequest, PathSchema, Schema, StateLabelRequest,
+        SuggestRequest, Suggestion,
     },
     schema_app, state_get,
 };
@@ -115,7 +116,12 @@ impl Schema for LedgerSchema {
                     .key(KeySchema::new("note")),
                 KindSchema::new("payment")
                     .key(KeySchema::new("member").required().reference())
-                    .key(KeySchema::new("amount").required()),
+                    .key(KeySchema::new("amount").required())
+                    .key(KeySchema::new("due").date()),
+            ],
+            state: vec![
+                PathSchema::new("payments.*.member").reference(),
+                PathSchema::new("payments.*.paid_at").datetime(),
             ],
         }
     }
@@ -127,6 +133,16 @@ impl Schema for LedgerSchema {
     fn label(request: &LabelRequest) -> Option<String> {
         match (request.kind.as_str(), request.key.as_str()) {
             ("payment", "member") => {
+                let id = request.value.as_u64()?;
+                state_get(key_path!("members", id, "name")).ok()
+            }
+            _ => None,
+        }
+    }
+
+    fn state_label(request: &StateLabelRequest) -> Option<String> {
+        match request.parts().as_slice() {
+            ["payments", _, "member"] => {
                 let id = request.value.as_u64()?;
                 state_get(key_path!("members", id, "name")).ok()
             }
@@ -155,6 +171,13 @@ happened; `None` for one not added yet), and answers `Some(name)` read from the 
 only reads the state, cheaply. Names come from the current state, so give what's referred to
 ids that are never reused (a counter kept in the state, not list indexes, which shift when
 something is removed), or old entries end up named after something else.
+`.date()` and `.datetime()` mark values that are times, in seconds since the unix epoch (as
+`entry.when()` is): apps show them, and let people type them, as a day or as a day and time.
+`state` says the same about the state the state module builds, for apps that show it: each
+`PathSchema` is a dotted path where `*` matches any key (a map's key or a list's index), with
+`.reference()`, `.date()` or `.datetime()`. `state_label()` (optional) names the references
+there, like `label()`: it's given `request.path` (the keys from the root; match
+`request.parts()` against a slice pattern) and `request.value`.
 
 ## A view
 
