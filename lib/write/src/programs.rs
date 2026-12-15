@@ -294,8 +294,17 @@ pub async fn publish_with(
             text: hash,
         });
     }
-    // the built ones among the others, as they're listed
-    hashes.sort_by_key(|(program, _)| program.rank());
+    // the built ones among the others, as they're listed, but with the views and reports the
+    // ledger has already in the order it has them, so that publishing them again changes nothing
+    let had = |program: &Program| match program {
+        Program::View(name) => config.views.iter().position(|m| &m.name == name),
+        Program::Report(name) => config.reports.iter().position(|m| &m.name == name),
+        Program::State | Program::Schema => None,
+    };
+    hashes.sort_by_key(|(program, _)| {
+        let (kind, name) = program.rank();
+        (kind, had(program).unwrap_or(usize::MAX), name)
+    });
     let mut next = config.clone();
     next.views.clear();
     next.reports.clear();
