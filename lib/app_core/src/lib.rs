@@ -29,7 +29,10 @@ pub use view::{Input, ViewTree, Widget};
 
 use iroh::PublicKey;
 use peers::{PeerBook, SourceKind};
-use rigatonn::{LedgerId, Member, Modules, Query, RedbStore, RunError, entry_values, now_secs};
+use rigatonn::{
+    LedgerId, Member, ModuleHash, Modules, Query, RedbStore, RunError, ViewError, ViewSession,
+    entry_values, now_secs,
+};
 use rigatonn_common::entry::{EntryId, PeerPrefix, StoredEntry};
 use rigatonn_common::schema::{EntrySchema, LabelRequest, PathSchema, StateLabelRequest};
 use rigatonn_common::{rmp_json, view::EntryValues};
@@ -377,7 +380,18 @@ struct Shared {
     llm: Arc<rigatonn_llm::Client>,
     /// the conversation with a model about a ledger, if one started
     ask: Mutex<Option<Arc<ask::Ask>>>,
+    /// the selected ledger's schema, running, once it's been asked something
+    schema: Mutex<Option<SchemaSession>>,
     listener: Arc<dyn AppListener>,
+}
+
+/// A ledger's schema, running: one session, kept while the ledger and its schema stay the same.
+/// It reads the ledger's state as it is whenever it's asked, so what it says stays current.
+struct SchemaSession {
+    ledger: LedgerId,
+    module: ModuleHash,
+    schema: EntrySchema,
+    session: ViewSession<RedbStore>,
 }
 
 impl Shared {
@@ -396,6 +410,40 @@ impl Shared {
         lock(&self.current)
             .as_ref()
             .map(|c| (c.ledger.clone(), c.engine.clone()))
+    }
+
+    /// What `ask` makes of `ledger`'s schema, as it describes the ledger, and of its session; none
+    /// if the ledger has no schema, or it failed.
+    fn with_schema<T>(
+        &self,
+        ledger: &Ledger,
+        ask: impl FnOnce(&EntrySchema, &mut ViewSession<RedbStore>) -> Result<T, ViewError>,
+    ) -> Option<T> {
+        let module = ledger.config().schema?;
+        let mut cached = lock(&self.schema);
+        if cached
+            .as_ref()
+            .is_none_or(|c| c.ledger != ledger.id || c.module != module)
+        {
+            *cached = None;
+            let mut session = ledger.env().schema_session().ok().flatten()?;
+            let schema = session.schema().ok()?;
+            *cached = Some(SchemaSession {
+                ledger: ledger.id,
+                module,
+                schema,
+                session,
+            });
+        }
+        let running = cached.as_mut()?;
+        match ask(&running.schema, &mut running.session) {
+            Ok(answer) => Some(answer),
+            // it may have crashed, which leaves the session dead: start another next time
+            Err(_) => {
+                *cached = None;
+                None
+            }
+        }
     }
 
     fn current_ledger(&self) -> Result<Arc<Ledger>, AppError> {
@@ -577,6 +625,7 @@ impl RigatonnApp {
             status: Mutex::new(String::new()),
             llm: Arc::new(rigatonn_llm::Client::new("rigatonn-app")),
             ask: Mutex::new(None),
+            schema: Mutex::new(None),
             listener,
         });
 
@@ -979,44 +1028,42 @@ impl RigatonnApp {
     pub fn state_at(&self, path: String) -> Result<StateRead, AppError> {
         let ledger = self.shared.current_ledger()?;
         let path = path.trim();
-        let (value, session) = {
-            let env = ledger.env();
-            (env.state_json(path)?, env.schema_session().ok().flatten())
-        };
-        let mut shown = HashMap::new();
-        let Some(mut session) = session else {
-            return Ok(StateRead { value, shown });
-        };
-        let Ok(schema) = session.schema() else {
-            return Ok(StateRead { value, shown });
-        };
-        // the values the schema says something about, by their keys from the root
-        let mut found = Vec::new();
-        let mut keys: Vec<String> = match path {
-            "" => Vec::new(),
-            path => path.split('.').map(String::from).collect(),
-        };
-        described(&schema, &value, &mut keys, &mut found);
-        let mut requests = Vec::new();
-        for (keys, value, about) in found {
-            let at = keys.join(".");
-            if let Some(time) = about.time {
-                if let Some(text) = value.as_u64().map(|secs| time::shown(secs, time)) {
-                    shown.insert(at, text);
+        let value = ledger.env().state_json(path)?;
+        let shown = self.shared.with_schema(&ledger, |schema, session| {
+            let mut shown = HashMap::new();
+            // the values the schema says something about, by their keys from the root
+            let mut found = Vec::new();
+            let mut keys: Vec<String> = match path {
+                "" => Vec::new(),
+                path => path.split('.').map(String::from).collect(),
+            };
+            described(schema, &value, &mut keys, &mut found);
+            let mut requests = Vec::new();
+            for (keys, value, about) in found {
+                let at = keys.join(".");
+                if let Some(time) = about.time {
+                    if let Some(text) = value.as_u64().map(|secs| time::shown(secs, time)) {
+                        shown.insert(at, text);
+                    }
+                } else if about.reference {
+                    let value = rmp_json::json_value_to_rmp_value(value);
+                    requests.push((at, StateLabelRequest { path: keys, value }));
                 }
-            } else if about.reference {
-                let value = rmp_json::json_value_to_rmp_value(value);
-                requests.push((at, StateLabelRequest { path: keys, value }));
             }
-        }
-        let asked: Vec<StateLabelRequest> = requests.iter().map(|(_, r)| r.clone()).collect();
-        let labels = session.state_labels(&asked).unwrap_or_default();
-        for ((at, _), label) in requests.into_iter().zip(labels) {
-            if let Some(label) = label {
-                shown.insert(at, label);
+            // all of them at once
+            let asked: Vec<StateLabelRequest> = requests.iter().map(|(_, r)| r.clone()).collect();
+            let labels = session.state_labels(&asked)?;
+            for ((at, _), label) in requests.into_iter().zip(labels) {
+                if let Some(label) = label {
+                    shown.insert(at, label);
+                }
             }
-        }
-        Ok(StateRead { value, shown })
+            Ok(shown)
+        });
+        Ok(StateRead {
+            value,
+            shown: shown.unwrap_or_default(),
+        })
     }
 
     /// Its live entries of `kinds` (separated by commas; any, if there's none) that happened
@@ -1052,7 +1099,7 @@ impl RigatonnApp {
                 .collect(),
         };
         let entries = rigatonn_node::reports::entries(&ledger, &query)?;
-        let mut shown = entries_shown(&ledger, &entries).into_iter();
+        let mut shown = entries_shown(&self.shared, &ledger, &entries).into_iter();
         Ok(entries
             .into_iter()
             .map(|entry| {
@@ -1685,16 +1732,24 @@ fn values_json(values: &[(String, rmpv::Value)]) -> String {
 /// [`FoundEntry::shown`]): times as dates, and references by the names of what they refer to,
 /// asked for all at once.
 fn entries_shown(
+    shared: &Shared,
     ledger: &Ledger,
     entries: &[rigatonn_common::entry::Entry],
 ) -> Vec<HashMap<String, String>> {
+    let none = || vec![HashMap::new(); entries.len()];
+    shared
+        .with_schema(ledger, |schema, session| {
+            entries_shown_by(schema, session, entries)
+        })
+        .unwrap_or_else(none)
+}
+
+fn entries_shown_by(
+    schema: &EntrySchema,
+    session: &mut ViewSession<RedbStore>,
+    entries: &[rigatonn_common::entry::Entry],
+) -> Result<Vec<HashMap<String, String>>, ViewError> {
     let mut shown = vec![HashMap::new(); entries.len()];
-    let Some(mut session) = ledger.env().schema_session().ok().flatten() else {
-        return shown;
-    };
-    let Ok(schema) = session.schema() else {
-        return shown;
-    };
     let mut requests = Vec::new();
     for (n, entry) in entries.iter().enumerate() {
         // as `values_value` writes them: an object, unless keys repeat
@@ -1729,14 +1784,15 @@ fn entries_shown(
             }
         }
     }
+    // all of them at once
     let asked: Vec<LabelRequest> = requests.iter().map(|(_, r)| r.clone()).collect();
-    let labels = session.labels(&asked).unwrap_or_default();
+    let labels = session.labels(&asked)?;
     for (((n, at), _), label) in requests.into_iter().zip(labels) {
         if let Some(label) = label {
             shown[n].insert(at, label);
         }
     }
-    shown
+    Ok(shown)
 }
 
 /// The values in `value` (at `keys` in the state) that `schema` says something about, and what.
