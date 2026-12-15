@@ -1,6 +1,9 @@
 //! A ledger's programs: their files on one side, the one picked in an editor, and the
 //! conversation with the model beside them (see [`crate::chat`]). What's typed is kept as it's
 //! typed; publishing compiles what changed and has every member run it.
+//!
+//! Narrower, the files go above the editor, in a row; narrower still, the editor and the
+//! conversation take the whole width in turns.
 
 use freya::{code_editor::*, prelude::*};
 use rigatonn_app::{
@@ -17,6 +20,31 @@ use crate::{
 /// The width of the column of files, and of the conversation.
 const FILES_WIDTH: f32 = 220.;
 const CHAT_WIDTH: f32 = 380.;
+/// The narrowest the editor gets beside the files and the conversation.
+const EDITOR_MIN_WIDTH: f32 = 480.;
+
+/// How the screen is laid out, by how wide it is.
+#[derive(Clone, Copy, PartialEq)]
+enum Layout {
+    /// the files, the editor and the conversation side by side
+    Wide,
+    /// the files in a row above the editor, the conversation beside them
+    Compact,
+    /// the editor (with the files above it) or the conversation, each the whole width
+    Narrow,
+}
+
+impl Layout {
+    fn of(width: f32) -> Layout {
+        if width >= FILES_WIDTH + EDITOR_MIN_WIDTH + CHAT_WIDTH {
+            Layout::Wide
+        } else if width >= EDITOR_MIN_WIDTH + CHAT_WIDTH {
+            Layout::Compact
+        } else {
+            Layout::Narrow
+        }
+    }
+}
 
 #[derive(PartialEq)]
 pub struct ProgramsScreen;
@@ -26,6 +54,9 @@ impl Component for ProgramsScreen {
         let p = use_palette();
         let model = use_model();
         let mut picked = use_state(|| "state.rs".to_string());
+        let mut layout = use_state(|| Layout::Wide);
+        // when it's narrow, whether the conversation is shown rather than the editor
+        let mut chatting = use_state(|| false);
         let Some(ledger) = model.ledger() else {
             return rect();
         };
@@ -36,52 +67,93 @@ impl Component for ProgramsScreen {
             .find(|f| f.name == *picked.read())
             .or(ledger.files.first())
             .cloned();
-        rect()
-            .expanded()
-            .horizontal()
+        let files = Files {
+            ledger: ledger.clone(),
+            picked: shown.as_ref().map(|f| f.name.clone()),
+            on_pick: EventHandler::new(move |file| picked.set(file)),
+            compact: layout() != Layout::Wide,
+        };
+        let editor = rect()
+            .width(Size::flex(1.))
+            .height(Size::fill())
+            .padding(12.)
+            .spacing(8.)
             .content(Content::flex())
-            .child(
-                rect()
-                    .width(Size::px(FILES_WIDTH))
-                    .height(Size::fill())
-                    .border(Border::new().fill(p.border).width(1.))
-                    .child(
-                        ScrollView::new()
-                            .width(Size::fill())
-                            .height(Size::fill())
-                            .child(Files {
-                                ledger: ledger.clone(),
-                                picked: shown.as_ref().map(|f| f.name.clone()),
-                                on_pick: EventHandler::new(move |file| picked.set(file)),
-                            }),
-                    ),
-            )
-            .child(
-                rect()
-                    .width(Size::flex(1.))
-                    .height(Size::fill())
-                    .padding(12.)
-                    .spacing(8.)
-                    .content(Content::flex())
-                    .map(shown, |el, file| {
-                        el.child(file_bar(&model, &p, &ledger, &file))
-                            .child(Editor {
-                                ledger: ledger.id.clone(),
-                                file: file.name.clone(),
-                                text: file.text.clone(),
-                                revision: file.revision,
-                                enabled: ledger.leads,
-                                dark: p.dark,
-                            })
-                    }),
-            )
-            .child(
-                rect()
-                    .width(Size::px(CHAT_WIDTH))
-                    .height(Size::fill())
-                    .border(Border::new().fill(p.border).width(1.))
-                    .child(Chat(ledger)),
-            )
+            .maybe(layout() != Layout::Wide, |el| el.child(files.clone()))
+            .map(shown, |el, file| {
+                el.child(file_bar(&model, &p, &ledger, &file))
+                    .child(Editor {
+                        ledger: ledger.id.clone(),
+                        file: file.name.clone(),
+                        text: file.text.clone(),
+                        revision: file.revision,
+                        enabled: ledger.leads,
+                        dark: p.dark,
+                    })
+            });
+        let chat = rect()
+            .height(Size::fill())
+            .border(Border::new().fill(p.border).width(1.))
+            .child(Chat(ledger.clone()));
+        let screen = rect().expanded().on_sized(move |e: Event<SizedEventData>| {
+            let fits = Layout::of(e.area.width());
+            if fits != *layout.peek() {
+                layout.set(fits);
+            }
+        });
+        match layout() {
+            Layout::Wide => screen
+                .horizontal()
+                .content(Content::flex())
+                .child(
+                    rect()
+                        .width(Size::px(FILES_WIDTH))
+                        .height(Size::fill())
+                        .border(Border::new().fill(p.border).width(1.))
+                        .child(
+                            ScrollView::new()
+                                .width(Size::fill())
+                                .height(Size::fill())
+                                .child(files),
+                        ),
+                )
+                .child(editor)
+                .child(chat.width(Size::px(CHAT_WIDTH))),
+            Layout::Compact => screen
+                .horizontal()
+                .content(Content::flex())
+                .child(editor)
+                .child(chat.width(Size::px(CHAT_WIDTH))),
+            Layout::Narrow => screen
+                .content(Content::flex())
+                .child(
+                    button_row()
+                        .padding((8., 12.))
+                        .border(Border::new().fill(p.border).width(1.))
+                        .child(
+                            Btn::new("Files")
+                                .kind(if chatting() {
+                                    BtnKind::Text
+                                } else {
+                                    BtnKind::Filled
+                                })
+                                .on_press(move |()| chatting.set(false)),
+                        )
+                        .child(
+                            Btn::new("Model")
+                                .kind(if chatting() {
+                                    BtnKind::Filled
+                                } else {
+                                    BtnKind::Text
+                                })
+                                .on_press(move |()| chatting.set(true)),
+                        ),
+                )
+                .child(match chatting() {
+                    true => chat.width(Size::fill()).height(Size::flex(1.)),
+                    false => editor.width(Size::fill()).height(Size::flex(1.)),
+                }),
+        }
     }
 }
 
@@ -110,12 +182,14 @@ fn file_bar(model: &Model, p: &Palette, ledger: &LedgerView, file: &FileView) ->
         })
 }
 
-/// The files, those not published marked, adding one, and publishing them.
-#[derive(PartialEq)]
+/// The files, those not published marked, adding one, and publishing them: in a column, or,
+/// `compact`, in rows that wrap, above the editor.
+#[derive(PartialEq, Clone)]
 struct Files {
     ledger: LedgerView,
     picked: Option<String>,
     on_pick: EventHandler<String>,
+    compact: bool,
 }
 
 impl Component for Files {
@@ -160,92 +234,129 @@ impl Component for Files {
             move |()| problem.set(model.attempt(|a| a.discard(&id)))
         };
 
-        rect()
-            .width(Size::fill())
-            .padding(8.)
-            .spacing(4.)
-            .children(ledger.files.iter().map(|file| {
-                let picked = self.picked.as_ref() == Some(&file.name);
-                let (on_pick, name) = (self.on_pick.clone(), file.name.clone());
-                rect()
-                    .width(Size::fill())
-                    .padding((6., 8.))
-                    .corner_radius(6.)
-                    .maybe(picked, |el| el.background(p.surface))
-                    .cursor(CursorIcon::Pointer)
-                    .on_press(move |_| on_pick.call(name.clone()))
-                    .child(
-                        label()
-                            .font_family(MONO)
-                            .font_size(13.)
-                            .color(if picked { p.accent } else { p.text })
-                            .text(if file.published {
-                                file.name.clone()
-                            } else {
-                                format!("{} •", file.name)
-                            }),
+        let compact = self.compact;
+        let files = ledger.files.iter().map(|file| {
+            let picked = self.picked.as_ref() == Some(&file.name);
+            let (on_pick, name) = (self.on_pick.clone(), file.name.clone());
+            rect()
+                .maybe(!compact, |el| el.width(Size::fill()))
+                .padding(if compact { (4., 8.) } else { (6., 8.) })
+                .corner_radius(6.)
+                .maybe(picked, |el| el.background(p.surface))
+                .maybe(compact && !picked, |el| {
+                    el.border(Border::new().fill(p.border).width(1.))
+                })
+                .cursor(CursorIcon::Pointer)
+                .on_press(move |_| on_pick.call(name.clone()))
+                .child(
+                    label()
+                        .font_family(MONO)
+                        .font_size(13.)
+                        .color(if picked { p.accent } else { p.text })
+                        .text(if file.published {
+                            file.name.clone()
+                        } else {
+                            format!("{} •", file.name)
+                        }),
+                )
+                .into_element()
+        });
+        let adding_now = *adding.read();
+        let add_form = adding_now.map(|what| {
+            let mut add = add.clone();
+            rect()
+                .width(Size::fill())
+                .spacing(6.)
+                .maybe(what != "schema", |el| {
+                    el.child(
+                        Field::new(name)
+                            .label(format!("The {what}'s name"))
+                            .placeholder(Some("main, by_month…".to_string())),
                     )
-                    .into_element()
-            }))
-            .maybe(ledger.leads, |el| {
-                el.child(divider(&p))
-                    .child(match *adding.read() {
-                        Some(what) => {
-                            let mut add = add.clone();
-                            rect()
-                                .width(Size::fill())
-                                .spacing(6.)
-                                .maybe(what != "schema", |el| {
-                                    el.child(
-                                        Field::new(name)
-                                            .label(format!("The {what}'s name"))
-                                            .placeholder(Some("main, by_month…".to_string())),
-                                    )
-                                })
-                                .child(
-                                    button_row()
-                                        .child(Btn::new("Add").on_press(move |()| add(what)))
-                                        .child(
-                                            Btn::new("Cancel")
-                                                .text()
-                                                .on_press(move |()| adding.set(None)),
-                                        ),
-                                )
-                                .into_element()
-                        }
-                        None => rect()
-                            .width(Size::fill())
-                            .spacing(2.)
-                            .child(
-                                Btn::new("Add a view")
-                                    .text()
-                                    .on_press(move |()| adding.set(Some("view"))),
-                            )
-                            .child(
-                                Btn::new("Add a report")
-                                    .text()
-                                    .on_press(move |()| adding.set(Some("report"))),
-                            )
-                            .maybe(!has_schema, |el| {
-                                let mut add = add.clone();
-                                el.child(
-                                    Btn::new("Add a schema")
-                                        .text()
-                                        .on_press(move |()| add("schema")),
-                                )
-                            })
-                            .into_element(),
-                    })
-                    .child(divider(&p))
-                    .child(
-                        Btn::new(if busy { "Publishing…" } else { "Publish" })
-                            .enabled(!busy && ledger.unpublished)
-                            .on_press(publish),
-                    )
-                    .maybe(ledger.unpublished && !busy, |el| {
-                        el.child(Btn::new("Discard changes").text().on_press(discard))
-                    })
-            })
+                })
+                .child(
+                    button_row()
+                        .child(Btn::new("Add").on_press(move |()| add(what)))
+                        .child(
+                            Btn::new("Cancel")
+                                .text()
+                                .on_press(move |()| adding.set(None)),
+                        ),
+                )
+        });
+        let mut add_buttons: Vec<Element> = Vec::new();
+        if adding_now.is_none() {
+            add_buttons.push(
+                Btn::new(if compact { "+ View" } else { "Add a view" })
+                    .text()
+                    .on_press(move |()| adding.set(Some("view")))
+                    .into_element(),
+            );
+            add_buttons.push(
+                Btn::new(if compact { "+ Report" } else { "Add a report" })
+                    .text()
+                    .on_press(move |()| adding.set(Some("report")))
+                    .into_element(),
+            );
+            if !has_schema {
+                let mut add = add.clone();
+                add_buttons.push(
+                    Btn::new(if compact { "+ Schema" } else { "Add a schema" })
+                        .text()
+                        .on_press(move |()| add("schema"))
+                        .into_element(),
+                );
+            }
+        }
+        let mut publishing = vec![
+            Btn::new(if busy { "Publishing…" } else { "Publish" })
+                .enabled(!busy && ledger.unpublished)
+                .on_press(publish)
+                .into_element(),
+        ];
+        if ledger.unpublished && !busy {
+            publishing.push(
+                Btn::new(if compact {
+                    "Discard"
+                } else {
+                    "Discard changes"
+                })
+                .text()
+                .on_press(discard)
+                .into_element(),
+            );
+        }
+
+        let shown = match compact {
+            true => rect()
+                .width(Size::fill())
+                .spacing(6.)
+                .child(
+                    button_row()
+                        .content(Content::wrap_spacing(6.))
+                        .spacing(6.)
+                        .children(files)
+                        .maybe(ledger.leads, |el| {
+                            el.children(add_buttons).children(publishing)
+                        }),
+                )
+                .maybe(ledger.leads, |el| el.maybe_child(add_form)),
+            false => rect()
+                .width(Size::fill())
+                .padding(8.)
+                .spacing(4.)
+                .children(files)
+                .maybe(ledger.leads, |el| {
+                    el.child(divider(&p))
+                        .child(match add_form {
+                            Some(form) => form,
+                            None => rect().width(Size::fill()).spacing(2.).children(add_buttons),
+                        })
+                        .child(divider(&p))
+                        .children(publishing)
+                }),
+        };
+        shown
             .maybe(!ledger.leads, |el| {
                 el.child(small(
                     format!(

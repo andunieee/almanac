@@ -17,7 +17,7 @@ fn main() {
                 .with_app_id("com.rigatonn.admin")
                 .with_icon_bytes(ICON)
                 .with_size(1280., 820.)
-                .with_min_size(900., 560.),
+                .with_min_size(640., 560.),
         ),
     );
     // the sync node's threads would keep the process alive
