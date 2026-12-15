@@ -36,6 +36,27 @@ may sign in with Google too, once `RIGATONN_SERVICE_GOOGLE_CLIENT_ID` and
 redirect URI is `<public url>/app/auth/google/callback`): the first time makes an account, and a
 signed-in user may link one to theirs.
 
+## Taking ledgers elsewhere
+
+The service is where ledgers start, not where they have to stay. A ledger's **Take it home**
+tab:
+
+- downloads its files, as `rigatonn_write::project` lays them out (`ledger.toml`, `rule.cel`,
+  `dictation.toml`, and its programs, as sources or built): the CLI pushes them (`cli push`) to
+  found a ledger of the user's own elsewhere, or to change this one as its leader;
+- hands it over to a peer of the user's (a computer at home): it's made a member and offered the
+  lead, and it takes over with the CLI (`cli join`, `cli take-over`, `cli sync`). It keeps the
+  same ledger, with all its entries, and its members follow it; the user deletes it from the
+  service then, and stops paying for it.
+
+## Schemas
+
+What a ledger's schema says shows in the dashboard: entries' forms with date inputs for times,
+and the entries and the state with times as dates and references by the names of what they refer
+to (what they are shows when they're hovered). `POST /api/<ledger>/labels`, with
+`{"entries": [LabelRequest…], "state": [StateLabelRequest…]}`, asks the schema to name references
+all at once, for any client.
+
 ## What users pay for
 
 Prices are `RIGATONN_SERVICE_PRICE_<NAME>`, in US dollars (see `src/billing.rs`):

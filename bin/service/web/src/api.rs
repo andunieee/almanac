@@ -129,6 +129,9 @@ pub struct Ledger {
     pub views: Vec<String>,
     pub leader: String,
     pub leads: bool,
+    /// the member it's offered to lead, if it's offered to one
+    #[serde(default)]
+    pub offered_to: Option<String>,
     pub members: Vec<Member>,
     pub rule: String,
 }
@@ -166,6 +169,20 @@ pub struct EntryValue {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 pub struct FormSchema {
     pub kinds: Vec<KindForm>,
+    /// what's at some paths of the state
+    #[serde(default)]
+    pub state: Vec<PathForm>,
+}
+
+/// What's at the paths of the state its path matches: its keys, nil matching any.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct PathForm {
+    pub path: Vec<Value>,
+    #[serde(default)]
+    pub reference: bool,
+    /// `date` or `datetime`, for times
+    #[serde(default)]
+    pub time: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -182,6 +199,12 @@ pub struct KeyForm {
     pub required: bool,
     #[serde(default)]
     pub choices: Option<Vec<Value>>,
+    /// its values refer to something the schema names
+    #[serde(default)]
+    pub reference: bool,
+    /// `date` or `datetime`, for times
+    #[serde(default)]
+    pub time: Option<String>,
 }
 
 /// A ledger's programs: their files as they're being written, and the conversation with the

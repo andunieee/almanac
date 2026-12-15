@@ -11,6 +11,7 @@ use wasm_bindgen::prelude::wasm_bindgen;
 
 mod account;
 mod api;
+mod home;
 mod keys;
 mod landing;
 mod ledger;
@@ -18,6 +19,7 @@ mod ledgers;
 mod new_ledger;
 mod programs;
 mod shell;
+mod shown;
 mod usage;
 mod views;
 

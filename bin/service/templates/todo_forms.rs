@@ -2,7 +2,7 @@
 //! themselves.
 
 use rigatonn_wasm_shared::{
-    schema::{EntrySchema, KeySchema, KindSchema, Schema},
+    schema::{EntrySchema, KeySchema, KindSchema, PathSchema, Schema},
     schema_app,
 };
 
@@ -20,7 +20,7 @@ impl Schema for Entries {
                 by_id("reopen"),
                 by_id("drop"),
             ],
-            state: Vec::new(),
+            state: vec![PathSchema::new("tasks.*.added").datetime()],
         }
     }
 }

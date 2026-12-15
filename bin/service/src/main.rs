@@ -133,6 +133,7 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/api/{ledger}/state", get(api::state))
         .route("/api/{ledger}/entries", get(api::entries))
         .route("/api/{ledger}/form", get(api::form))
+        .route("/api/{ledger}/labels", post(api::labels))
         .route("/api/usage", get(api::usage))
         // the dashboard's
         .route("/app/api/info", get(api::info))
@@ -146,6 +147,7 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/app/api/templates/{id}", get(api::template_source))
         .route("/app/api/ledgers", post(api::new_ledger))
         .route("/app/api/ledgers/{ledger}", get(api::ledger_detail))
+        .route("/app/api/ledgers/{ledger}/export", get(api::export))
         .route("/app/api/compile", post(api::compile))
         .route(
             "/app/api/ledgers/{ledger}/programs",

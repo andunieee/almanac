@@ -1,7 +1,7 @@
 //! One ledger: its entries (and adding some), its state, its programs (and writing them), its
 //! settings, and how to reach it over HTTP.
 
-use crate::{Problem, api, encode, programs::Programs, shell::Shell, short, when};
+use crate::{Problem, api, encode, programs::Programs, shell::Shell, short, shown, when};
 use leptos::{prelude::*, task::spawn_local};
 use leptos_router::hooks::{use_navigate, use_params_map};
 use serde_json::{Map, Value, json};
@@ -12,6 +12,7 @@ enum Tab {
     Entries,
     State,
     Settings,
+    Home,
     Api,
 }
 
@@ -52,6 +53,7 @@ pub fn Ledger() -> impl IntoView {
                             {tab_button(Tab::State, "State")}
                             {tab_button(Tab::Programs, "Programs")}
                             {tab_button(Tab::Settings, "Settings")}
+                            {tab_button(Tab::Home, "Take it home")}
                             {tab_button(Tab::Api, "API")}
                         </nav>
                         {move || match tab.get() {
@@ -59,6 +61,7 @@ pub fn Ledger() -> impl IntoView {
                             Tab::State => view! { <State ledger=detail.with_value(|d| d.ledger.clone())/> }.into_any(),
                             Tab::Programs => view! { <Programs ledger=detail.with_value(|d| d.ledger.clone()) reload=reload/> }.into_any(),
                             Tab::Settings => view! { <Settings ledger=detail.with_value(|d| d.ledger.clone()) reload=reload/> }.into_any(),
+                            Tab::Home => view! { <crate::home::Home ledger=detail.with_value(|d| d.ledger.clone()) reload=reload/> }.into_any(),
                             Tab::Api => view! { <Api detail=detail.get_value()/> }.into_any(),
                         }}
                     }.into_any()
@@ -105,6 +108,20 @@ fn Entries(detail: api::LedgerDetail) -> impl IntoView {
             async move { api::get::<Vec<api::Entry>>(&format!("/api/{id}/entries?last=50")).await }
         }
     });
+    // what the references among them are called
+    let names = LocalResource::new({
+        let id = id.clone();
+        move || {
+            let found = entries.get().and_then(Result::ok).unwrap_or_default();
+            let schema = form
+                .get()
+                .and_then(Result::ok)
+                .flatten()
+                .unwrap_or_default();
+            let id = id.clone();
+            async move { shown::entry_names(&id, &schema, &found).await }
+        }
+    });
     let kind = RwSignal::new(String::new());
     let values = RwSignal::new(Vec::<(String, String)>::new());
     let at = RwSignal::new(String::new());
@@ -145,10 +162,25 @@ fn Entries(detail: api::LedgerDetail) -> impl IntoView {
             e.prevent_default();
             error.set(None);
             let mut data = Map::new();
+            let schema = schema();
             for (key, text) in values.get_untracked() {
-                if !key.trim().is_empty() && !text.trim().is_empty() {
-                    data.insert(key.trim().to_string(), typed(&text));
+                if key.trim().is_empty() || text.trim().is_empty() {
+                    continue;
                 }
+                let time = schema
+                    .key(&kind.get_untracked(), key.trim())
+                    .and_then(|k| k.time.clone());
+                let value = match time {
+                    Some(_) => match shown::typed_time(&text) {
+                        Some(secs) => json!(secs),
+                        None => {
+                            error.set(Some(format!("{key} is a date: pick one.")));
+                            return;
+                        }
+                    },
+                    None => typed(&text),
+                };
+                data.insert(key.trim().to_string(), value);
             }
             let mut body = json!({ "kind": kind.get_untracked(), "data": data });
             let at_text = at.get_untracked();
@@ -213,9 +245,13 @@ fn Entries(detail: api::LedgerDetail) -> impl IntoView {
                         values.get().into_iter().enumerate().map(|(n, (key, value))| {
                             let form = keys.as_ref().and_then(|k| k.keys.iter().find(|f| f.name == key).cloned());
                             let required = form.as_ref().is_some_and(|f| f.required);
+                            let time = form.as_ref().and_then(|f| f.time.clone());
                             let choices = form.and_then(|f| f.choices).unwrap_or_default();
                             let set = move |text: String| values.update(|vs| vs[n].1 = text);
-                            let input = if choices.is_empty() {
+                            let input = if let Some(time) = time {
+                                let kind = if time == "date" { "date" } else { "datetime-local" };
+                                view! { <input type=kind prop:value=value on:input=move |e| set(event_target_value(&e))/> }.into_any()
+                            } else if choices.is_empty() {
                                 view! { <input prop:value=value on:input=move |e| set(event_target_value(&e))/> }.into_any()
                             } else {
                                 view! {
@@ -257,14 +293,27 @@ fn Entries(detail: api::LedgerDetail) -> impl IntoView {
                     <table class="entries">
                         <thead><tr><th>"When"</th><th>"Kind"</th><th>"Values"</th></tr></thead>
                         <tbody>
-                            {entries.into_iter().rev().map(|e| view! {
-                                <tr title=e.id.clone()>
-                                    <td class="nowrap">{when(e.when)}</td>
-                                    <td><strong>{e.kind}</strong></td>
-                                    <td>{e.values.into_iter().map(|v| view! {
-                                        <span class="pair"><span class="key">{v.key}</span>"="{show(&v.value)}</span>
-                                    }).collect_view()}</td>
-                                </tr>
+                            {entries.into_iter().rev().map(|e| {
+                                let schema = schema();
+                                let names = names.get().unwrap_or_default();
+                                let values = e.values.iter().enumerate().map(|(i, v)| {
+                                    let time = schema.key(&e.kind, &v.key).and_then(|k| k.time.clone());
+                                    let instead = time
+                                        .and_then(|how| shown::time(&v.value, &how))
+                                        .or_else(|| names.get(&(e.id.clone(), i)).cloned());
+                                    let value = match instead {
+                                        Some(text) => view! { <span class="shown" title=v.value.to_string()>{text}</span> }.into_any(),
+                                        None => view! { <span>{show(&v.value)}</span> }.into_any(),
+                                    };
+                                    view! { <span class="pair"><span class="key">{v.key.clone()}</span>"="{value}</span> }
+                                }).collect_view();
+                                view! {
+                                    <tr title=e.id.clone()>
+                                        <td class="nowrap">{when(e.when)}</td>
+                                        <td><strong>{e.kind.clone()}</strong></td>
+                                        <td>{values}</td>
+                                    </tr>
+                                }
                             }).collect_view()}
                         </tbody>
                     </table>
@@ -287,8 +336,16 @@ fn State(ledger: api::Ledger) -> impl IntoView {
     let asked = RwSignal::new(0u32);
     let state = LocalResource::new(move || {
         asked.track();
-        let url = format!("/api/{id}/state?path={}", encode(&path.get_untracked()));
-        async move { api::get::<Value>(&url).await }
+        let at = path.get_untracked();
+        let id = id.clone();
+        async move {
+            let url = format!("/api/{id}/state?path={}", encode(&at));
+            let value = api::get::<Value>(&url).await?;
+            let form = api::get::<Option<api::FormSchema>>(&format!("/api/{id}/form")).await;
+            let schema = form.ok().flatten().unwrap_or_default();
+            let shown = shown::state_shown(&id, &schema, shown::keys(&at), &value).await;
+            Ok::<_, String>((at, value, shown))
+        }
     });
     view! {
         <section class="panel">
@@ -301,8 +358,10 @@ fn State(ledger: api::Ledger) -> impl IntoView {
             {move || match state.get() {
                 None => view! { <p class="muted">"Reading…"</p> }.into_any(),
                 Some(Err(err)) => view! { <p class="error">{err}</p> }.into_any(),
-                Some(Ok(Value::Null)) => view! { <p class="muted">"Nothing there yet."</p> }.into_any(),
-                Some(Ok(value)) => view! { <pre class="json">{serde_json::to_string_pretty(&value).unwrap_or_default()}</pre> }.into_any(),
+                Some(Ok((_, Value::Null, _))) => view! { <p class="muted">"Nothing there yet."</p> }.into_any(),
+                Some(Ok((at, value, shown))) => view! {
+                    <div class="json">{shown::tree(&value, &mut shown::keys(&at), &shown)}</div>
+                }.into_any(),
             }}
         </section>
     }

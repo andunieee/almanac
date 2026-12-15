@@ -18,10 +18,14 @@ use axum::{
     Json,
     body::Bytes,
     extract::{Path, Query, State},
-    http::{HeaderMap, Method},
+    http::{HeaderMap, Method, header},
+    response::{IntoResponse, Response},
 };
 use rigatonn::Role;
-use rigatonn_common::{entry::EntryOutput, schema::EntrySchema};
+use rigatonn_common::{
+    entry::EntryOutput,
+    schema::{EntrySchema, LabelRequest, StateLabelRequest},
+};
 use rigatonn_serve::{
     ApiError,
     ledgers::{
@@ -224,6 +228,96 @@ pub async fn form(
         })
         .await?;
     Ok(Json(schema))
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct LabelsRequest {
+    entries: Vec<LabelRequest>,
+    state: Vec<StateLabelRequest>,
+}
+
+/// What the ledger's schema calls references, in entries and in the state, each, all asked at
+/// once: none for those it doesn't name, or if it has no schema.
+#[derive(Serialize)]
+pub struct LabelsResponse {
+    entries: Vec<Option<String>>,
+    state: Vec<Option<String>>,
+}
+
+pub async fn labels(
+    State(state): S,
+    Path(ledger): Path<String>,
+    method: Method,
+    headers: HeaderMap,
+    Json(request): Json<LabelsRequest>,
+) -> Result<Json<LabelsResponse>, ApiError> {
+    caller(&state, &method, &headers)?.reaches(&state, &ledger, false)?;
+    let none = |n: usize| vec![None; n];
+    let (entries, paths) = (request.entries.len(), request.state.len());
+    let labels = state
+        .peer
+        .with_env(&ledger, move |env| {
+            let session = env
+                .schema_session()
+                .map_err(rigatonn_serve::ledgers::run_error)?;
+            let Some(mut session) = session else {
+                return Ok(None);
+            };
+            // what it can't name stays unnamed
+            let entries = (session.labels(&request.entries)).unwrap_or_else(|_| none(entries));
+            let state = (session.state_labels(&request.state)).unwrap_or_else(|_| none(paths));
+            Ok(Some(LabelsResponse { entries, state }))
+        })
+        .await?;
+    Ok(Json(labels.unwrap_or_else(|| LabelsResponse {
+        entries: none(entries),
+        state: none(paths),
+    })))
+}
+
+/// The ledger as the files of its directory (see `rigatonn_write::project`), packed in a
+/// `.tar.gz`: to edit and push with the CLI, here or to a ledger of its own elsewhere.
+pub async fn export(
+    State(state): S,
+    Path(ledger): Path<String>,
+    method: Method,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    dashboard(&state, &method, &headers)?.reaches(&state, &ledger, false)?;
+    let found = state.peer.ledger(&ledger)?;
+    let (files, _) = rigatonn_serve::write::project::export(&found);
+    let name: String = (found.name().to_lowercase().chars())
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let name = match name.trim_matches('-') {
+        "" => "ledger".to_string(),
+        name => name.to_string(),
+    };
+    let packed = tar_gz(&name, &files).map_err(internal)?;
+    let disposition = format!("attachment; filename=\"{name}.tar.gz\"");
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/gzip".to_string()),
+            (header::CONTENT_DISPOSITION, disposition),
+        ],
+        packed,
+    )
+        .into_response())
+}
+
+/// `files` in a directory called `dir`, as a `.tar.gz`.
+fn tar_gz(dir: &str, files: &BTreeMap<String, Vec<u8>>) -> anyhow::Result<Vec<u8>> {
+    let gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    let mut tar = tar::Builder::new(gz);
+    for (name, contents) in files {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(contents.len() as u64);
+        header.set_mode(0o644);
+        header.set_mtime(rigatonn::now_secs());
+        tar.append_data(&mut header, format!("{dir}/{name}"), contents.as_slice())?;
+    }
+    Ok(tar.into_inner()?.finish()?)
 }
 
 /// Takes a ledger out, with everything it holds, and its views.
