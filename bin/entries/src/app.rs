@@ -323,6 +323,15 @@ fn local(secs: u64) -> Option<chrono::DateTime<chrono::Local>> {
     chrono::Local.timestamp_opt(secs as i64, 0).single()
 }
 
+/// The start of the day `secs` is in, where entries go when the time of day isn't kept.
+fn day_start(secs: u64) -> u64 {
+    local(secs)
+        .and_then(|at| at.date_naive().and_hms_opt(0, 0, 0))
+        .and_then(|day| day.and_local_timezone(chrono::Local).earliest())
+        .and_then(|day| u64::try_from(day.timestamp()).ok())
+        .unwrap_or(secs)
+}
+
 /// When an entry happened, as it's edited: a day if it happened sometime that day, or the
 /// minute, or the second.
 fn time_text(time: Time) -> String {
@@ -604,7 +613,21 @@ impl App {
                 let until = self.entry_time(after).and_then(|t| t.until);
                 Change::Insert(d.entry.clone(), after, until)
             }
-            (None, time, _) => Change::Add(d.entry.clone(), time),
+            (None, time, _) => Change::Add(d.entry.clone(), self.kept_time(time)),
+        })
+    }
+
+    /// When a new entry happens, given when it was said to: without times of day, at the start
+    /// of its day (today's if it wasn't said), so that entries of a day go in the order
+    /// they're added.
+    fn kept_time(&self, time: Option<Time>) -> Option<Time> {
+        if self.settings.show_time {
+            return time;
+        }
+        let when = time.map_or_else(rigatonn::now_secs, |t| t.when);
+        Some(Time {
+            when: day_start(when),
+            until: None,
         })
     }
 
@@ -1173,7 +1196,8 @@ impl App {
         if current.is_some_and(|t| time_text(t) == text.trim()) {
             return Ok(None);
         }
-        parse_time(text).map(Some)
+        let time = parse_time(text)?;
+        Ok(self.kept_time(Some(time)).filter(|t| Some(*t) != current))
     }
 
     /// Checks the change being typed, as committing it would.
@@ -2332,7 +2356,7 @@ impl App {
                 changed |= ui
                     .checkbox(
                         &mut settings.show_time,
-                        "Show the time entries happened, not only the day",
+                        "Entries happen at a time of day, not only on a day",
                     )
                     .changed();
             });

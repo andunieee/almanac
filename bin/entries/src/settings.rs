@@ -6,7 +6,8 @@ use serde_json::{Value, json};
 
 #[derive(Default)]
 pub struct Settings {
-    /// whether the gutter shows the time entries happened, or just the day
+    /// whether entries happen at a time of day, which the gutter shows: without it they only
+    /// have a day, and happen at its start in the order they're added
     pub show_time: bool,
     /// where they're kept, which tests go without
     path: Option<PathBuf>,

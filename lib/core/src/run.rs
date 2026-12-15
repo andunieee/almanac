@@ -790,6 +790,23 @@ fn next_id(txn: &impl ReadTxn, lower: &[u8]) -> Result<Option<EntryId>, RunError
     Ok(next)
 }
 
+/// The id of the last entry in second `secs`, if there's one.
+fn last_in(txn: &impl ReadTxn, secs: u64) -> Result<Option<EntryId>, RunError> {
+    let mut last = None;
+    txn.visit(
+        Table::Entries,
+        &order_key(EntryId::first_of(secs)),
+        &mut |key, _| match EntryId::from_bytes(key).filter(|id| id.secs() == secs) {
+            Some(id) => {
+                last = Some(id);
+                ControlFlow::Continue(())
+            }
+            None => ControlFlow::Break(()),
+        },
+    )?;
+    Ok(last)
+}
+
 /// An id right after `after`, in its second, and before `next`: with the next counter and a
 /// random rest, or, when `next` leaves no room there, anything between them.
 fn id_after(after: EntryId, next: Option<EntryId>) -> Option<EntryId> {
@@ -1443,7 +1460,12 @@ impl<S: Store + 'static> RunEnvironment<S> {
             let now = now_secs();
             let id = match at {
                 At::Now => self.clock.next(now),
-                At::When(when) => self.clock.at(when, now),
+                At::When(when) if when == now => self.clock.next(now),
+                // after what happened in that second, which the clock knows nothing about
+                At::When(when) => match last_in(&txn, when)? {
+                    Some(last) => id_after(last, None).unwrap_or_else(|| self.clock.at(when, now)),
+                    None => EntryId::new(when, 0, getrandom::u32().unwrap_or_default() as u16),
+                },
                 At::After(after) => id_after(after, next).ok_or_else(|| {
                     RunError::Rejected(
                         "there's no room for an entry right after that one, in its second".into(),
@@ -2811,6 +2833,17 @@ mod tests {
             .add_after_with_report("d".into(), vec![], a.id, None)
             .unwrap();
         assert!(a.id < d.id && d.id < c.id, "{a:?} {d:?} {c:?}");
+    }
+
+    #[test]
+    fn entries_at_a_past_second_go_in_the_order_added() {
+        let mut env = env(1);
+        let ids: Vec<_> = (0..5)
+            .map(|i| env.add(i.to_string(), vec![], Some(100)).unwrap().id)
+            .collect();
+        assert!(ids.iter().all(|id| id.secs() == 100));
+        assert_eq!(ids[0].counter(), 0);
+        assert!(ids.is_sorted(), "{ids:?}");
     }
 
     #[test]
