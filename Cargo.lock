@@ -8259,6 +8259,7 @@ dependencies = [
 name = "rigatonn_write"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "boa_engine",
  "hypereffect 0.8.0",
  "libc",
@@ -8271,6 +8272,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "toml 0.8.23",
 ]
 
 [[package]]

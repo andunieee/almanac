@@ -9,6 +9,7 @@
 pub mod agent;
 pub mod compile;
 pub mod programs;
+pub mod project;
 #[cfg(target_os = "linux")]
 mod sandbox;
 pub mod script;

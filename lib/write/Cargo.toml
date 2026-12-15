@@ -12,6 +12,7 @@ bundled-sdk = []
 
 [dependencies]
 # runs the scripts that try views out
+anyhow = "1"
 boa_engine = "0.22"
 hypereffect = { workspace = true }
 rand = "0.8"
@@ -21,6 +22,8 @@ rigatonn_llm = { path = "../llm" }
 rigatonn_node = { path = "../node" }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
+# the files of a ledger's directory
+toml = "0.8"
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

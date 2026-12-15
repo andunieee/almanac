@@ -10,10 +10,10 @@ use rigatonn_common::{
     rmp_json,
 };
 use rigatonn_node::{Library, net, reports};
+use rigatonn_write::project;
 use std::io::Write;
 
 mod editable_entry;
-mod project;
 mod text_view;
 mod view;
 use crate::editable_entry::EditableEntry;
@@ -173,6 +173,12 @@ enum Commands {
         #[arg(long)]
         sdk: Option<std::path::PathBuf>,
     },
+    /// as the ledger's leader: offer a member (by its node id) to lead it, which it does once it
+    /// takes over; with no member, take the offer back
+    OfferLead { key: Option<String> },
+    /// take over the ledger, which its leader offers this peer to lead: this peer leads it from
+    /// then on (sync it with the others for them to know)
+    TakeOver,
     /// join a ledger a peer shares with this one (`--ledger`, or the first it shares), and sync
     /// it, once
     Join {
@@ -368,7 +374,7 @@ fn main() -> anyhow::Result<()> {
             dir.file_name()
                 .map_or("ledger".into(), |n| n.to_string_lossy().into_owned())
         });
-        project::init(dir, &title)?;
+        project::write_dir(dir, &project::starting(&title))?;
         writeln!(
             std::io::stderr(),
             "{} is a new ledger's, called {title}: edit its files, and `push` it",
@@ -406,8 +412,17 @@ fn main() -> anyhow::Result<()> {
             .clone()
             .or_else(|| std::env::var_os("RIGATONN_WASM_SDK").map(Into::into))
             .unwrap_or_else(|| cli.dir.join("wasm-sdk"));
-        match project::push(&library, &cli.name(), dir, &sdk)? {
-            project::Pushed::Founded(id) => writeln!(std::io::stderr(), "founded ledger {id}")?,
+        let files = project::read_dir(dir)?;
+        let runtime = tokio::runtime::Runtime::new()?;
+        let pushed = runtime
+            .block_on(project::push(&library, &cli.name(), &files, &sdk))
+            .map_err(anyhow::Error::msg)?;
+        match pushed {
+            project::Pushed::Founded(id, meta) => {
+                // from now on, it updates it
+                std::fs::write(dir.join(project::LEDGER_FILE), meta)?;
+                writeln!(std::io::stderr(), "founded ledger {id}")?
+            }
             project::Pushed::Updated(report) => print_report(&report)?,
             project::Pushed::Unchanged => writeln!(std::io::stderr(), "it's as it says already")?,
         }
@@ -422,7 +437,8 @@ fn main() -> anyhow::Result<()> {
     }
     let ledger = pick(&cli, &library)?;
     if let Commands::Export { dir } = &cli.command {
-        let missing = project::export(&ledger, dir)?;
+        let (files, missing) = project::export(&ledger);
+        project::write_dir(dir, &files)?;
         for file in missing {
             writeln!(
                 std::io::stderr(),
@@ -435,6 +451,23 @@ fn main() -> anyhow::Result<()> {
         Commands::Rule { rule } => {
             Rule::check(&rule).map_err(|e| anyhow!("the rule doesn't compile: {e}"))?;
             print_report(&library.reconfigure(&ledger.id, |c| c.rule = rule, Modules::new())?)?;
+            return Ok(());
+        }
+        Commands::OfferLead { key } => {
+            let to = match key {
+                Some(key) => Some(*key.parse::<iroh::PublicKey>()?.as_bytes()),
+                None => None,
+            };
+            library.reconfigure(&ledger.id, |c| c.offered_to = to, Modules::new())?;
+            return Ok(());
+        }
+        Commands::TakeOver => {
+            print_report(&library.take_over(&ledger.id)?)?;
+            writeln!(
+                std::io::stderr(),
+                "this peer leads {} now: sync it with the others",
+                ledger.id
+            )?;
             return Ok(());
         }
         Commands::Member { key, name } => {
@@ -511,6 +544,8 @@ fn main() -> anyhow::Result<()> {
         | Commands::Sync { .. }
         | Commands::Join { .. }
         | Commands::Rule { .. }
+        | Commands::OfferLead { .. }
+        | Commands::TakeOver
         | Commands::Member { .. }
         | Commands::SetView { .. }
         | Commands::SetReport { .. }

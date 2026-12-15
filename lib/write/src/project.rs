@@ -1,0 +1,419 @@
+//! A ledger as the files of a directory, to edit by hand and push to a ledger, founding it the
+//! first time, without the admin app; or to take a ledger elsewhere (out of a service, home):
+//!
+//! - `ledger.toml`: its name, its members (by their keys, in hex), and once it's founded (or
+//!   exported), its `id`;
+//! - `rule.cel`: the CEL expression that says who may write what (see [`rigatonn::Rule`]);
+//! - `dictation.toml`: the models of providers the apps take dictation with, if they do;
+//! - its programs, by file name (see [`Program`]): `state`, `schema`, `view_<name>` and
+//!   `report_<name>`, each either `.rs`, its source, compiled when it's pushed, or `.wasm`, built
+//!   elsewhere.
+//!
+//! The files are kept in memory, by name ([`Dir`]): the CLI reads and writes them in a
+//! directory, a service hands them out to download.
+
+use crate::{
+    LedgerStore,
+    programs::{self, Files, Program},
+};
+use rigatonn::{
+    ApplyReport, Config, DEFAULT_RULE, Dictation, LedgerId, Member, ModuleHash, Modules, Rule,
+};
+use rigatonn_common::{
+    ai::{Account, Wire},
+    entry::{from_hex, to_hex},
+};
+use rigatonn_node::{Ledger, Library};
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, path::Path};
+
+/// A ledger's directory, as its files, by name.
+pub type Dir = BTreeMap<String, Vec<u8>>;
+
+pub const LEDGER_FILE: &str = "ledger.toml";
+pub const RULE_FILE: &str = "rule.cel";
+pub const DICTATION_FILE: &str = "dictation.toml";
+
+const LEDGER_HEADER: &str = "\
+# The ledger this directory is of. `rigatonn push` founds it the first time, and writes its id
+# here; from then on it updates it, as its leader. Members are by their keys (node ids), in hex.
+";
+
+const DICTATION_TEMPLATE: &str = "\
+# The models the apps take dictation with, from accounts with their providers. Their keys go to
+# every member of the ledger, who may keep them. Leave this file without tables for none.
+#
+# [chat]                        # puts what's said into a view
+# provider = \"openai\"
+# base_url = \"https://api.openai.com/v1\"
+# wire = \"openai\"               # or \"anthropic\"
+# api_key = \"...\"
+# model = \"...\"
+#
+# [speech]                      # turns what's said into text; without it, dictation is typed
+# provider = \"openai\"
+# base_url = \"https://api.openai.com/v1\"
+# wire = \"openai\"
+# api_key = \"...\"
+# model = \"...\"
+";
+
+/// What `ledger.toml` says.
+#[derive(Default, Serialize, Deserialize)]
+struct Meta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
+    name: String,
+    #[serde(default)]
+    members: Vec<MemberFile>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct MemberFile {
+    /// its key, its node id, in hex
+    key: String,
+    #[serde(default)]
+    name: String,
+}
+
+/// What `dictation.toml` says.
+#[derive(Serialize, Deserialize)]
+struct DictationFile {
+    chat: AccountFile,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    speech: Option<AccountFile>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct AccountFile {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    name: String,
+    /// the preset it's of
+    #[serde(default)]
+    provider: String,
+    base_url: String,
+    wire: Wire,
+    api_key: String,
+    model: String,
+}
+
+impl AccountFile {
+    fn of(account: &Account) -> Self {
+        AccountFile {
+            name: account.name.clone(),
+            provider: account.preset.clone(),
+            base_url: account.base_url.clone(),
+            wire: account.wire,
+            api_key: account.api_key.clone(),
+            model: account.model.clone(),
+        }
+    }
+
+    fn account(self) -> Account {
+        Account {
+            id: String::new(),
+            name: self.name,
+            preset: self.provider,
+            base_url: self.base_url,
+            wire: self.wire,
+            api_key: self.api_key,
+            model: self.model,
+        }
+    }
+}
+
+/// A ledger's directory, as it's read.
+struct Project {
+    meta: Meta,
+    rule: String,
+    dictation: Option<Dictation>,
+    /// the programs' sources
+    files: Files,
+    /// the programs built elsewhere, by the file their source would have
+    prebuilt: BTreeMap<String, Vec<u8>>,
+}
+
+/// The files of a new ledger called `name`: its programs from templates, the default rule, and
+/// no dictation.
+pub fn starting(name: &str) -> Dir {
+    let mut dir: Dir = (programs::starting_files().into_iter())
+        .map(|(file, text)| (file, text.into_bytes()))
+        .collect();
+    let meta = Meta {
+        name: name.trim().to_string(),
+        ..Meta::default()
+    };
+    dir.insert(LEDGER_FILE.into(), meta_file(&meta));
+    dir.insert(RULE_FILE.into(), format!("{DEFAULT_RULE}\n").into_bytes());
+    dir.insert(DICTATION_FILE.into(), DICTATION_TEMPLATE.into());
+    dir
+}
+
+/// The files of what `ledger` is made of, to edit and push: its config, and its programs, as
+/// their sources where its config keeps them, or else as they're built. Also the programs it
+/// couldn't have, which this peer hasn't fetched yet.
+pub fn export<S: LedgerStore>(ledger: &Ledger<S>) -> (Dir, Vec<String>) {
+    let (config, modules) = (ledger.config(), ledger.modules());
+    let sources = programs::published(&config, &modules);
+    let mut dir = Dir::new();
+    let mut missing = Vec::new();
+    let mut running = vec![(Program::State, config.state)];
+    running.extend(config.schema.map(|hash| (Program::Schema, hash)));
+    running.extend((config.views.iter()).map(|m| (Program::View(m.name.clone()), m.module)));
+    running.extend((config.reports.iter()).map(|m| (Program::Report(m.name.clone()), m.module)));
+    for (program, hash) in running {
+        let file = program.file();
+        if sources.contains_key(&file) {
+            continue;
+        }
+        let built = file.replace(".rs", ".wasm");
+        match modules.get(&hash) {
+            Some(wasm) => {
+                dir.insert(built, wasm.clone());
+            }
+            None => missing.push(built),
+        }
+    }
+    for (file, text) in sources {
+        dir.insert(file, text.into_bytes());
+    }
+    let members = (config.members.iter())
+        .map(|m| MemberFile {
+            key: to_hex(&m.key),
+            name: m.name.clone(),
+        })
+        .collect();
+    let meta = Meta {
+        id: Some(ledger.id.to_string()),
+        name: config.name.clone(),
+        members,
+    };
+    dir.insert(LEDGER_FILE.into(), meta_file(&meta));
+    let rule = format!("{}\n", config.rule.trim_end());
+    dir.insert(RULE_FILE.into(), rule.into_bytes());
+    let dictation = match &config.dictation {
+        Some(dictation) => {
+            let file = DictationFile {
+                chat: AccountFile::of(&dictation.chat),
+                speech: dictation.speech.as_ref().map(AccountFile::of),
+            };
+            toml::to_string_pretty(&file)
+                .unwrap_or_default()
+                .into_bytes()
+        }
+        None => DICTATION_TEMPLATE.into(),
+    };
+    dir.insert(DICTATION_FILE.into(), dictation);
+    (dir, missing)
+}
+
+/// What came of pushing a directory.
+pub enum Pushed {
+    /// a ledger founded with it, and its `ledger.toml` as it is now, with its id
+    Founded(LedgerId, Vec<u8>),
+    Updated(ApplyReport),
+    Unchanged,
+}
+
+/// Makes the ledger `dir` is of what it says, compiling its sources with the wasm SDK in `sdk`:
+/// founds it, which `me` leads, if its `ledger.toml` has no id yet, or else updates it, which
+/// this peer must lead.
+pub async fn push<S: LedgerStore>(
+    library: &Library<S>,
+    me: &str,
+    dir: &Dir,
+    sdk: &Path,
+) -> Result<Pushed, String> {
+    let project = read(dir)?;
+    if project.meta.name.trim().is_empty() {
+        return Err(format!("{LEDGER_FILE} gives the ledger no name"));
+    }
+    if !project.files.is_empty() && !crate::compile::available(sdk) {
+        return Err(format!(
+            "there's no wasm SDK to compile the sources with in {}: build one with `just \
+             wasm-sdk`, say where it is, or give the programs built, as .wasm",
+            sdk.display()
+        ));
+    }
+    let publish = async |config: &Config, built: &Modules| {
+        programs::publish_with(&project.files, &project.prebuilt, config, built, sdk).await
+    };
+    let fail = |e: anyhow::Error| format!("{e:#}");
+    let Some(id) = &project.meta.id else {
+        // as it'd be founded by anybody, with no programs yet, which they're all compiled for
+        let nobody = Member {
+            key: [0; 32],
+            name: String::new(),
+        };
+        let first = Config::first(nobody, &project.meta.name, ModuleHash::of(b""));
+        let publication = (publish(&first, &Modules::new()).await?)
+            .ok_or("there are no programs to found it with")?;
+        let mut modules = publication.modules;
+        let published = publication.config;
+        let state = (modules.remove(&published.state)).ok_or("the state module wasn't built")?;
+        let ledger = library
+            .found_with(&project.meta.name, me, state, modules, |c| {
+                c.views = published.views;
+                c.reports = published.reports;
+                c.schema = published.schema;
+                c.sources = published.sources;
+                c.rule = project.rule.clone();
+                c.dictation = project.dictation.clone();
+                c.members = members(&project.meta, c);
+            })
+            .map_err(fail)?;
+        let mut meta = project.meta;
+        meta.id = Some(ledger.id.to_string());
+        return Ok(Pushed::Founded(ledger.id, meta_file(&meta)));
+    };
+    let id: LedgerId =
+        (id.parse()).map_err(|_| format!("{LEDGER_FILE} has an id that isn't a ledger's: {id}"))?;
+    let ledger = library.get(&id).ok_or_else(|| {
+        format!(
+            "ledger {id} isn't here: join it, or take its id out of {LEDGER_FILE} to found \
+             another"
+        )
+    })?;
+    if !ledger.env().leads() {
+        return Err(format!(
+            "this peer doesn't lead ledger {id}: only its leader changes it"
+        ));
+    }
+    let config = ledger.config();
+    let (mut next, modules) = match publish(&config, &ledger.modules()).await? {
+        Some(publication) => (publication.config, publication.modules),
+        None => (config.clone(), Modules::new()),
+    };
+    next.name = project.meta.name.trim().to_string();
+    next.rule = project.rule.clone();
+    next.dictation = project.dictation.clone();
+    next.members = members(&project.meta, &next);
+    if next == config {
+        return Ok(Pushed::Unchanged);
+    }
+    // the version is the next one's, whatever this says
+    let report = library
+        .reconfigure(&id, move |c| *c = next, modules)
+        .map_err(fail)?;
+    Ok(Pushed::Updated(report))
+}
+
+/// The members `meta` names (whose keys were checked as it was read), and the leader of
+/// `config` first if it doesn't name it.
+fn members(meta: &Meta, config: &Config) -> Vec<Member> {
+    let mut members: Vec<Member> = (meta.members.iter())
+        .filter_map(|m| {
+            Some(Member {
+                key: parse_key(&m.key)?,
+                name: m.name.trim().to_string(),
+            })
+        })
+        .collect();
+    if !members.iter().any(|m| m.key == config.leader) {
+        let leader = (config.members.iter())
+            .find(|m| m.key == config.leader)
+            .cloned()
+            .unwrap_or(Member {
+                key: config.leader,
+                name: String::new(),
+            });
+        members.insert(0, leader);
+    }
+    members
+}
+
+fn read(dir: &Dir) -> Result<Project, String> {
+    let text = |file: &str| -> Result<Option<String>, String> {
+        (dir.get(file))
+            .map(|bytes| String::from_utf8(bytes.clone()).map_err(|_| format!("{file} isn't text")))
+            .transpose()
+    };
+    let meta = text(LEDGER_FILE)?.ok_or(format!("there's no {LEDGER_FILE}"))?;
+    let meta: Meta =
+        toml::from_str(&meta).map_err(|e| format!("{LEDGER_FILE} isn't as it should be: {e}"))?;
+    if let Some(member) = meta.members.iter().find(|m| parse_key(&m.key).is_none()) {
+        return Err(format!(
+            "{LEDGER_FILE} has a member whose key isn't one: {}",
+            member.key
+        ));
+    }
+    let rule = text(RULE_FILE)?.map_or(DEFAULT_RULE.to_string(), |r| r.trim().to_string());
+    Rule::check(&rule).map_err(|e| format!("{RULE_FILE} doesn't compile: {e}"))?;
+    let dictation = match text(DICTATION_FILE)? {
+        None => None,
+        Some(text) => {
+            let wrong = |e: toml::de::Error| format!("{DICTATION_FILE} isn't as it should be: {e}");
+            let table: toml::Table = toml::from_str(&text).map_err(wrong)?;
+            if table.is_empty() {
+                None
+            } else {
+                let file: DictationFile = table.try_into().map_err(wrong)?;
+                Some(Dictation {
+                    chat: file.chat.account(),
+                    speech: file.speech.map(AccountFile::account),
+                })
+            }
+        }
+    };
+    let (mut files, mut prebuilt) = (Files::new(), BTreeMap::new());
+    for (name, bytes) in dir {
+        if name.ends_with(".rs") {
+            Program::of_file(name)?;
+            files.insert(name.clone(), text(name)?.unwrap_or_default());
+        } else if let Some(stem) = name.strip_suffix(".wasm") {
+            let file = format!("{stem}.rs");
+            Program::of_file(&file).map_err(|e| format!("{name}: {e}"))?;
+            prebuilt.insert(file, bytes.clone());
+        }
+    }
+    Ok(Project {
+        meta,
+        rule,
+        dictation,
+        files,
+        prebuilt,
+    })
+}
+
+fn meta_file(meta: &Meta) -> Vec<u8> {
+    let toml = toml::to_string_pretty(meta).unwrap_or_default();
+    format!("{LEDGER_HEADER}\n{toml}").into_bytes()
+}
+
+fn parse_key(hex: &str) -> Option<[u8; 32]> {
+    from_hex(hex.trim())?.try_into().ok()
+}
+
+/// Reads the files of a ledger's directory: those it's made of, by their names.
+pub fn read_dir(path: &Path) -> std::io::Result<Dir> {
+    let mut dir = Dir::new();
+    for entry in std::fs::read_dir(path)? {
+        let path = entry?.path();
+        let Some(name) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+            continue;
+        };
+        let ours = [LEDGER_FILE, RULE_FILE, DICTATION_FILE].contains(&name.as_str())
+            || name.ends_with(".rs")
+            || name.ends_with(".wasm");
+        if ours && path.is_file() {
+            dir.insert(name, std::fs::read(&path)?);
+        }
+    }
+    Ok(dir)
+}
+
+/// Writes the files of a ledger's directory in `path`, which must be new or empty, not to mix
+/// them with what was there.
+pub fn write_dir(path: &Path, dir: &Dir) -> std::io::Result<()> {
+    std::fs::create_dir_all(path)?;
+    if std::fs::read_dir(path)?.next().is_some() {
+        return Err(std::io::Error::other(format!(
+            "{} isn't empty",
+            path.display()
+        )));
+    }
+    for (name, contents) in dir {
+        std::fs::write(path.join(name), contents)?;
+    }
+    Ok(())
+}
