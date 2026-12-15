@@ -1,5 +1,5 @@
-//! The landing page: what the service is, how it works, the state modules to start from, and
-//! what it costs.
+//! The landing page: what the service is for, what it does, what people build with it, how it
+//! works, and what it costs.
 
 use crate::{api, dollars};
 use leptos::prelude::*;
@@ -14,6 +14,7 @@ pub fn Landing() -> impl IntoView {
         <header class="topbar">
             <a class="brand" href="/">"rigatonn"<span>" hosted"</span></a>
             <nav>
+                <a href="#uses">"Use cases"</a>
                 <a href="#how">"How it works"</a>
                 <a href="#pricing">"Pricing"</a>
                 <a href="#api">"API"</a>
@@ -29,74 +30,114 @@ pub fn Landing() -> impl IntoView {
         </header>
         <main class="landing">
             <section class="hero">
-                <h1>"Ledgers that compute, kept for you."</h1>
+                <h1>"Build a system you can't find software for."</h1>
+                <p class="tagline">"Build the database that builds your business."</p>
                 <p class="lead">
-                    "A Rigatonn ledger is a log of signed entries its members share, and "
-                    "state modules that turn them into a state everyone agrees on. This service is "
-                    "a peer that holds your ledgers, runs their state modules and syncs them with your "
-                    "apps, around the clock."
+                    "Your records are kept as they happened, and you decide what they mean: "
+                    "how they're processed, how they're entered and how they're shown. When your "
+                    "business changes, the system changes with it, and nothing you've recorded is lost."
                 </p>
                 <p class="actions">
-                    <a class="button big" href="/signup">"Make a ledger"</a>
-                    <a class="button big plain" href="#how">"See how"</a>
+                    <a class="button big" href="/signup">"Start building"</a>
+                    <a class="button big plain" href="#uses">"See what people build"</a>
                 </p>
             </section>
 
             <section class="features">
                 <article>
-                    <h3>"State modules in Rust"</h3>
+                    <h3>"Customizable"</h3>
                     <p>
-                        "Start from a template or paste your own source, then write its views "
-                        "and reports with a model that edits the files beside you and compiles "
-                        "them before you publish."
+                        "Full control over how your data is processed and displayed. Describe what "
+                        "you need, and a model writes it with you, to run exactly your way."
                     </p>
                 </article>
                 <article>
-                    <h3>"A peer, not a silo"</h3>
+                    <h3>"Never lose your data"</h3>
                     <p>
-                        "Every member keeps a full copy and checks every signature. The service is "
-                        "one more member: always on, so your apps sync even when they're apart."
+                        "Everything you record is saved forever. What changes is how it's "
+                        "interpreted: fix a rule or add a report, and your whole history follows."
                     </p>
                 </article>
                 <article>
-                    <h3>"Views and an API"</h3>
+                    <h3>"Data entry made easy"</h3>
                     <p>
-                        "Publish what a ledger holds as pages anyone (or anyone with the link) "
-                        "can open, and reach your ledgers over HTTP with keys you scope."
+                        "Forms that know your fields, dates and records, on the computer or on the "
+                        "phone, typed or dictated."
                     </p>
                 </article>
+                <article>
+                    <h3>"See it any way you want"</h3>
+                    <p>
+                        "Tables, summaries, reports and pages to share: as many views of the same "
+                        "data as you need, made when you need them."
+                    </p>
+                </article>
+                <article>
+                    <h3>"Local, cloud, or both"</h3>
+                    <p>
+                        "Run it on your own computers, here in the cloud, or both at once, kept in "
+                        "sync. Take it home any time, and keep it running there at no cost."
+                    </p>
+                </article>
+                <article>
+                    <h3>"Future-proof data"</h3>
+                    <p>
+                        "Your records and your programs are yours, in open files you can export, "
+                        "keep and run anywhere, long after you started."
+                    </p>
+                </article>
+            </section>
+
+            <section id="uses" class="uses">
+                <h2>"Real-world enterprise applications"</h2>
+                <p class="muted">"Systems that start from a template and grow into exactly what a business needs:"</p>
+                <div class="cards">
+                    <article class="card">
+                        <h3>"Tenant control"</h3>
+                        <p class="muted">"Buildings, units, leases, tenants, rents and repairs, for real-estate management."</p>
+                    </article>
+                    <article class="card">
+                        <h3>"Cattle ranching"</h3>
+                        <p class="muted">"Every animal's events, from birth to sale, with the products and the profits they bring."</p>
+                    </article>
+                    <article class="card">
+                        <h3>"Veterinary clinics"</h3>
+                        <p class="muted">"Customers and their animals: what has this dog been through, and what's due next."</p>
+                    </article>
+                    <article class="card">
+                        <h3>"Agencies"</h3>
+                        <p class="muted">"Many projects at once: the time spent and the work done on each, by whom, and what each one earns."</p>
+                    </article>
+                    <article class="card">
+                        <h3>"Custom jewelry"</h3>
+                        <p class="muted">"Each piece as a project, from the first sketch to delivery, and every customer's history with you."</p>
+                    </article>
+                    <article class="card">
+                        <h3>"Dental clinics"</h3>
+                        <p class="muted">"Patients, dentists, treatments, sessions and payments, each linked to all the others."</p>
+                    </article>
+                </div>
             </section>
 
             <section id="how" class="how">
                 <h2>"How it works"</h2>
                 <ol>
                     <li>
-                        <strong>"Make a ledger."</strong>
-                        " Pick the state module it runs: every entry goes through it, in the order "
-                        "events happened, and builds its state."
+                        <strong>"Start from a template."</strong>
+                        " Or describe your business, and build its system with a model that writes "
+                        "the programs beside you."
                     </li>
                     <li>
-                        <strong>"Add entries."</strong>
-                        " From the dashboard, the API, or the Rigatonn apps once you make them "
-                        "members. A state module skips what's wrong, so the state stays right."
+                        <strong>"Record what happens."</strong>
+                        " From the dashboard, the apps, or the API. Every record is kept, signed, "
+                        "on every computer that shares it."
                     </li>
                     <li>
-                        <strong>"Read the state."</strong>
-                        " Browse it here, query it over HTTP, or publish a view of it."
+                        <strong>"See what it means."</strong>
+                        " Browse it, report on it, publish views of it, and change how it's read "
+                        "whenever you need to."
                     </li>
                 </ol>
-            </section>
-
-            <section class="templates">
-                <h2>"State modules to start from"</h2>
-                <div class="cards">
-                    {move || info().map(|info| info.templates.into_iter().map(|t| view! {
-                        <article class="card">
-                            <h3>{t.name}</h3>
-                            <p class="muted">{t.description}</p>
-                        </article>
-                    }).collect_view())}
-                </div>
             </section>
 
             <section id="pricing" class="pricing">
