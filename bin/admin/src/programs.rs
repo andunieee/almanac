@@ -1,5 +1,5 @@
 //! A ledger's programs: their files on one side, the one picked in an editor, and the
-//! conversation with the model beside them (see [`crate::chat`]). What's typed is kept as it's
+//! conversation with the agent beside them (see [`crate::chat`]). What's typed is kept as it's
 //! typed; publishing compiles what changed and has every member run it.
 //!
 //! Narrower, the files go above the editor, in a row; narrower still, the editor and the
@@ -140,7 +140,7 @@ impl Component for ProgramsScreen {
                                 .on_press(move |()| chatting.set(false)),
                         )
                         .child(
-                            Btn::new("Model")
+                            Btn::new("Agent")
                                 .kind(if chatting() {
                                     BtnKind::Filled
                                 } else {
