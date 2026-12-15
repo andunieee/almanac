@@ -19,7 +19,7 @@ use wasmtime::{Caller, Engine, Linker, Module, StoreLimits, StoreLimitsBuilder};
 pub const DEFAULT_REPORT_FUEL: u64 = 10_000_000_000;
 
 /// Where a report reads from.
-pub trait ReportSource: Send + 'static {
+pub trait ReportSource: 'static {
     /// The rows of the ledger's state under the encoded key `prefix`, with keys relative to
     /// it.
     fn state(&self, prefix: &[u8]) -> anyhow::Result<Vec<Row>>;

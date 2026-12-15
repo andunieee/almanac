@@ -17,16 +17,18 @@ use hypereffect::component::{AttrType, Component};
 use hypereffect::{Map, RendererMessage, Value};
 use rigatonn::{
     ApplyReport, Author, Config, LedgerId, Lineage, Member, ModuleHash, Modules, OverlayStore,
-    Query, RunEnvironment, ViewOutput, ViewSession,
+    Query, ReportSource, Row, RunEnvironment, ViewOutput, ViewSession,
 };
 use rigatonn_common::{
     entry::{Entry, EntryId, PeerPrefix},
+    report::EntriesQuery,
     rmp_json,
     view::{EntryOutcome, EntryRequest, EntryResult},
 };
 use rigatonn_node::Ledger;
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
+use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
 /// The most entries made up a simulation starts with: the first ones, when there are more.
@@ -297,6 +299,43 @@ impl Simulation {
         let output = view.session.hello(signals);
         view.play(self, output)?;
         Ok(view)
+    }
+}
+
+/// A simulation reports read, as it is: its state, and its entries. One simulation can be
+/// read by several reports, one after the other.
+#[derive(Clone)]
+pub struct ReadBy(pub Rc<Simulation>);
+
+impl ReportSource for ReadBy {
+    fn state(&self, prefix: &[u8]) -> anyhow::Result<Vec<Row>> {
+        self.0.env.state_rows(prefix)
+    }
+
+    fn entries(&self, query: &EntriesQuery) -> anyhow::Result<Vec<Entry>> {
+        let mut entries: Vec<Entry> = self
+            .0
+            .env
+            .entries(Query::ByTime {
+                since: query.since,
+                until: query.until,
+                limit: None,
+            })?
+            .into_iter()
+            .filter(|e| query.kinds.is_empty() || query.kinds.contains(&e.kind))
+            .map(|mut e| {
+                e.signature = None;
+                e
+            })
+            .collect();
+        if let Some(limit) = query.limit {
+            if query.since.is_some() {
+                entries.truncate(limit);
+            } else {
+                entries.drain(..entries.len().saturating_sub(limit));
+            }
+        }
+        Ok(entries)
     }
 }
 

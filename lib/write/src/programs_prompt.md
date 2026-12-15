@@ -32,12 +32,16 @@ You work on the files directly, and the leader sees each change as you make it:
 - `compile`: compiles one file, saying what rustc says if it doesn't compile;
 - `try_view`: uses a view as it is in the files on a simulation of the ledger, with a script,
   and says what it shows and what happened (nothing reaches the ledger);
+- `try_report`: runs a report as it is in the files on a simulation of the ledger, with some
+  parameters, and says what it asks for and the file it made (its text, if it's text);
 - `read_state`, `list_entries`: what the ledger holds now, when it has entries.
 
 Read the files before changing them: they may have changed since you last did. Compile every file
 you change, and fix what rustc says until it compiles. Try every view you write or change with
 `try_view`: look at what it shows, use its controls, and check the entries it adds and what the
-state becomes, and fix what's wrong. A view, a report and the schema only read
+state becomes, and fix what's wrong. Try every report you write or change with `try_report`: with
+no parameters (the defaults, as people first see it), with others they'd pick, and with values
+it should refuse; read the file it makes, and fix what's wrong. A view, a report and the schema only read
 the state: keep them in step with what `state.rs` writes, and the schema with the entries it
 takes. When you're done, say in a sentence or two what you changed; the leader publishes it. Ask
 when what's wanted isn't clear rather than guessing.
@@ -248,26 +252,70 @@ labels.
 
 ## A report
 
+A report exports two functions, through `report_app!`: `params()`, the parameters it takes,
+which the apps ask for in a form and servers in the query string, and `report(params)`, the file
+it makes from their values. Neither gets a request or answers one: no paths, headers or links.
+
 ```rust
-use rigatonn_common::{key::KeyPart, key_path, value};
+use rigatonn_common::{key::KeyPart, key_path};
 use rigatonn_wasm_shared::{
-    StateError, state_get,
-    report::{EntriesQuery, Param, Params, Report, ReportFile, entries, escape_html},
-    report_app,
+    report::{Param, Params, Report, ReportFile, escape_html},
+    report_app, state_get,
 };
+use std::collections::BTreeMap;
 
 struct LedgerReport;
 
 report_app!(LedgerReport);
 
+/// what the state module keeps of each month: its total, by category
+fn months() -> BTreeMap<String, BTreeMap<String, i64>> {
+    state_get(key_path!("months")).unwrap_or_default()
+}
+
 impl Report for LedgerReport {
     /// the parameters it takes, which the apps and servers ask for
     fn params() -> Vec<Param> {
-        vec![Param::month("month").label("Month").required()]
+        let months = months();
+        // the months there are, newest first, the latest picked unless another is
+        let mut month = Param::choice("month", months.keys().rev().cloned())
+            .label("Month")
+            .required();
+        if let Some(latest) = months.keys().next_back() {
+            month = month.default(latest.clone());
+        }
+        vec![
+            month,
+            Param::choice("format", [("html", "A page"), ("csv", "CSV")])
+                .label("Format")
+                .default("html"),
+        ]
     }
 
     /// the file it makes from their values, or why it can't
-    fn report(params: &Params) -> Result<ReportFile, String> { /* … */ }
+    fn report(params: &Params) -> Result<ReportFile, String> {
+        let month = params.get("month").unwrap_or_default();
+        let totals = months()
+            .remove(month)
+            .ok_or(format!("There's nothing in {month}."))?;
+        let name = format!("expenses-{month}");
+        if params.get("format") == Some("csv") {
+            let csv: String = totals.iter().map(|(c, n)| format!("{c},{n}\n")).collect();
+            return Ok(ReportFile::csv(&name, format!("category,total\n{csv}")));
+        }
+        let rows: String = totals
+            .iter()
+            .map(|(c, n)| format!("<tr><td>{}</td><td>{n}</td></tr>", escape_html(c)))
+            .collect();
+        Ok(ReportFile::html(
+            &name,
+            format!(
+                "<!doctype html><meta charset=utf-8>\
+                 <meta name=viewport content='width=device-width, initial-scale=1'>\
+                 <title>{month}</title><h1>{month}</h1><table>{rows}</table>"
+            ),
+        ))
+    }
 }
 ```
 

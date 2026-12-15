@@ -11,14 +11,16 @@ use crate::{
     compile_source, first_error,
     llm::{Call, Tool},
     read, read_step, reading_tools,
-    simulation::{Programs, Simulation, TryEntry},
+    simulation::{Programs, ReadBy, Simulation, TryEntry},
 };
-use rigatonn::{Config, ModuleHash, Modules, Role, Source};
+use rigatonn::{Config, ModuleHash, Modules, ReportError, ReportHost, Role, Source};
+use rigatonn_common::report::{Param, Params, ReportFile};
 use rigatonn_node::Ledger;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
+    rc::Rc,
     sync::{Arc, Mutex},
 };
 
@@ -39,6 +41,20 @@ const TRY_VIEW: &str = "Tries a view out as it is in the files now, on a simulat
     value)`, `action(name, payload?, signals?)`, `state(path?)`, `entries(limit?)` (the newest, \
     20 unless `limit` says), `addEntry(kind, \
     values?, when?)` (as another member would) and `assert(condition, message?)`.";
+
+/// The most of a file `try_report` shows.
+const MAX_SHOWN: usize = 24 * 1024;
+/// The most of a parameter's choices `try_report` lists.
+const MAX_CHOICES: usize = 12;
+
+/// What `try_report` says it does.
+const TRY_REPORT: &str = "Tries a report out as it is in the files now, on a simulation of the \
+    ledger as it is (or one with only `entries`), with the files' state.rs, compiled: a state.rs \
+    other than the published one runs over all of the ledger's entries first. It says what the \
+    report's params() asks for, then runs report() with `params` (and the defaults of those not \
+    given), as the apps and servers would, and says what came of it: the file's name, type and \
+    size, and what's in it if it's text (a page's HTML, a CSV), or why the report refused or \
+    failed. Nothing done there reaches the ledger.";
 
 /// What the sources are written in, as configs tag them.
 pub const LANGUAGE: &str = "rust";
@@ -408,21 +424,8 @@ impl<S: LedgerStore> Bench<S> {
         Ok(wasm)
     }
 
-    /// Runs `script` against the view `view` of a simulation of the ledger, with what its files
-    /// have now: on `entries` if they're given, on the ledger's otherwise (none if there's no
-    /// ledger yet).
-    async fn try_view(
-        &mut self,
-        view: &str,
-        script: &str,
-        entries: Option<Vec<TryEntry>>,
-    ) -> Result<String, String> {
-        let name = view
-            .strip_prefix("view_")
-            .unwrap_or(view)
-            .trim_end_matches(".rs")
-            .to_string();
-        let file = Program::View(name.clone()).file();
+    /// The files' state module and schema, compiled, with `views`' files.
+    async fn programs(&mut self, views: &[String]) -> Result<Programs, String> {
         let failing = |file: &str, err: String| format!("{file} doesn't compile:\n{err}");
         let state = self
             .build("state.rs")
@@ -437,12 +440,30 @@ impl<S: LedgerStore> Bench<S> {
             ),
             false => None,
         };
-        let wasm = self.build(&file).await.map_err(|e| failing(&file, e))?;
-        let programs = Programs {
+        let mut built = Vec::new();
+        for name in views {
+            let file = Program::View(name.clone()).file();
+            let wasm = self.build(&file).await.map_err(|e| failing(&file, e))?;
+            built.push((name.clone(), wasm));
+        }
+        Ok(Programs {
             state,
             schema,
-            views: vec![(name.clone(), wasm)],
-        };
+            views: built,
+        })
+    }
+
+    /// Runs `script` against the view `view` of a simulation of the ledger, with what its files
+    /// have now: on `entries` if they're given, on the ledger's otherwise (none if there's no
+    /// ledger yet).
+    async fn try_view(
+        &mut self,
+        view: &str,
+        script: &str,
+        entries: Option<Vec<TryEntry>>,
+    ) -> Result<String, String> {
+        let name = named_as(view, "view_");
+        let programs = self.programs(std::slice::from_ref(&name)).await?;
         let script = match script.trim() {
             "" => "printTree();".to_string(),
             script => script.to_string(),
@@ -450,30 +471,7 @@ impl<S: LedgerStore> Bench<S> {
         let ledger = self.ledger.clone();
         let burned = self.burned.clone();
         blocking(move || {
-            let (mut simulation, mut report) = match (entries, &ledger) {
-                (Some(entries), _) => made_up(&programs, &entries)?,
-                (None, Some(ledger)) => {
-                    let (simulation, replayed) = Simulation::of_ledger(&programs, ledger)?;
-                    let report = match replayed {
-                        None => "A simulation of the ledger as it is, with its state.".to_string(),
-                        Some(replayed) => format!(
-                            "A simulation of the ledger, the files' state.rs run over its {} \
-                             entries{}.",
-                            replayed.applied,
-                            skips(
-                                replayed.failed.len(),
-                                replayed.failed.first().map(|(_, why)| why.as_str()),
-                                replayed
-                                    .halted
-                                    .as_ref()
-                                    .map(|(id, why)| (id.to_string(), why)),
-                            )
-                        ),
-                    };
-                    (simulation, report)
-                }
-                (None, None) => made_up(&programs, &[])?,
-            };
+            let (mut simulation, mut report) = simulate(&programs, entries, ledger.as_deref())?;
             report.push('\n');
             let opened = simulation.open_view(&name, &serde_json::Map::new());
             let ran = opened.map(|view| crate::script::run(simulation, view, &script));
@@ -489,6 +487,71 @@ impl<S: LedgerStore> Bench<S> {
             match ran.error {
                 Some(_) => Err(report),
                 None => Ok(report),
+            }
+        })
+        .await
+    }
+
+    /// Makes the file the report `report` makes from `given` (with the defaults of those not
+    /// given) on a simulation of the ledger, with what its files have now: on `entries` if
+    /// they're given, on the ledger's otherwise.
+    async fn try_report(
+        &mut self,
+        report: &str,
+        given: Params,
+        entries: Option<Vec<TryEntry>>,
+    ) -> Result<String, String> {
+        let name = named_as(report, "report_");
+        let file = Program::Report(name).file();
+        self.source(&file)?;
+        let programs = self.programs(&[]).await?;
+        let wasm = self
+            .build(&file)
+            .await
+            .map_err(|e| format!("{file} doesn't compile:\n{e}"))?;
+        let ledger = self.ledger.clone();
+        let burned = self.burned.clone();
+        blocking(move || {
+            let host = ReportHost::new().map_err(|e| e.to_string())?;
+            let module = host.compile(&wasm).map_err(|e| format!("{file} is {e}"))?;
+            let (simulation, mut said) = simulate(&programs, entries, ledger.as_deref())?;
+            said.push('\n');
+            let simulation = ReadBy(Rc::new(simulation));
+            let mut fuel = simulation.0.fuel();
+            let made = (|| {
+                let (wanted, spent) = host.params_metered(&module, simulation.clone());
+                fuel += spent;
+                let wanted = wanted.map_err(|e| format!("params() failed: {e}"))?;
+                said.push_str(&described(&wanted));
+                let params = given.with_defaults(&wanted);
+                let missing: Vec<&str> = params
+                    .missing(&wanted)
+                    .iter()
+                    .map(|p| p.name.as_str())
+                    .collect();
+                if !missing.is_empty() {
+                    return Err(format!(
+                        "It wasn't run: give {}, required and without a default.",
+                        missing.join(", ")
+                    ));
+                }
+                said.push_str(&format!("Run with {}.\n", given_as(&params)));
+                let (file, spent) = host.run_metered(&module, simulation.clone(), &params);
+                fuel += spent;
+                match file {
+                    Ok(file) => Ok(shown(&file)),
+                    Err(ReportError::Refused(why)) => Err(format!(
+                        "It refused, saying (to whoever gave the values): {why}"
+                    )),
+                    Err(err) => Err(format!("report() failed: {err}")),
+                }
+            })();
+            if let Some(burned) = burned {
+                burned(fuel);
+            }
+            match made {
+                Ok(file) => Ok(format!("{said}{file}")),
+                Err(err) => Err(format!("{said}{err}")),
             }
         })
         .await
@@ -593,6 +656,35 @@ impl<S: LedgerStore> agent::Tools for Bench<S> {
                     "required": ["view", "script"],
                 }),
             },
+            Tool {
+                name: "try_report",
+                description: TRY_REPORT,
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "report": { "type": "string", "description": "its name, like main for report_main.rs" },
+                        "params": {
+                            "type": "object",
+                            "description": "the parameters' values, by name, as people would type or pick them",
+                            "additionalProperties": { "type": "string" },
+                        },
+                        "entries": {
+                            "type": "array",
+                            "description": "the entries to start from, oldest first, in place of the ledger's",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "kind": { "type": "string" },
+                                    "values": { "type": "object" },
+                                    "when": { "type": "integer", "description": "unix seconds; a second after the one before if left out" },
+                                },
+                                "required": ["kind"],
+                            },
+                        },
+                    },
+                    "required": ["report"],
+                }),
+            },
         ];
         if self.ledger.is_some() {
             tools.extend(reading_tools());
@@ -664,16 +756,25 @@ impl<S: LedgerStore> agent::Tools for Bench<S> {
                 Ok(format!("{file} compiled ({} KiB).", wasm.len() / 1024))
             }
             "try_view" => {
-                let entries = match &args["entries"] {
-                    Value::Null => None,
-                    given => Some(
-                        serde_json::from_value::<Vec<TryEntry>>(given.clone())
-                            .map_err(|e| format!("Those aren't entries: {e}"))?,
-                    ),
-                };
+                let entries = try_entries(&args["entries"])?;
                 let view = args["view"].as_str().unwrap_or_default().trim();
                 let script = args["script"].as_str().unwrap_or_default();
                 self.try_view(view, script, entries).await
+            }
+            "try_report" => {
+                let entries = try_entries(&args["entries"])?;
+                let report = args["report"].as_str().unwrap_or_default().trim();
+                let mut params = Params::default();
+                if let Some(given) = args["params"].as_object() {
+                    for (name, value) in given {
+                        match value {
+                            Value::Null => {}
+                            Value::String(value) => params.set(name, value.as_str()),
+                            value => params.set(name, value.to_string()),
+                        }
+                    }
+                }
+                self.try_report(report, params, entries).await
             }
             name => match &self.ledger {
                 Some(ledger) => match read(ledger, name, args).await {
@@ -694,7 +795,19 @@ impl<S: LedgerStore> agent::Tools for Bench<S> {
             }
             _ if error && call.name == "try_view" => format!(
                 "Tried view_{}.rs: {}",
-                call.arguments["view"].as_str().unwrap_or_default(),
+                named_as(call.arguments["view"].as_str().unwrap_or_default(), "view_"),
+                content
+                    .lines()
+                    .rev()
+                    .find(|l| !l.trim().is_empty())
+                    .unwrap_or_default()
+            ),
+            _ if error && call.name == "try_report" => format!(
+                "Tried report_{}.rs: {}",
+                named_as(
+                    call.arguments["report"].as_str().unwrap_or_default(),
+                    "report_"
+                ),
                 content
                     .lines()
                     .rev()
@@ -710,11 +823,148 @@ impl<S: LedgerStore> agent::Tools for Bench<S> {
             "compile" => format!("Compiled {file}"),
             "try_view" => format!(
                 "Tried view_{}.rs",
-                call.arguments["view"].as_str().unwrap_or_default()
+                named_as(call.arguments["view"].as_str().unwrap_or_default(), "view_")
+            ),
+            "try_report" => format!(
+                "Tried report_{}.rs",
+                named_as(
+                    call.arguments["report"].as_str().unwrap_or_default(),
+                    "report_"
+                )
             ),
             name => read_step(name, &call.arguments).unwrap_or_else(|| format!("Used {name}")),
         }
     }
+}
+
+/// `given` without `prefix` (`view_`, `report_`) or `.rs`: a view's or a report's name.
+fn named_as(given: &str, prefix: &str) -> String {
+    given
+        .strip_prefix(prefix)
+        .unwrap_or(given)
+        .trim_end_matches(".rs")
+        .to_string()
+}
+
+/// A simulation of `ledger` running `programs`, or of `entries` if they're given, and what it
+/// says of how it came to be.
+fn simulate<S: LedgerStore>(
+    programs: &Programs,
+    entries: Option<Vec<TryEntry>>,
+    ledger: Option<&Ledger<S>>,
+) -> Result<(Simulation, String), String> {
+    match (entries, ledger) {
+        (Some(entries), _) => made_up(programs, &entries),
+        (None, Some(ledger)) => {
+            let (simulation, replayed) = Simulation::of_ledger(programs, ledger)?;
+            let said = match replayed {
+                None => "A simulation of the ledger as it is, with its state.".to_string(),
+                Some(replayed) => format!(
+                    "A simulation of the ledger, the files' state.rs run over its {} entries{}.",
+                    replayed.applied,
+                    skips(
+                        replayed.failed.len(),
+                        replayed.failed.first().map(|(_, why)| why.as_str()),
+                        replayed
+                            .halted
+                            .as_ref()
+                            .map(|(id, why)| (id.to_string(), why)),
+                    )
+                ),
+            };
+            Ok((simulation, said))
+        }
+        (None, None) => made_up(programs, &[]),
+    }
+}
+
+/// The entries a `try_` tool was given to start from, if it was.
+fn try_entries(given: &Value) -> Result<Option<Vec<TryEntry>>, String> {
+    match given {
+        Value::Null => Ok(None),
+        given => serde_json::from_value(given.clone())
+            .map(Some)
+            .map_err(|e| format!("Those aren't entries: {e}")),
+    }
+}
+
+/// What a report says it takes, a line each.
+fn described(params: &[Param]) -> String {
+    if params.is_empty() {
+        return "It takes no parameters.\n".into();
+    }
+    let mut said = "It takes:\n".to_string();
+    for param in params {
+        let kind = format!("{:?}", param.kind).to_lowercase();
+        said.push_str(&format!("- {} ({kind}", param.name));
+        if !param.label.is_empty() {
+            said.push_str(&format!(", asked as \"{}\"", param.label));
+        }
+        if param.required {
+            said.push_str(", required");
+        }
+        if let Some(default) = &param.default {
+            said.push_str(&format!(", {default} by default"));
+        }
+        if !param.choices.is_empty() {
+            let choices: Vec<String> = param
+                .choices
+                .iter()
+                .take(MAX_CHOICES)
+                .map(|c| match c.label.is_empty() {
+                    true => c.value.clone(),
+                    false => format!("{} ({})", c.value, c.label),
+                })
+                .collect();
+            let more = param.choices.len().saturating_sub(MAX_CHOICES);
+            said.push_str(&format!(", one of {}", choices.join(", ")));
+            if more > 0 {
+                said.push_str(&format!(" and {more} more"));
+            }
+        }
+        said.push_str(")\n");
+    }
+    said
+}
+
+/// Parameters as they were given.
+fn given_as(params: &Params) -> String {
+    let given: Vec<String> = params
+        .0
+        .iter()
+        .filter(|(_, v)| !v.is_empty())
+        .map(|(n, v)| format!("{n} = {v}"))
+        .collect();
+    match given.is_empty() {
+        true => "nothing".into(),
+        false => given.join(", "),
+    }
+}
+
+/// A file a report made: what it is, and what's in it if it's text, up to [`MAX_SHOWN`] bytes.
+fn shown(file: &ReportFile) -> String {
+    let mut said = format!(
+        "It made {} ({}, {} bytes)",
+        file.name,
+        file.content_type,
+        file.body.len()
+    );
+    let Ok(text) = std::str::from_utf8(&file.body) else {
+        let pdf = file.body.starts_with(b"%PDF-");
+        return match (file.content_type.starts_with("application/pdf"), pdf) {
+            (true, false) => format!("{said}, which isn't a PDF: it doesn't start with %PDF-."),
+            _ => format!("{said}, which isn't text."),
+        };
+    };
+    if text.len() <= MAX_SHOWN {
+        return format!("{said}:\n{text}");
+    }
+    let mut end = MAX_SHOWN;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    said.push_str(&format!(", the first {end} of them:\n{}", &text[..end]));
+    said
 }
 
 /// A simulation with only `entries`, and what it says of them.
