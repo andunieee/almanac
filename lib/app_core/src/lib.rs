@@ -34,7 +34,10 @@ use rigatonn::{
     entry_values, now_secs,
 };
 use rigatonn_common::entry::{EntryId, PeerPrefix, StoredEntry};
-use rigatonn_common::schema::{EntrySchema, LabelRequest, PathSchema, StateLabelRequest};
+pub use rigatonn_common::schema::PathKey;
+use rigatonn_common::schema::{
+    EntrySchema, LabelRequest, PathSchema, StateLabelRequest, parse_path,
+};
 use rigatonn_common::{rmp_json, view::EntryValues};
 use rigatonn_node::{
     library::lock,
@@ -203,17 +206,18 @@ pub struct FoundEntry {
     /// an object, or a list of `[key, value]` pairs when keys repeat
     pub values: serde_json::Value,
     /// how some of `values` show, as the ledger's schema says (see [`StateRead::shown`]): by
-    /// their dotted path in `values`, the key or else the pair's `i.1`
-    pub shown: HashMap<String, String>,
+    /// their path in `values`, the key or else the pair's index and 1
+    pub shown: HashMap<Vec<PathKey>, String>,
 }
 
 /// The state at a path, and how some of its values show.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StateRead {
     pub value: serde_json::Value,
-    /// how the values at some dotted paths (from the state's root) show instead of as they are,
-    /// as the ledger's schema says: the names of what references refer to, and times as dates
-    pub shown: HashMap<String, String>,
+    /// how the values at some paths (their keys from the state's root) show instead of as they
+    /// are, as the ledger's schema says: the names of what references refer to, and times as
+    /// dates
+    pub shown: HashMap<Vec<PathKey>, String>,
 }
 
 /// The conversation with a model about the selected ledger.
@@ -1033,14 +1037,11 @@ impl RigatonnApp {
             let mut shown = HashMap::new();
             // the values the schema says something about, by their keys from the root
             let mut found = Vec::new();
-            let mut keys: Vec<String> = match path {
-                "" => Vec::new(),
-                path => path.split('.').map(String::from).collect(),
-            };
+            let mut keys = parse_path(path);
             described(schema, &value, &mut keys, &mut found);
             let mut requests = Vec::new();
             for (keys, value, about) in found {
-                let at = keys.join(".");
+                let at = keys.clone();
                 if let Some(time) = about.time {
                     if let Some(text) = value.as_u64().map(|secs| time::shown(secs, time)) {
                         shown.insert(at, text);
@@ -1765,9 +1766,9 @@ fn entries_shown_by(
                 continue;
             };
             let at = if unique {
-                key.clone()
+                vec![PathKey::Key(key.clone())]
             } else {
-                format!("{i}.1")
+                vec![PathKey::Index(i as u64), PathKey::Index(1)]
             };
             if let Some(time) = about.time {
                 if let Some(secs) = value.as_u64() {
@@ -1799,25 +1800,25 @@ fn entries_shown_by(
 fn described<'v>(
     schema: &'v EntrySchema,
     value: &'v serde_json::Value,
-    keys: &mut Vec<String>,
-    found: &mut Vec<(Vec<String>, &'v serde_json::Value, &'v PathSchema)>,
+    keys: &mut Vec<PathKey>,
+    found: &mut Vec<(Vec<PathKey>, &'v serde_json::Value, &'v PathSchema)>,
 ) {
-    let parts: Vec<&str> = keys.iter().map(String::as_str).collect();
-    if let Some(about) = schema.state_path(&parts) {
+    if let Some(about) = schema.state_path(keys) {
         found.push((keys.clone(), value, about));
         return;
     }
-    let mut visit = |key: String, value: &'v serde_json::Value| {
+    let mut visit = |key: PathKey, value: &'v serde_json::Value| {
         keys.push(key);
         described(schema, value, keys, found);
         keys.pop();
     };
     match value {
-        serde_json::Value::Object(map) => map.iter().for_each(|(k, v)| visit(k.clone(), v)),
-        serde_json::Value::Array(items) => items
-            .iter()
-            .enumerate()
-            .for_each(|(i, v)| visit(i.to_string(), v)),
+        serde_json::Value::Object(map) => {
+            (map.iter()).for_each(|(k, v)| visit(PathKey::Key(k.clone()), v))
+        }
+        serde_json::Value::Array(items) => {
+            (items.iter().enumerate()).for_each(|(i, v)| visit(PathKey::Index(i as u64), v))
+        }
         _ => {}
     }
 }

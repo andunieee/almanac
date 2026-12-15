@@ -111,12 +111,10 @@ impl Schema for ShopSchema {
 
     /// The items sold by their name.
     fn state_label(request: &StateLabelRequest) -> Option<String> {
-        match request.parts().as_slice() {
-            ["sales", _, "entries", _, "item_ref"] => {
-                let id = request.value.as_u64()? as usize;
-                items().get(id).map(|item| item.name.clone())
-            }
-            _ => None,
+        if request.is_at("sales.*.entries.*.item_ref") {
+            let id = request.value.as_u64()? as usize;
+            return items().get(id).map(|item| item.name.clone());
         }
+        None
     }
 }

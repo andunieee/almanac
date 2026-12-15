@@ -4,7 +4,8 @@
 use std::{collections::HashMap, rc::Rc};
 
 use freya::prelude::*;
-use rigatonn_app_core::{StateRead, hypereffect::Value};
+use rigatonn_app_core::{PathKey, StateRead, hypereffect::Value};
+use rigatonn_common::schema::{dotted, parse_path};
 
 use crate::{model::use_model, theme::use_palette, widgets::*};
 
@@ -119,7 +120,7 @@ impl Component for StateScreen {
                                 name: None,
                                 at: format!("state/{at}"),
                                 depth: 0,
-                                path: Some(at.to_string()),
+                                path: Some(parse_path(at)),
                                 on_focus: Some(on_focus),
                                 shown: Rc::new(read.shown.clone()),
                             })
@@ -138,12 +139,13 @@ pub struct Tree {
     /// where it is, which keys it apart from its siblings
     pub at: String,
     pub depth: usize,
-    /// its dotted path in the state, to focus on it by pressing its key, if it's in the state
-    pub path: Option<String>,
+    /// its keys from the state's root (or from the values', for an entry's), to focus on it
+    /// by pressing its key, if there's `on_focus`
+    pub path: Option<Vec<PathKey>>,
     pub on_focus: Option<EventHandler<String>>,
     /// how the values at some of the paths show instead (see [`StateRead::shown`]), with what
     /// they are in a tooltip
-    pub shown: Rc<HashMap<String, String>>,
+    pub shown: Rc<HashMap<Vec<PathKey>, String>>,
 }
 
 /// How wide the arrow that folds a tree is, which a leaf leaves blank to line up with it.
@@ -158,19 +160,20 @@ impl Component for Tree {
             let key = label().color(p.text).max_lines(1).text(format!("{name}:"));
             match (&self.path, &self.on_focus) {
                 (Some(path), Some(on_focus)) => {
-                    let (path, on_focus) = (path.clone(), on_focus.clone());
+                    // as people write it, in the path's box
+                    let (path, on_focus) = (dotted(path), on_focus.clone());
                     key.cursor(CursorIcon::Pointer)
                         .on_press(move |_| on_focus.call(path.clone()))
                 }
                 _ => key,
             }
         });
-        let children: Vec<(String, Value)> = match &self.value {
-            Value::Object(map) => map.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
-            Value::Array(items) => items
-                .iter()
-                .enumerate()
-                .map(|(i, v)| (i.to_string(), v.clone()))
+        let children: Vec<(PathKey, Value)> = match &self.value {
+            Value::Object(map) => (map.iter())
+                .map(|(k, v)| (PathKey::Key(k.clone()), v.clone()))
+                .collect(),
+            Value::Array(items) => (items.iter().enumerate())
+                .map(|(i, v)| (PathKey::Index(i as u64), v.clone()))
                 .collect(),
             leaf => {
                 let instead = self.path.as_ref().and_then(|path| self.shown.get(path));
@@ -247,12 +250,14 @@ impl Component for Tree {
                         .width(Size::fill())
                         .padding((0., 0., 0., ARROW + 8.))
                         .spacing(2.)
-                        .children(children.into_iter().map(|(name, value)| {
+                        .children(children.into_iter().map(|(key, value)| {
+                            let name = key.to_string();
                             Tree {
                                 at: format!("{at}/{name}"),
-                                path: path.as_ref().map(|path| match path.as_str() {
-                                    "" => name.clone(),
-                                    path => format!("{path}.{name}"),
+                                path: path.as_ref().map(|path| {
+                                    let mut path = path.clone();
+                                    path.push(key);
+                                    path
                                 }),
                                 on_focus: on_focus.clone(),
                                 shown: self.shown.clone(),

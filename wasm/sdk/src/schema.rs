@@ -19,8 +19,8 @@
 //! Like view handlers, these can read the state but not change it.
 
 pub use rigatonn_common::schema::{
-    EntrySchema, KeySchema, KindSchema, LabelRequest, PathSchema, StateLabelRequest,
-    SuggestRequest, Suggestion, TimeShown,
+    EntrySchema, KeySchema, KindSchema, LabelRequest, PathKey, PathPattern, PathSchema,
+    StateLabelRequest, SuggestRequest, Suggestion, TimeShown,
 };
 pub use rmpv::Value;
 

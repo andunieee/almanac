@@ -49,11 +49,89 @@ pub enum TimeShown {
     DateTime,
 }
 
-/// What the values at the paths of the state that `path` matches are: a dotted path, where `*`
-/// matches any key (`sales.*.item`).
+/// A key of a path in the state: a map's key, or a list's index. Paths are lists of them, which
+/// people may write dotted (`sales.3.item`, see [`parse_path`]).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum PathKey {
+    Index(u64),
+    Key(String),
+}
+
+impl std::fmt::Display for PathKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PathKey::Index(i) => write!(f, "{i}"),
+            PathKey::Key(key) => f.write_str(key),
+        }
+    }
+}
+
+/// A path written dotted, as people do: its parts that are numbers are indexes, the rest keys.
+pub fn parse_path(dotted: &str) -> Vec<PathKey> {
+    if dotted.is_empty() {
+        return Vec::new();
+    }
+    (dotted.split('.'))
+        .map(|part| match part.parse() {
+            Ok(i) => PathKey::Index(i),
+            Err(_) => PathKey::Key(part.to_string()),
+        })
+        .collect()
+}
+
+/// A path written dotted, as people read it.
+pub fn dotted(path: &[PathKey]) -> String {
+    let parts: Vec<String> = path.iter().map(PathKey::to_string).collect();
+    parts.join(".")
+}
+
+/// A part of a [`PathSchema`]'s path: a key, an index, or any of them (nil, which people write
+/// `*`).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum PathPattern {
+    Index(u64),
+    Key(String),
+    Any,
+}
+
+impl PathPattern {
+    /// Whether it matches `key`: a number matches an index or a key written the same.
+    pub fn matches(&self, key: &PathKey) -> bool {
+        match (self, key) {
+            (PathPattern::Any, _) => true,
+            (PathPattern::Index(a), PathKey::Index(b)) => a == b,
+            (PathPattern::Key(a), PathKey::Key(b)) => a == b,
+            (PathPattern::Index(a), PathKey::Key(b)) => a.to_string() == *b,
+            (PathPattern::Key(a), PathKey::Index(b)) => *a == b.to_string(),
+        }
+    }
+}
+
+/// A path pattern written dotted, as people do: `*` matches any key (`sales.*.item`).
+pub fn parse_pattern(dotted: &str) -> Vec<PathPattern> {
+    if dotted.is_empty() {
+        return Vec::new();
+    }
+    (dotted.split('.'))
+        .map(|part| match (part, part.parse()) {
+            ("*", _) => PathPattern::Any,
+            (_, Ok(i)) => PathPattern::Index(i),
+            (part, Err(_)) => PathPattern::Key(part.to_string()),
+        })
+        .collect()
+}
+
+/// Whether `pattern` matches all of `path`.
+pub fn path_matches(pattern: &[PathPattern], path: &[PathKey]) -> bool {
+    pattern.len() == path.len() && pattern.iter().zip(path).all(|(p, k)| p.matches(k))
+}
+
+/// What the values at the paths of the state that `path` matches are.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PathSchema {
-    pub path: String,
+    pub path: Vec<PathPattern>,
     /// they refer to something (an item, a person) the schema can name (see
     /// [`StateLabelRequest`])
     #[serde(default)]
@@ -100,15 +178,20 @@ impl EntrySchema {
     }
 
     /// What's at `path` in the state (its keys, from the root), if the schema says.
-    pub fn state_path(&self, path: &[&str]) -> Option<&PathSchema> {
+    pub fn state_path(&self, path: &[PathKey]) -> Option<&PathSchema> {
         self.state.iter().find(|p| p.matches(path))
     }
 }
 
 impl PathSchema {
-    pub fn new(path: impl Into<String>) -> Self {
+    /// About the paths `pattern` matches, written dotted (see [`parse_pattern`]).
+    pub fn new(pattern: &str) -> Self {
+        Self::at(parse_pattern(pattern))
+    }
+
+    pub fn at(path: Vec<PathPattern>) -> Self {
         PathSchema {
-            path: path.into(),
+            path,
             ..PathSchema::default()
         }
     }
@@ -129,9 +212,8 @@ impl PathSchema {
     }
 
     /// Whether it's about `path` (its keys, from the root).
-    pub fn matches(&self, path: &[&str]) -> bool {
-        let pattern: Vec<&str> = self.path.split('.').collect();
-        pattern.len() == path.len() && pattern.iter().zip(path).all(|(p, k)| *p == "*" || p == k)
+    pub fn matches(&self, path: &[PathKey]) -> bool {
+        path_matches(&self.path, path)
     }
 }
 
@@ -238,13 +320,51 @@ pub struct LabelRequest {
 /// refers to, say, for an id.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StateLabelRequest {
-    pub path: Vec<String>,
+    pub path: Vec<PathKey>,
     pub value: Value,
 }
 
 impl StateLabelRequest {
-    /// Its path's keys, to match: `["sales", _, "item"]`.
-    pub fn parts(&self) -> Vec<&str> {
-        self.path.iter().map(String::as_str).collect()
+    /// Whether it's about a value at a path `pattern` matches, written dotted (`sales.*.item`,
+    /// see [`parse_pattern`]).
+    pub fn is_at(&self, pattern: &str) -> bool {
+        path_matches(&parse_pattern(pattern), &self.path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paths_are_lists_of_keys_and_indexes() {
+        let path = parse_path("sales.3.item");
+        assert_eq!(
+            path,
+            [
+                PathKey::Key("sales".into()),
+                PathKey::Index(3),
+                PathKey::Key("item".into())
+            ]
+        );
+        assert_eq!(dotted(&path), "sales.3.item");
+        assert_eq!(
+            serde_json::to_value(&path).unwrap(),
+            serde_json::json!(["sales", 3, "item"])
+        );
+        let schema = PathSchema::new("sales.*.item");
+        assert_eq!(
+            serde_json::to_value(&schema.path).unwrap(),
+            serde_json::json!(["sales", null, "item"])
+        );
+        let sent = rmp_serde::to_vec_named(&schema).unwrap();
+        assert_eq!(rmp_serde::from_slice::<PathSchema>(&sent).unwrap(), schema);
+        assert!(schema.matches(&path));
+        assert!(!schema.matches(&parse_path("sales.3")));
+        // a number matches a map's key written the same
+        assert!(
+            PathSchema::new("users.3")
+                .matches(&[PathKey::Key("users".into()), PathKey::Key("3".into())])
+        );
     }
 }

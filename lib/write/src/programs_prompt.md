@@ -141,13 +141,11 @@ impl Schema for LedgerSchema {
     }
 
     fn state_label(request: &StateLabelRequest) -> Option<String> {
-        match request.parts().as_slice() {
-            ["payments", _, "member"] => {
-                let id = request.value.as_u64()?;
-                state_get(key_path!("members", id, "name")).ok()
-            }
-            _ => None,
+        if request.is_at("payments.*.member") {
+            let id = request.value.as_u64()?;
+            return state_get(key_path!("members", id, "name")).ok();
         }
+        None
     }
 }
 ```
@@ -174,10 +172,11 @@ something is removed), or old entries end up named after something else.
 `.date()` and `.datetime()` mark values that are times, in seconds since the unix epoch (as
 `entry.when()` is): apps show them, and let people type them, as a day or as a day and time.
 `state` says the same about the state the state module builds, for apps that show it: each
-`PathSchema` is a dotted path where `*` matches any key (a map's key or a list's index), with
-`.reference()`, `.date()` or `.datetime()`. `state_label()` (optional) names the references
-there, like `label()`: it's given `request.path` (the keys from the root; match
-`request.parts()` against a slice pattern) and `request.value`.
+`PathSchema` is a path, written dotted, where `*` matches any key (a map's key or a list's
+index), with `.reference()`, `.date()` or `.datetime()`. `state_label()` (optional) names the
+references there, like `label()`: it's given `request.path` (the keys from the root, a list of
+`PathKey::Key(String)` and `PathKey::Index(u64)`; `request.is_at("payments.*.member")` matches
+it against a dotted pattern) and `request.value`.
 
 ## A view
 
