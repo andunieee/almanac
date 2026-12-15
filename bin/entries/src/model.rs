@@ -77,12 +77,13 @@ pub struct Layout {
 }
 
 pub fn layout(entry: &Entry) -> Layout {
-    layout_named(entry, &[])
+    layout_named(entry, &[], &[])
 }
 
-/// A line with what each field's value is called after it, where `names` says: the names of
-/// what references refer to. It's only shown: it doesn't read back as an entry.
-pub fn layout_named(entry: &Entry, names: &[Option<String>]) -> Layout {
+/// A line with the values `shown` says shown that way instead (times as dates, say), and what
+/// each value is called after it, where `names` says: the names of what references refer to.
+/// It's only shown: it doesn't read back as the entry.
+pub fn layout_named(entry: &Entry, shown: &[Option<String>], names: &[Option<String>]) -> Layout {
     let mut text = String::new();
     let mut col = 0;
     let mut push = |text: &mut String, s: &str| {
@@ -97,7 +98,11 @@ pub fn layout_named(entry: &Entry, names: &[Option<String>]) -> Layout {
         let start = push(&mut text, " ");
         let key_end = push(&mut text, &f.key);
         push(&mut text, "=");
-        let value_end = push(&mut text, &value_text(&f.value));
+        let value = shown.get(i).and_then(Option::as_ref);
+        let value_end = push(
+            &mut text,
+            &value.cloned().unwrap_or_else(|| value_text(&f.value)),
+        );
         let end = match names.get(i).and_then(Option::as_ref) {
             Some(name) => push(&mut text, &format!(" «{name}»")),
             None => value_end,
@@ -303,7 +308,7 @@ mod tests {
         assert_eq!(l.kind, (0, 4));
         assert_eq!(l.fields, vec![(7, 8, 10, 10), (11, 13, 19, 19)]);
 
-        let named = layout_named(&e, &[Some("one".into())]);
+        let named = layout_named(&e, &[], &[Some("one".into())]);
         assert_eq!(named.text, "sale / a=1 «one» bb=\"x y\"");
         assert_eq!(named.fields, vec![(7, 8, 10, 16), (17, 19, 25, 25)]);
     }

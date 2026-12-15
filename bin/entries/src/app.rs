@@ -7,7 +7,7 @@ use eframe::egui::{
 };
 use rigatonn::Impact;
 use rigatonn_common::entry::EntryId;
-use rigatonn_common::schema::LabelRequest;
+use rigatonn_common::schema::{LabelRequest, TimeShown};
 
 use crate::book::{Book, Change, Row, Time};
 use crate::model::{self, Entry, Field, Filter, edit_text, parse_input, valid_key};
@@ -355,6 +355,27 @@ fn time_text(time: Time) -> String {
         "%Y-%m-%d %H:%M:%S"
     };
     at.format(format).to_string()
+}
+
+/// How a value that's a time shows, if it's one: as its local day, or to the minute (or the
+/// second, if it has some).
+fn shown_time(value: &rmpv::Value, shown: TimeShown) -> Option<String> {
+    use chrono::Timelike;
+    let at = local(value.as_u64()?)?;
+    let format = match shown {
+        TimeShown::Date => "%Y-%m-%d",
+        TimeShown::DateTime if at.second() == 0 => "%Y-%m-%d %H:%M",
+        TimeShown::DateTime => "%Y-%m-%d %H:%M:%S",
+    };
+    Some(at.format(format).to_string())
+}
+
+/// A time typed as a day (its start), a minute or a second, or as seconds since the unix epoch.
+fn typed_time_value(text: &str) -> Result<rmpv::Value, String> {
+    match text.trim().parse::<u64>() {
+        Ok(secs) => Ok(secs.into()),
+        Err(_) => parse_time(text).map(|t| t.when.into()),
+    }
 }
 
 /// What typed text says about when an entry happened: at a minute or a second, or sometime on
@@ -964,7 +985,11 @@ impl App {
             Target::Value { field, .. } => field
                 .and_then(|i| entry.fields.get(i))
                 .filter(|f| !f.value.is_nil())
-                .map_or_else(String::new, |f| edit_text(&f.value)),
+                .map_or_else(String::new, |f| {
+                    let time = self.key_time(&entry.kind, &f.key);
+                    time.and_then(|t| shown_time(&f.value, t))
+                        .unwrap_or_else(|| edit_text(&f.value))
+                }),
         });
         self.edit = Some(Edit {
             target,
@@ -1030,11 +1055,32 @@ impl App {
         self.edit = None;
     }
 
+    /// How the values of `key` of entries of `kind` are shown and typed, if they're times.
+    fn key_time(&self, kind: &str, key: &str) -> Option<TimeShown> {
+        self.book.as_ref()?.schema.key(kind, key)?.time
+    }
+
+    /// What text typed for `key` of an entry of `kind` means: a time, if its values are, or
+    /// else JSON or a string.
+    fn typed_value(&self, kind: &str, key: &str, text: &str) -> Result<rmpv::Value, String> {
+        match self.key_time(kind, key) {
+            Some(_) => typed_time_value(text).map_err(|_| {
+                format!("{key} is a time: type it like 2026-12-31 or 2026-12-31 14:30")
+            }),
+            None => Ok(parse_input(text)),
+        }
+    }
+
     /// The entry as it would be with the edit's text.
     fn edited_entry(&self) -> Option<Entry> {
         let edit = self.edit.as_ref()?;
         let mut entry = self.row_entry(self.cursor.row)?.clone();
-        let value = parse_input(&edit.text);
+        let value = match &edit.target {
+            Target::Value { key, .. } => self
+                .typed_value(&entry.kind, key, &edit.text)
+                .unwrap_or_else(|_| parse_input(&edit.text)),
+            _ => parse_input(&edit.text),
+        };
         match &edit.target {
             Target::Kind => entry.kind = edit.text.clone(),
             Target::Time | Target::Key => {}
@@ -1317,9 +1363,15 @@ impl App {
                 );
             }
             Target::Value { field, key } => {
-                let value = parse_input(&text);
                 let Some(mut after) = self.row_entry(row).cloned() else {
                     return;
+                };
+                let value = match self.typed_value(&after.kind, &key, &text) {
+                    Ok(value) => value,
+                    Err(why) => {
+                        self.set_status(why, true);
+                        return;
+                    }
                 };
                 let idx = match field {
                     Some(f) => {
@@ -1845,7 +1897,10 @@ impl App {
         let draft_errors =
             (self.row_draft(row).and_then(|key| self.draft(key))).map(|d| d.errors.clone());
         let names = self.names(record.as_ref().map(|r| r.id), &entry);
-        let layout = model::layout_named(&entry, &names);
+        let shown: Vec<Option<String>> = (entry.fields.iter())
+            .map(|f| shown_time(&f.value, self.key_time(&entry.kind, &f.key)?))
+            .collect();
+        let layout = model::layout_named(&entry, &shown, &names);
         let chars: Vec<char> = layout.text.chars().collect();
         let width = ui
             .available_width()
