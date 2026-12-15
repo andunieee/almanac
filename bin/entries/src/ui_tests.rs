@@ -309,6 +309,15 @@ fn several_entries_pending_at_once() {
     h.run();
     assert!(h.query_by_label("Discard").is_none());
     assert_eq!(h.state().rows()[0].entry.get("price"), Some(&json!(900)));
+
+    // what's being typed stays pending when another entry is started
+    type_text(&mut h, "1000");
+    h.get_by_label("+ Insert entry after this").click();
+    h.run();
+    keys(&mut h, &[Key::Escape, Key::ArrowUp]);
+    assert!(h.query_by_label("Discard").is_some());
+    ctrl(&mut h, Key::Enter);
+    assert_eq!(h.state().rows()[0].entry.get("price"), Some(&json!(1000)));
 }
 
 /// Waits up to 30 seconds for `done`.

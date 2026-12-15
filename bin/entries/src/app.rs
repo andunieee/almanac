@@ -480,7 +480,7 @@ impl App {
 
     /// Selects no row, so that a new entry goes at the end and happens as it's added.
     fn unselect(&mut self) {
-        self.edit = None;
+        self.keep_edit();
         self.anchor = None;
         self.cursor = Cursor {
             row: self.row_count(),
@@ -866,8 +866,8 @@ impl App {
             kind: String::new(),
             fields: Vec::new(),
         };
+        self.keep_edit();
         let key = self.push_draft(None, after, entry);
-        self.edit = None;
         self.anchor = None;
         let row = self.draft_row(key).unwrap_or(0);
         self.move_to(row, Slot::Kind);
@@ -975,6 +975,33 @@ impl App {
             Slot::End => Target::Key,
         };
         self.start_edit(target, initial);
+    }
+
+    /// Leaves the edit, keeping what it says among the row's changes to save, as when the
+    /// cursor goes elsewhere: only Esc drops it.
+    fn keep_edit(&mut self) {
+        let Some(edit) = &self.edit else { return };
+        let row = self.cursor.row;
+        match (&edit.target, self.row_ref(row)) {
+            (Target::Value { field: None, .. }, _) if edit.text.trim().is_empty() => {}
+            (Target::Value { .. }, _) | (Target::Kind, RowRef::Draft(_)) => {
+                if let Some(entry) = self.edited_entry() {
+                    self.edit = None;
+                    self.set_row_entry(row, entry);
+                }
+            }
+            // moving an entry is done right away, so it's only kept for new ones
+            (Target::Time, RowRef::Draft(key)) => {
+                if let Ok(Some(time)) = self.typed_time(&edit.text) {
+                    if let Some(d) = self.draft_mut(key) {
+                        d.time = Some(time);
+                    }
+                    self.lint_draft(key);
+                }
+            }
+            _ => {}
+        }
+        self.edit = None;
     }
 
     /// The entry as it would be with the edit's text.
@@ -1938,7 +1965,7 @@ impl App {
             let col = (pos.x - text_x) / self.char_w;
             let slot = Self::slot_at(&layout, col);
             if self.edit.is_some() && (row, slot) != (self.cursor.row, self.cursor.slot) {
-                self.edit = None;
+                self.keep_edit();
             }
             if ui.input(|i| i.modifiers.shift) {
                 self.anchor.get_or_insert(self.cursor.row);
