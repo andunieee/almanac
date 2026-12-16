@@ -8,7 +8,9 @@
 use crate::{
     LedgerStore,
     agent::{self, blocking},
-    compile_source, first_error,
+    compile_source,
+    fetch::Fetch,
+    first_error,
     llm::{Call, Tool},
     read, read_step, reading_tools,
     simulation::{Programs, ReadBy, Simulation, TryEntry},
@@ -59,12 +61,22 @@ const TRY_REPORT: &str = "Tries a report out as it is in the files now, on a sim
 /// What the sources are written in, as configs tag them.
 pub const LANGUAGE: &str = "rust";
 
-/// What the model is told about the programs, and its tools.
-pub const PROMPT: &str = include_str!("programs_prompt.md");
+/// Where the skill that says how to write the programs is (`skills/rigatonn-programs` in the
+/// repository), with the files it points to: the model reads it with the `fetch` tool, which
+/// must reach it.
+pub const SKILL: &str =
+    "https://raw.githubusercontent.com/rigatonn/rigatonn/master/skills/rigatonn-programs/";
 
 /// What the model is told in a conversation about the programs of the ledger called `name`.
 pub fn system(name: &str) -> String {
-    format!("{PROMPT}\n\n## This ledger\n\nIt's called {name}. Its leader publishes the files.")
+    format!(
+        "You help the leader of a Rigatonn ledger write its programs: its state module, schema, \
+         views and reports, each a wasm module compiled from one file of Rust.\n\n\
+         How to write them, and how to work with your tools, is in a skill. Before anything \
+         else, read {SKILL}SKILL.md with `fetch`, and follow it. The files it links to are \
+         beside it, under {SKILL}: read each before you work on what it's about.\n\n\
+         ## This ledger\n\nIt's called {name}. Its leader publishes the files."
+    )
 }
 
 /// The files of a ledger's programs, by name, with their sources.
@@ -386,6 +398,8 @@ pub struct Bench<S: LedgerStore> {
     burned: Option<Arc<dyn Fn(u64) + Send + Sync>>,
     /// what sources compiled to, by their hash, so trying a file compiles only what changed
     built: HashMap<ModuleHash, Vec<u8>>,
+    /// the web, as far as the model may reach it
+    fetch: Option<Fetch>,
 }
 
 impl<S: LedgerStore> Bench<S> {
@@ -403,7 +417,14 @@ impl<S: LedgerStore> Bench<S> {
             compiled: None,
             burned: None,
             built: HashMap::new(),
+            fetch: None,
         }
+    }
+
+    /// Lets the model reach the web with `fetch`, as far as it lets it.
+    pub fn fetching(mut self, fetch: Fetch) -> Self {
+        self.fetch = Some(fetch);
+        self
     }
 
     /// Has `compiled` hear of every program rustc compiles.
@@ -698,6 +719,9 @@ impl<S: LedgerStore> agent::Tools for Bench<S> {
         if self.ledger.is_some() {
             tools.extend(reading_tools());
         }
+        if let Some(fetch) = &self.fetch {
+            tools.push(fetch.tool());
+        }
         tools
     }
 
@@ -785,6 +809,10 @@ impl<S: LedgerStore> agent::Tools for Bench<S> {
                 }
                 self.try_report(report, params, entries).await
             }
+            "fetch" => match &self.fetch {
+                Some(fetch) => fetch.call(call).await,
+                None => Err("There's no tool called fetch.".into()),
+            },
             name => match &self.ledger {
                 Some(ledger) => match read(ledger, name, args).await {
                     Some(result) => result,
@@ -823,6 +851,7 @@ impl<S: LedgerStore> agent::Tools for Bench<S> {
                     .find(|l| !l.trim().is_empty())
                     .unwrap_or_default()
             ),
+            "fetch" => Fetch::step(call, content, error),
             _ if error => format!("{}: {line}", call.name),
             "list_files" => "Listed the files".into(),
             "read_file" => format!("Read {file}"),

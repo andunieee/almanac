@@ -390,7 +390,8 @@ pub fn ask(
                 .db
                 .add_usage(user, &ledger, Metric::TryFuel, fuel as i64);
         }
-    });
+    })
+    .fetching(state.fetch.clone());
     let (state, ledger) = (state.clone(), ledger.to_string());
     tokio::spawn(async move {
         let heard = |event: Event| {

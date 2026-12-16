@@ -12,7 +12,7 @@ use axum::{
 };
 use rigatonn::MdbxStore;
 use rigatonn_node::{Library, net};
-use rigatonn_serve::{ledgers::Peer, llm::Client, reports::Reports as Views};
+use rigatonn_serve::{ledgers::Peer, llm::Client, reports::Reports as Views, write::fetch::Fetch};
 use std::{net::SocketAddr, sync::Arc};
 
 mod api;
@@ -84,6 +84,7 @@ fn start(config: config::Config) -> anyhow::Result<Arc<AppState>> {
         },
         views: Arc::new(Views::new(&data_dir.join("views"))?),
         llm: Arc::new(Client::new("rigatonn-service")),
+        fetch: Fetch::new("rigatonn-service", config.reach()?),
         http: google::http_client(),
         programs: programs::Programs::new(data_dir.join("drafts")),
         modules_dir,

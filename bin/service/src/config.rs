@@ -3,7 +3,10 @@
 //! default.
 
 use crate::billing::Prices;
-use rigatonn_serve::llm::{Provider, Wire, preset};
+use rigatonn_serve::{
+    llm::{Provider, Wire, preset, reqwest::Url},
+    write::{fetch::Reach, programs},
+};
 use serde::Deserialize;
 use std::path::PathBuf;
 
@@ -61,6 +64,10 @@ pub struct Config {
     pub llm_api_key: String,
     #[serde(default)]
     pub llm_model: String,
+    /// the addresses the model may read on the web with GET besides the skill it writes with,
+    /// comma-separated, each with what's under it (`https://docs.example.com/api/`)
+    #[serde(default)]
+    pub fetch_allow: String,
 
     /// what it charges: `RIGATONN_SERVICE_PRICE_<name>` (see [`Prices`])
     #[serde(skip, default)]
@@ -142,6 +149,19 @@ impl Config {
             .clone()
             .map(|u| u.trim_end_matches('/').to_string())
             .unwrap_or_else(|| format!("http://{}:{}", self.host, self.port))
+    }
+
+    /// Where the model may reach on the web: the skill it writes with, and [`Config::fetch_allow`].
+    pub fn reach(&self) -> anyhow::Result<Reach> {
+        let mut bases = vec![Url::parse(programs::SKILL)?];
+        for given in self.fetch_allow.split(',').map(str::trim) {
+            if !given.is_empty() {
+                let url = Url::parse(given)
+                    .map_err(|e| anyhow::anyhow!("RIGATONN_SERVICE_FETCH_ALLOW: {given}: {e}"))?;
+                bases.push(url);
+            }
+        }
+        Ok(Reach::Under(bases))
     }
 
     pub fn invites(&self) -> Vec<String> {

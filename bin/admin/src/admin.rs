@@ -20,6 +20,7 @@ use rigatonn_node::{
 };
 use rigatonn_write::{
     agent::{self, Event},
+    fetch::{Fetch, Reach},
     programs::{self, Bench, Files, LANGUAGE, Program, write_draft},
 };
 use std::{
@@ -831,7 +832,9 @@ impl Admin {
                 admin.changed();
             })
         };
-        let mut tools = Bench::new(work.files.clone(), Some(ledger), self.sdk.clone(), changed);
+        // it's the user's own computer: the model reaches anything they could
+        let mut tools = Bench::new(work.files.clone(), Some(ledger), self.sdk.clone(), changed)
+            .fetching(Fetch::new("rigatonn-admin", Reach::Anywhere));
         let (admin, llm) = (self.clone(), self.llm.clone());
         let job = async move {
             let heard = |event: Event| {

@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 pub mod pool;
 
 pub use pool::{Ai, Listed, Pick};
+pub use reqwest;
 pub use rigatonn_common::ai::{Account, Wire};
 
 /// a model thinking through a long reply with many tools takes a while
@@ -281,25 +282,31 @@ fn trimmed(base_url: &str) -> &str {
     base_url.trim().trim_end_matches('/')
 }
 
+/// An HTTP client to build, that says it's `agent`, with the TLS providers are reached with:
+/// what else models fetch is fetched with it too.
+pub fn http_builder(agent: &str) -> reqwest::ClientBuilder {
+    let roots = rustls::RootCertStore {
+        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+    };
+    // ring has no post-quantum key exchange, which rustls warns about, but builds for Android
+    // as it is (iroh uses it too); aws-lc-rs wants a C toolchain for every target
+    #[allow(deprecated)]
+    let provider = rustls::crypto::ring::default_provider();
+    let tls = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+        .with_safe_default_protocol_versions()
+        .expect("ring has the default protocol versions")
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    reqwest::Client::builder()
+        .user_agent(format!("{agent}/{}", env!("CARGO_PKG_VERSION")))
+        .tls_backend_preconfigured(tls)
+}
+
 impl Client {
     /// A client that says it's `agent` (e.g. `rigatonn-server`).
     pub fn new(agent: &str) -> Self {
-        let roots = rustls::RootCertStore {
-            roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
-        };
-        // ring has no post-quantum key exchange, which rustls warns about, but builds for Android
-        // as it is (iroh uses it too); aws-lc-rs wants a C toolchain for every target
-        #[allow(deprecated)]
-        let provider = rustls::crypto::ring::default_provider();
-        let tls = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
-            .with_safe_default_protocol_versions()
-            .expect("ring has the default protocol versions")
-            .with_root_certificates(roots)
-            .with_no_client_auth();
-        let http = reqwest::Client::builder()
+        let http = http_builder(agent)
             .timeout(TIMEOUT)
-            .user_agent(format!("{agent}/{}", env!("CARGO_PKG_VERSION")))
-            .tls_backend_preconfigured(tls)
             .build()
             .expect("the http client builds");
         Client { http }

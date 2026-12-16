@@ -1,7 +1,7 @@
 //! What every request and task works with.
 
 use crate::{config::Config, db::Db, programs::Programs};
-use rigatonn_serve::{ledgers::Peer, llm::Client, reports::Reports as Views};
+use rigatonn_serve::{ledgers::Peer, llm::Client, reports::Reports as Views, write::fetch::Fetch};
 use std::{path::PathBuf, sync::Arc};
 
 pub struct AppState {
@@ -11,6 +11,8 @@ pub struct AppState {
     pub peer: Peer,
     pub views: Arc<Views>,
     pub llm: Arc<Client>,
+    /// what the model reads on the web, only where the config lets it
+    pub fetch: Fetch,
     /// what asks Google who signed in
     pub http: reqwest::Client,
     /// the ledgers' programs as they're being written, and the conversations about them

@@ -17,7 +17,10 @@ the state module takes.
   members take dictation with, and a rule saying who may write what.
 
 Ledgers are founded and led from the **admin app** (`bin/admin`), where a ledger's programs are
-written as files of Rust, with a model in a conversation beside them, and published.
+written as files of Rust, with a model in a conversation beside them, and published. The model
+learns how to write them from a skill, `skills/rigatonn-programs`, which it reads from GitHub
+with a tool that fetches addresses on the web (in the admin app, any; on the service, only some,
+read with GET): a change to it reaches every model once it's pushed to `master`.
 
 | path               | crate                  | what it is                                                                              |
 | ---                | ---                    | ---                                                                                     |
@@ -39,6 +42,7 @@ written as files of Rust, with a model in a conversation beside them, and publis
 | `wasm/views`       | `view_*`               | example views: `counter`, `shop`, `expense_report`, `expense_stats`                     |
 | `wasm/reports`     | `report_*`             | example reports: `expense_report`                                                       |
 | `wasm/schemas`     | `schema_*`             | example schemas: `shop`                                                                 |
+| `skills`           |                        | how models write ledgers' programs, as skills, read from GitHub                         |
 
 ## A new ledger with a new state module, from scratch
 

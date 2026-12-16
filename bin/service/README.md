@@ -28,7 +28,9 @@ just run-service   # on http://127.0.0.1:7400, with its data in ./data
 It's set up with environment variables (see `src/config.rs`): `RIGATONN_SERVICE_HOST`, `_PORT`,
 `_DATA_DIR`, `_PUBLIC_URL`, `_SDK`, `_OPEN_SIGNUP` and `_INVITES`. A model writes ledgers' programs
 with their users once one is set up: `RIGATONN_SERVICE_LLM_PROVIDER` (`anthropic`, `openai`…), `_LLM_API_KEY`
-and `_LLM_MODEL`.
+and `_LLM_MODEL`. It reads how to from the skill in `skills/rigatonn-programs`, on GitHub, and
+it may read only that on the web, with GET, besides the addresses `RIGATONN_SERVICE_FETCH_ALLOW`
+names (comma-separated, each with what's under it: `https://docs.example.com/api/`).
 
 An account is a secret, which its user signs in with and which only its hash is kept of. They
 may sign in with Google too, once `RIGATONN_SERVICE_GOOGLE_CLIENT_ID` and
