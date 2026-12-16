@@ -2,6 +2,7 @@
 //! gets what they said, and so on, until it answers without calling any.
 
 use crate::{Call, Client, Outcome, Provider, Tool, Turn, Usage};
+use serde::de::DeserializeOwned;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::Notify;
 
@@ -146,6 +147,12 @@ pub async fn converse(
         }
     }
     Err(format!("The model didn't finish in {turns} replies."))
+}
+
+/// `call`'s arguments, or what's wrong with them, for the model to call it again.
+pub fn arguments<T: DeserializeOwned>(call: &Call) -> Result<T, String> {
+    T::deserialize(&call.arguments)
+        .map_err(|err| format!("Those aren't arguments {} takes: {err}", call.name))
 }
 
 pub fn cut(text: &str) -> String {

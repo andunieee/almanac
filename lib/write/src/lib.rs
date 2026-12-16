@@ -18,10 +18,11 @@ pub mod states;
 
 pub use rigatonn_llm as llm;
 
-use llm::Tool;
+use llm::{Call, Tool, agent::arguments};
 use rigatonn::Store;
 use rigatonn_common::report::EntriesQuery;
 use rigatonn_node::Ledger;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{path::Path, sync::Arc};
 
@@ -97,13 +98,15 @@ pub(crate) fn reading_tools() -> Vec<Tool> {
 /// Uses one of the [`reading_tools`], if `call` is one of them.
 pub(crate) async fn read<S: LedgerStore>(
     ledger: &Arc<Ledger<S>>,
-    name: &str,
-    args: &Value,
+    call: &Call,
 ) -> Option<Result<String, String>> {
     let ledger = ledger.clone();
-    Some(match name {
+    Some(match call.name.as_str() {
         "read_state" => {
-            let path = args["path"].as_str().unwrap_or_default().to_string();
+            let ReadState { path } = match arguments(call) {
+                Ok(args) => args,
+                Err(err) => return Some(Err(err)),
+            };
             blocking(move || {
                 ledger
                     .env()
@@ -114,16 +117,15 @@ pub(crate) async fn read<S: LedgerStore>(
             .await
         }
         "list_entries" => {
+            let ListEntries { limit, kinds } = match arguments(call) {
+                Ok(args) => args,
+                Err(err) => return Some(Err(err)),
+            };
             let query = EntriesQuery {
                 since: None,
                 until: None,
-                limit: Some(args["limit"].as_u64().unwrap_or(20).min(200) as usize),
-                kinds: args["kinds"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|k| k.as_str().map(String::from))
-                    .collect(),
+                limit: Some(limit.unwrap_or(20).min(200) as usize),
+                kinds: kinds.unwrap_or_default(),
             };
             blocking(move || {
                 let entries =
@@ -138,6 +140,18 @@ pub(crate) async fn read<S: LedgerStore>(
         }
         _ => return None,
     })
+}
+
+#[derive(Deserialize)]
+struct ReadState {
+    #[serde(default)]
+    path: String,
+}
+
+#[derive(Deserialize)]
+struct ListEntries {
+    limit: Option<u64>,
+    kinds: Option<Vec<String>>,
 }
 
 /// What a step that read the ledger was, for whoever follows the work.

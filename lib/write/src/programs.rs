@@ -9,14 +9,18 @@ use crate::{
     LedgerStore, blocking, compile_source,
     fetch::Fetch,
     first_error,
-    llm::{Call, Tool, agent},
+    llm::{
+        Call, Tool,
+        agent::{self, arguments},
+    },
     read, read_step, reading_tools,
     simulation::{Programs, ReadBy, Simulation, TryEntry},
 };
 use rigatonn::{Config, ModuleHash, Modules, ReportError, ReportHost, Role, Source};
 use rigatonn_common::report::{Param, Params, ReportFile};
 use rigatonn_node::Ledger;
-use serde_json::{Value, json};
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
 use std::{
     collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
@@ -724,8 +728,7 @@ impl<S: LedgerStore> agent::Tools for Bench<S> {
     }
 
     async fn call(&mut self, call: &Call) -> Result<String, String> {
-        let args = &call.arguments;
-        let file = args["file"].as_str().unwrap_or_default().trim();
+        let file = || arguments::<OnFile>(call).map(|a| a.file.trim().to_string());
         match call.name.as_str() {
             "list_files" => {
                 let files = self.files();
@@ -739,7 +742,7 @@ impl<S: LedgerStore> agent::Tools for Bench<S> {
                 })
             }
             "read_file" => {
-                let source = self.source(file)?;
+                let source = self.source(&file()?)?;
                 let numbered: Vec<String> = source
                     .lines()
                     .enumerate()
@@ -748,15 +751,14 @@ impl<S: LedgerStore> agent::Tools for Bench<S> {
                 Ok(numbered.join("\n"))
             }
             "write_file" => {
-                let text = args["text"].as_str().ok_or("Give the file's text.")?;
-                self.write(file, text.to_string())?;
+                let WriteFile { file, text } = arguments(call)?;
+                let file = file.trim();
+                self.write(file, text)?;
                 Ok(format!("Wrote {file}."))
             }
             "edit_file" => {
-                let (old, new) = (
-                    args["old"].as_str().unwrap_or_default(),
-                    args["new"].as_str().unwrap_or_default(),
-                );
+                let EditFile { file, old, new } = arguments(call)?;
+                let (file, old, new) = (file.trim(), old.as_str(), new.as_str());
                 let source = self.source(file)?;
                 match source.matches(old).count() {
                     _ if old.is_empty() => Err("Say what to change: `old` is empty.".into()),
@@ -773,6 +775,7 @@ impl<S: LedgerStore> agent::Tools for Bench<S> {
                 }
             }
             "delete_file" => {
+                let file = &file()?;
                 if Program::of_file(file)? == Program::State {
                     return Err("The ledger always has its state module.".into());
                 }
@@ -783,36 +786,40 @@ impl<S: LedgerStore> agent::Tools for Bench<S> {
                 Ok(format!("Deleted {file}."))
             }
             "compile" => {
+                let file = &file()?;
                 let wasm = self.build(file).await?;
                 Ok(format!("{file} compiled ({} KiB).", wasm.len() / 1024))
             }
             "try_view" => {
-                let entries = try_entries(&args["entries"])?;
-                let view = args["view"].as_str().unwrap_or_default().trim();
-                let script = args["script"].as_str().unwrap_or_default();
-                self.try_view(view, script, entries).await
+                let TryView {
+                    view,
+                    script,
+                    entries,
+                } = arguments(call)?;
+                self.try_view(view.trim(), &script, entries).await
             }
             "try_report" => {
-                let entries = try_entries(&args["entries"])?;
-                let report = args["report"].as_str().unwrap_or_default().trim();
+                let TryReport {
+                    report,
+                    params: given,
+                    entries,
+                } = arguments(call)?;
                 let mut params = Params::default();
-                if let Some(given) = args["params"].as_object() {
-                    for (name, value) in given {
-                        match value {
-                            Value::Null => {}
-                            Value::String(value) => params.set(name, value.as_str()),
-                            value => params.set(name, value.to_string()),
-                        }
+                for (name, value) in given.into_iter().flatten() {
+                    match value {
+                        Value::Null => {}
+                        Value::String(value) => params.set(&name, value.as_str()),
+                        value => params.set(&name, value.to_string()),
                     }
                 }
-                self.try_report(report, params, entries).await
+                self.try_report(report.trim(), params, entries).await
             }
             "fetch" => match &self.fetch {
                 Some(fetch) => fetch.call(call).await,
                 None => Err("There's no tool called fetch.".into()),
             },
             name => match &self.ledger {
-                Some(ledger) => match read(ledger, name, args).await {
+                Some(ledger) => match read(ledger, call).await {
                     Some(result) => result,
                     None => Err(format!("There's no tool called {name}.")),
                 },
@@ -915,13 +922,37 @@ fn simulate<S: LedgerStore>(
 }
 
 /// The entries a `try_` tool was given to start from, if it was.
-fn try_entries(given: &Value) -> Result<Option<Vec<TryEntry>>, String> {
-    match given {
-        Value::Null => Ok(None),
-        given => serde_json::from_value(given.clone())
-            .map(Some)
-            .map_err(|e| format!("Those aren't entries: {e}")),
-    }
+#[derive(Deserialize)]
+struct OnFile {
+    file: String,
+}
+
+#[derive(Deserialize)]
+struct WriteFile {
+    file: String,
+    text: String,
+}
+
+#[derive(Deserialize)]
+struct EditFile {
+    file: String,
+    old: String,
+    new: String,
+}
+
+#[derive(Deserialize)]
+struct TryView {
+    view: String,
+    #[serde(default)]
+    script: String,
+    entries: Option<Vec<TryEntry>>,
+}
+
+#[derive(Deserialize)]
+struct TryReport {
+    report: String,
+    params: Option<Map<String, Value>>,
+    entries: Option<Vec<TryEntry>>,
 }
 
 /// What a report says it takes, a line each.

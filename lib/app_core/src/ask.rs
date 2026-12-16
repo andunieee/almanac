@@ -12,8 +12,9 @@ use hypereffect::{
 use rigatonn_common::{entry::entry_to_json, report::EntriesQuery};
 use rigatonn_llm::{
     Call, Client, Provider, Tool, Turn,
-    agent::{Event, Stop, Tools, converse},
+    agent::{Event, Stop, Tools, arguments, converse},
 };
+use serde::Deserialize;
 use serde_json::json;
 use std::{
     collections::BTreeSet,
@@ -282,35 +283,30 @@ impl Ask {
     }
 
     fn use_tool(&self, call: &Call) -> Result<String, String> {
-        let args = &call.arguments;
         match call.name.as_str() {
             "read_state" => self
                 .ledger
                 .env()
-                .state_json(args["path"].as_str().unwrap_or_default())
+                .state_json(&arguments::<ReadState>(call)?.path)
                 .map(|v| serde_json::to_string_pretty(&v).unwrap_or_default())
                 .map_err(|e| e.to_string()),
             "list_entries" => {
+                let args: ListEntries = arguments(call)?;
                 let query = EntriesQuery {
-                    since: args["since"].as_u64(),
-                    until: args["until"].as_u64(),
-                    limit: Some(args["limit"].as_u64().unwrap_or(50).min(500) as usize),
-                    kinds: args["kinds"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|k| k.as_str().map(String::from))
-                        .collect(),
+                    since: args.since,
+                    until: args.until,
+                    limit: Some(args.limit.unwrap_or(50).min(500) as usize),
+                    kinds: args.kinds.unwrap_or_default(),
                 };
                 let entries = rigatonn_node::reports::entries(&self.ledger, &query)
                     .map_err(|e| e.to_string())?;
                 let json: Vec<_> = entries.into_iter().map(entry_to_json).collect();
                 Ok(serde_json::to_string_pretty(&json).unwrap_or_default())
             }
-            "ui" => Ok(self.ui(
-                args["lines"].as_str().unwrap_or_default(),
-                args["clear"].as_bool() == Some(true),
-            )),
+            "ui" => {
+                let Draw { lines, clear } = arguments(call)?;
+                Ok(self.ui(&lines, clear == Some(true)))
+            }
             other => Err(format!("There's no tool called {other}.")),
         }
     }
@@ -367,6 +363,26 @@ impl Ask {
             )
         }
     }
+}
+
+#[derive(Deserialize)]
+struct ReadState {
+    #[serde(default)]
+    path: String,
+}
+
+#[derive(Deserialize)]
+struct ListEntries {
+    since: Option<u64>,
+    until: Option<u64>,
+    limit: Option<u64>,
+    kinds: Option<Vec<String>>,
+}
+
+#[derive(Deserialize)]
+struct Draw {
+    lines: String,
+    clear: Option<bool>,
 }
 
 /// The tools of a conversation, on the ledger and canvas it's about.

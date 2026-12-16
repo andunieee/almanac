@@ -2,9 +2,12 @@
 //! computer of the user's own, or only some addresses, read with GET, on a server many share.
 
 use crate::llm::{
-    Call, Tool, http_builder,
+    Call, Tool,
+    agent::arguments,
+    http_builder,
     reqwest::{Method, Url, header::HeaderMap, redirect},
 };
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 
@@ -118,8 +121,8 @@ impl Fetch {
 
     /// Makes the request `call` asks for, saying what came back.
     pub async fn call(&self, call: &Call) -> Result<String, String> {
-        let args = &call.arguments;
-        let given = args["url"].as_str().unwrap_or_default().trim();
+        let args: FetchArgs = arguments(call)?;
+        let given = args.url.trim();
         let url = Url::parse(given).map_err(|e| format!("{given} isn't an address: {e}"))?;
         if !self.reach.allows(&url) {
             return Err(format!(
@@ -128,19 +131,19 @@ impl Fetch {
         }
         let mut request = match &*self.reach {
             Reach::Anywhere => {
-                let method = args["method"].as_str().unwrap_or("GET").trim();
+                let method = args.method.as_deref().unwrap_or("GET").trim();
                 let method = Method::from_bytes(method.to_ascii_uppercase().as_bytes())
                     .map_err(|_| format!("{method} isn't an HTTP method."))?;
                 let mut request = self.http.request(method, url.clone());
-                for (name, value) in args["headers"].as_object().into_iter().flatten() {
+                for (name, value) in args.headers.into_iter().flatten() {
                     let value = match value {
-                        Value::String(value) => value.clone(),
+                        Value::String(value) => value,
                         value => value.to_string(),
                     };
                     request = request.header(name.as_str(), value);
                 }
-                if let Some(body) = args["body"].as_str() {
-                    request = request.body(body.to_string());
+                if let Some(body) = args.body {
+                    request = request.body(body);
                 }
                 request
             }
@@ -170,7 +173,7 @@ impl Fetch {
         let mut said = format!("HTTP {status}, {kind}");
         match std::str::from_utf8(&body) {
             Ok(text) => {
-                let from = (args["from"].as_u64().unwrap_or(0) as usize).min(text.len());
+                let from = (args.from.unwrap_or(0) as usize).min(text.len());
                 let from = (0..=from)
                     .rev()
                     .find(|&i| text.is_char_boundary(i))
@@ -207,6 +210,15 @@ impl Fetch {
             (true, method) => format!("{method} {url}: {line}"),
         }
     }
+}
+
+#[derive(Deserialize)]
+struct FetchArgs {
+    url: String,
+    method: Option<String>,
+    headers: Option<serde_json::Map<String, Value>>,
+    body: Option<String>,
+    from: Option<u64>,
 }
 
 fn content_type(headers: &HeaderMap) -> String {
