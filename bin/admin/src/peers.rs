@@ -1,5 +1,5 @@
-//! The peers: this device's key and ticket, for members' apps and servers to add it, and the
-//! peers it connects to, which it keeps connected to. It finds peers on the local network too.
+//! The peers: this device's key, the peers connected, and joining a ledger another leader leads
+//! with an invite it made. It finds peers on the local network too.
 
 use freya::prelude::*;
 use rigatonn_app::{theme::use_palette, widgets::*};
@@ -13,17 +13,17 @@ impl Component for PeersScreen {
     fn render(&self) -> impl IntoElement {
         let p = use_palette();
         let model = use_model();
-        let mut peer = use_state(String::new);
+        let mut invite = use_state(String::new);
         let mut problem = use_state(|| None::<String>);
         let Some(peers) = model.read().as_ref().map(|s| s.peers.clone()) else {
             return rect();
         };
-        let connect = {
+        let join = {
             let model = model.clone();
             move |()| {
-                let failed = model.attempt(|a| a.connect(&peer.peek()));
+                let failed = model.attempt(|a| a.join(&invite.peek()));
                 if failed.is_none() {
-                    peer.set(String::new());
+                    invite.set(String::new());
                 }
                 problem.set(failed);
             }
@@ -38,9 +38,7 @@ impl Component for PeersScreen {
                         "Its key, which ledgers name it by as a member:",
                         p.text_muted,
                     ))
-                    .child(code(peers.node_id.clone(), p.text))
-                    .child(small("Its ticket, for peers to reach it:", p.text_muted))
-                    .child(code(peers.ticket.clone(), p.text)),
+                    .child(code(peers.node_id.clone(), p.text)),
             )
             .child(
                 card(&p)
@@ -54,10 +52,10 @@ impl Component for PeersScreen {
                         p.text_muted,
                     ))
                     .child(
-                        Field::new(peer)
-                            .label("Connect to a peer, by its ticket or key".to_string()),
+                        Field::new(invite)
+                            .label("Join a ledger, with an invite its leader made".to_string()),
                     )
-                    .child(button_row().child(Btn::new("Connect").on_press(connect)))
+                    .child(button_row().child(Btn::new("Join").on_press(join)))
                     .maybe_child(failure(&p, problem.read().clone()))
                     .maybe(!peers.note.is_empty(), |el| {
                         el.child(small(peers.note.clone(), p.text_muted))

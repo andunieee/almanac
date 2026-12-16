@@ -115,7 +115,7 @@ impl Component for About {
     }
 }
 
-/// Who syncs it: the leader, and the members it names, which it adds by their keys.
+/// Who syncs it: the leader, and the members it names, who join with the invites it makes.
 #[derive(PartialEq)]
 struct Members(LedgerView);
 
@@ -124,25 +124,22 @@ impl Component for Members {
         let p = use_palette();
         let model = use_model();
         let ledger = &self.0;
-        let mut key = use_state(String::new);
-        let mut name = use_state(String::new);
+        let mut invite = use_state(|| None::<String>);
         let mut problem = use_state(|| None::<String>);
-        let add = {
+        let make = {
             let (model, id) = (model.clone(), ledger.id.clone());
             move |()| {
-                let failed = model.attempt(|a| a.add_member(&id, &key.peek(), &name.peek()));
-                if failed.is_none() {
-                    key.set(String::new());
-                    name.set(String::new());
-                }
+                let mut made = None;
+                let failed = model.attempt(|a| a.invite(&id).map(|code| made = Some(code)));
+                invite.set(made);
                 problem.set(failed);
             }
         };
         card(&p)
             .child(title("Members"))
             .child(small(
-                "Only they sync the ledger. A peer is added by its key, which its app shows \
-                 in its peers, or its ticket, or from the peers connected.",
+                "Only they sync the ledger. A device becomes a member with an invite, used once, \
+                 which its app, rig or server joins with while this device is running.",
                 p.text_muted,
             ))
             .children(ledger.members.iter().map(|member| {
@@ -153,26 +150,10 @@ impl Component for Members {
                 }
                 .into_element()
             }))
-            .maybe(ledger.leads && !ledger.newcomers.is_empty(), |el| {
-                el.child(divider(&p))
-                    .child(small("Connected, and not members:", p.text_muted))
-                    .children(ledger.newcomers.iter().map(|newcomer| {
-                        let (model, id) = (model.clone(), ledger.id.clone());
-                        let (key, name) = (newcomer.key.clone(), newcomer.name.clone());
-                        button_row()
-                            .child(label().text(newcomer.name.clone()))
-                            .child(code(newcomer.key[..12].to_string(), p.text_muted))
-                            .child(Btn::new("Add").text().on_press(move |()| {
-                                problem.set(model.attempt(|a| a.add_member(&id, &key, &name)))
-                            }))
-                            .into_element()
-                    }))
-            })
             .maybe(ledger.leads, |el| {
                 el.child(divider(&p))
-                    .child(Field::new(key).label("A new member's key or ticket".to_string()))
-                    .child(Field::new(name).label("What to call it".to_string()))
-                    .child(button_row().child(Btn::new("Add").on_press(add)))
+                    .maybe_child(invite.read().clone().map(|invite| code(invite, p.text)))
+                    .child(button_row().child(Btn::new("Make an invite").on_press(make)))
             })
             .maybe_child(failure(&p, problem.read().clone()))
     }

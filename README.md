@@ -108,25 +108,20 @@ they sync.
 ### 5. Show it in the app
 
 Run the app on your computer (`just run-app`) or your phone (`just run-android`, with it
-plugged in). Its **Peers** tab shows its node id, under *This device*. Make it a member, in
-`ledger.toml`:
-
-```toml
-members = [{ key = "<the app's node id>", name = "phone" }]
-```
-
-and push, then run this peer's node:
+plugged in). Devices become members of a ledger only with an invite its leader makes, used
+once. Make one, and run this peer's node, which the app reaches to use it:
 
 ```sh
-rig push
-rig node            # says its node id: "peer <its node id>"; Ctrl-C stops it
+rig invite          # prints the invite: rig…
+rig node            # Ctrl-C stops it
 ```
 
-In the app's **Peers**, add the node by its node id (*Ticket or node id*, then *Add*): the app
-joins `groceries` from it, and the node is one of that ledger's peers from then on (each ledger
-has its own: a peer added for one doesn't show in the others). The app shows the view, takes
-entries, and syncs them with the node while both are running, on the same network or not.
-Stop the node before you push again, and run it again after.
+In the app's **Peers**, paste the invite under *Join a ledger* (or scan it as a QR code, which
+`rig invite | qrencode -t ansiutf8` shows), then *Join*: the leader makes the app a member,
+and the app joins `groceries`. Each ledger has its own peers: one met for a ledger doesn't show
+in the others. The app shows the view, takes entries, and syncs them with the node while both
+are running, on the same network or not. Stop the node before you push again, and run it again
+after.
 
 To make the ledger from the admin app instead, see [Leading ledgers from the admin
 app](#leading-ledgers-from-the-admin-app): it founds a ledger given only its name, and has a
@@ -447,8 +442,8 @@ modules that are.
 cargo run -p rigatonn_app
 ```
 
-The app doesn't found ledgers: make it a member of this one (`member <its node id>`, as in the
-next step, its node id in its Peers), and it joins it. Its leader adds views in the app's
+The app doesn't found ledgers: it joins this one with an invite (`invite`, as in the next step,
+pasted in its Peers), as a member. Its leader adds views in the app's
 settings, in the ledger's Modules. The app renders the view (with buttons to switch, if there are several) and
 lists the entries with their times ("around 9h"). When the ledger's leader lends a model for
 dictation (see below), the app puts what's said into the view with it.
@@ -458,14 +453,17 @@ modules to the device with `adb push <file>.wasm /sdcard/Download/` to pick them
 
 ### 9. Share the ledger
 
-Members keep full copies and sync directly, over iroh. With a second peer in `tmp/tally2`:
+Members keep full copies and sync directly, over iroh. Only the leader makes members, with
+invites, each used once. With a second peer in `tmp/tally2`:
 
 ```sh
-target/debug/rig --dir tmp/tally2 id                                # peer <its node id>
-target/debug/rig --dir tmp/tally member <its node id> laptop        # the leader makes it a member
-target/debug/rig --dir tmp/tally id                                 # peer <the leader's node id>
-target/debug/rig --dir tmp/tally2 join --peer <the leader's node id>
+target/debug/rig --dir tmp/tally invite        # prints the invite: rig…
+target/debug/rig --dir tmp/tally node          # the leader's node, which the invite reaches
+target/debug/rig --dir tmp/tally2 join <the invite>
 ```
+
+A member that meets another that never heard of it gives it the leader's newer config, which
+names it, so it's accepted without the leader around.
 
 **Inside:**
 
@@ -486,8 +484,7 @@ applied.
 just run-admin    # its data under DATA_DIR, or rigatonn-admin in the platform's data directory
 ```
 
-`run-admin` and `build-admin` build the wasm SDK it compiles programs with first, which it
-embeds. The admin app is a peer like the others, without entries or states to show: it founds
+It builds the wasm SDK it compiles programs with, and embeds it. The admin app is a peer like the others, without entries or states to show: it founds
 ledgers (given only a name) and leads them. Only it founds ledgers, takes members out and
 changes rules: the app and the server don't. A new ledger starts with four files of Rust, from
 templates:
@@ -503,10 +500,10 @@ accounts with providers set up in its Models tab. **Publish** compiles the files
 signs a config naming what they compiled to, with their sources, tagged `rust`: every member gets
 the sources with the config, to read, and runs the modules, which sync on their own.
 
-Its Ledger tab has the rest of the config: the members (added by their keys or tickets), the
-member offered to lead, the rule, and the models the members' apps take dictation with, which
-it lends them from its accounts (their keys go to every member). Its Peers tab has its key and
-ticket, and connects to peers. It joins the ledgers peers make it a member of.
+Its Ledger tab has the rest of the config: the members (who join with the invites it makes
+there), the member offered to lead, the rule, and the models the members' apps take dictation
+with, which it lends them from its accounts (their keys go to every member). Its Peers tab has
+its key, and joins ledgers with invites other leaders make.
 
 ## Testing
 

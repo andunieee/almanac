@@ -6,11 +6,11 @@
 //! ledger's leader lends its members one of them for dictation, in the ledger's config.
 //!
 //! Its data is under `DATA_DIR`, or `rigatonn-admin` in the platform's data directory:
-//! `ledgers/`, `iroh.key`, `ai.json`, `peers` (the tickets of peers it keeps connected to), and
-//! `drafts/<ledger>/`, the files of each ledger's programs as they're being written.
+//! `ledgers/`, `iroh.key`, `ai.json`, and `drafts/<ledger>/`, the files of each ledger's programs
+//! as they're being written.
 
 use futures_channel::oneshot;
-use rigatonn::{Config, LedgerId, Member, ModuleHash, Modules, RedbStore, Source};
+use rigatonn::{Config, LedgerId, ModuleHash, Modules, RedbStore, Source};
 use rigatonn_common::{ai::Account, entry::to_hex};
 use rigatonn_llm::{self as llm, Ai, Client, Turn, Wire};
 use rigatonn_node::{
@@ -60,8 +60,6 @@ pub struct LedgerView {
     pub offered_to_me: bool,
     pub rule: String,
     pub members: Vec<MemberView>,
-    /// the peers connected that aren't members, which its leader can add
-    pub newcomers: Vec<Newcomer>,
     /// the models it lends for dictation and speech, if any
     pub dictation: Option<Lent>,
     pub speech: Option<Lent>,
@@ -93,15 +91,6 @@ pub struct MemberView {
     pub leader: bool,
     pub offered: bool,
     pub me: bool,
-}
-
-/// A peer connected that isn't a member of the ledger.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Newcomer {
-    /// its key, hex
-    pub key: String,
-    /// what it calls itself, or a few characters of its key
-    pub name: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -180,7 +169,6 @@ pub struct AiView {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PeersView {
     pub node_id: String,
-    pub ticket: String,
     /// the peers connected, by name where it's known
     pub connected: Vec<String>,
     /// what went wrong lately with peers, if anything
@@ -277,9 +265,6 @@ impl Admin {
             listener,
             data_dir,
         });
-        for peer in admin.saved_peers() {
-            admin.node.cmd_tx.send(net::Cmd::Connect { peer }).ok();
-        }
         let weak = Arc::downgrade(&admin);
         std::thread::Builder::new()
             .name("node events".into())
@@ -475,20 +460,6 @@ impl Admin {
             })
             .collect();
         members.sort_by_key(|m| !m.leader);
-        let mut newcomers: Vec<Newcomer> = self
-            .node
-            .connected()
-            .keys()
-            .filter(|peer| !config.is_member(peer.as_bytes()))
-            .map(|peer| Newcomer {
-                key: to_hex(peer.as_bytes()),
-                name: names
-                    .get(&peer.to_string())
-                    .cloned()
-                    .unwrap_or_else(|| short(peer.as_bytes())),
-            })
-            .collect();
-        newcomers.sort_by(|a, b| a.name.cmp(&b.name));
         let lent = |account: &Account| Lent {
             account: account.id.clone(),
             model: account.model.clone(),
@@ -519,7 +490,6 @@ impl Admin {
             offered_to_me: config.offered_to == Some(me),
             rule: config.rule.clone(),
             members,
-            newcomers,
             dictation: config.dictation.as_ref().map(|d| lent(&d.chat)),
             speech: config
                 .dictation
@@ -555,19 +525,20 @@ impl Admin {
 
     // members
 
-    /// Makes the peer whose key (or ticket) is `key` a member, called `name`.
-    pub fn add_member(&self, id: &str, key: &str, name: &str) -> Result<(), String> {
-        let key = key.trim();
-        let key = net::parse_addr(key)
-            .map_err(|_| "That's not a peer's key or ticket.".to_string())?
-            .id;
-        let key = *key.as_bytes();
-        if self.ledger(id)?.config().is_member(&key) {
-            return Err("It's a member already.".into());
-        }
-        let name = name.trim().to_string();
-        self.reconfigure(id, |c| c.members.push(Member { key, name }), Modules::new())
-            .map(|_| ())
+    /// An invite to a ledger this device leads, used once: the device that uses it becomes a
+    /// member.
+    pub fn invite(&self, id: &str) -> Result<String, String> {
+        let ledger = self.ledger(id)?;
+        let nonce = self
+            .library
+            .invite(&ledger.id)
+            .map_err(|e| format!("{e:#}"))?;
+        Ok(self.node.invite(ledger.id, nonce).to_string())
+    }
+
+    #[doc(hidden)]
+    pub fn library(&self) -> &Library<RedbStore> {
+        &self.library
     }
 
     /// Calls the member `key` (hex) `name`.
@@ -1053,16 +1024,6 @@ impl Admin {
 
     // peers
 
-    fn saved_peers(&self) -> Vec<String> {
-        std::fs::read_to_string(self.data_dir.join("peers"))
-            .unwrap_or_default()
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .map(str::to_string)
-            .collect()
-    }
-
     pub fn peers(&self) -> PeersView {
         let names = lock(&self.names).clone();
         let mut connected: Vec<String> = self
@@ -1080,30 +1041,21 @@ impl Admin {
         connected.sort();
         PeersView {
             node_id: self.node.node_id.to_string(),
-            ticket: self.node.ticket(),
             connected,
             note: lock(&self.note).clone(),
         }
     }
 
-    /// Connects to a peer (its ticket or key), now and whenever the admin opens.
-    pub fn connect(&self, peer: &str) -> Result<(), String> {
-        let peer = peer.trim().to_string();
-        if peer.is_empty() {
-            return Err("Which peer? Enter its ticket or key.".into());
+    /// Becomes a member of the ledger an invite is to, and joins it.
+    pub fn join(&self, code: &str) -> Result<(), String> {
+        let invite: rigatonn_node::Invite = code.parse().map_err(|e| format!("{e}"))?;
+        if self.library.contains(&invite.ledger) {
+            return Err("That ledger is here already.".into());
         }
         self.node
             .cmd_tx
-            .send(net::Cmd::Connect { peer: peer.clone() })
-            .map_err(|_| "The node stopped.".to_string())?;
-        let mut peers = self.saved_peers();
-        if !peers.contains(&peer) {
-            peers.push(peer);
-            std::fs::write(self.data_dir.join("peers"), peers.join("\n"))
-                .map_err(|e| format!("Couldn't keep it: {e}"))?;
-        }
-        self.changed();
-        Ok(())
+            .send(net::Cmd::Join { invite })
+            .map_err(|_| "The node stopped.".to_string())
     }
 }
 

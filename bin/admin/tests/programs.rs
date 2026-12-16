@@ -90,10 +90,20 @@ fn programs_are_published_as_they_are_written() {
         "It's published as it is already."
     );
 
-    // its members, and the one it offers to lead
+    // its members, who join with its invites, used once, and the one it offers to lead
     let key = "ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6";
-    admin.add_member(&id, key, "Bea").unwrap();
-    assert!(admin.add_member(&id, key, "Bea again").is_err());
+    let invite: rigatonn_node::Invite = admin.invite(&id).unwrap().parse().unwrap();
+    let bytes: [u8; 32] = rigatonn_common::entry::from_hex(key)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let redeem = || {
+        admin
+            .library()
+            .redeem(&invite.ledger, &invite.nonce, bytes, "Bea")
+    };
+    redeem().unwrap();
+    assert!(redeem().is_err());
     admin.offer_lead(&id, Some(key)).unwrap();
     assert_eq!(admin.set_rule(&id, "author.member"), Ok(0));
     assert!(admin.set_rule(&id, "entry.kind ==").is_err());
