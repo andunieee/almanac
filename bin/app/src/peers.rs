@@ -296,9 +296,18 @@ impl Component for Peer {
             let add = (!peer.blocked)
                 .then(|| peer.addable.clone())
                 .unwrap_or_default();
+            // adding one that connected on its own accepts it: once both added each other, either
+            // can make the other a member of a ledger it leads
+            let accept = (!peer.added && !peer.blocked).then(|| {
+                let (model, id) = (model.clone(), id.clone());
+                Btn::new("Add")
+                    .text()
+                    .on_press(move |()| problem.set(model.add_peer(&id)))
+            });
             let (block_model, block_id, blocked) = (model.clone(), id.clone(), peer.blocked);
             let forget_id = id.clone();
             button_row()
+                .maybe_child(accept)
                 .children(add.into_iter().map(|ledger| {
                     let (model, id) = (model.clone(), id.clone());
                     Btn::new(format!("Add to {}", ledger.name))
@@ -337,6 +346,7 @@ impl Component for Peer {
                 },
             )
             .child(small(status(peer), p.text_muted))
+            .maybe_child(added(peer).map(|text| small(text, p.text_muted)))
             .maybe(!peer.shared.is_empty(), |el| {
                 el.child(small(
                     format!("Member of {}", peer.shared.join(", ")),
@@ -382,6 +392,17 @@ impl Component for Peer {
 
     fn render_key(&self) -> DiffKey {
         DiffKey::from(&self.0.id)
+    }
+}
+
+/// Who added whom, while they haven't both: only then do they share ledgers.
+fn added(peer: &PeerView) -> Option<&'static str> {
+    match (peer.added, peer.added_you) {
+        _ if peer.blocked => None,
+        (true, true) => None,
+        (true, false) => Some("Hasn't added this device yet"),
+        (false, true) => Some("Added this device: add it back to share ledgers"),
+        (false, false) => Some("Neither added the other"),
     }
 }
 

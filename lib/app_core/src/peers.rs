@@ -1,5 +1,6 @@
 //! The peers the app knows: those the user added (by address or from the ones found around),
-//! which are kept connected, and those that connected to it, with what each calls itself. Kept
+//! which are kept connected, and those that connected to it, with what each calls itself and
+//! whether it added this device (only peers that added each other share ledgers). Kept
 //! in `peers.json`; what's learned about them while running (what they offer, when they last
 //! synced) isn't.
 
@@ -28,6 +29,9 @@ pub struct SavedPeer {
     pub dial: bool,
     #[serde(default)]
     pub blocked: bool,
+    /// it added this device, as its catalog said last
+    #[serde(default)]
+    pub added_me: bool,
 }
 
 /// A peer found around, that isn't necessarily known.
@@ -125,6 +129,7 @@ impl PeerBook {
                 name,
                 dial: true,
                 blocked: false,
+                added_me: false,
             }),
         }
         self.save()
@@ -146,6 +151,24 @@ impl PeerBook {
             }
             _ => Ok(()),
         }
+    }
+
+    /// Notes whether a known peer added this device, as its catalog says.
+    pub fn added_me(&mut self, id: PublicKey, added: bool) -> anyhow::Result<()> {
+        match self.get_mut(&id) {
+            Some(peer) if peer.added_me != added => {
+                peer.added_me = added;
+                self.save()
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether this device and a peer added each other, so either may make the other a member
+    /// of a ledger it leads, and this device joins those it's made a member of.
+    pub fn mutual(&self, id: &PublicKey) -> bool {
+        self.get(id)
+            .is_some_and(|p| p.dial && p.added_me && !p.blocked)
     }
 
     /// What a peer calls itself, if it said.
@@ -172,6 +195,7 @@ impl PeerBook {
             name,
             dial: false,
             blocked: false,
+            added_me: false,
         });
         self.save()
     }
@@ -198,6 +222,7 @@ impl PeerBook {
                 name: String::new(),
                 dial: false,
                 blocked,
+                added_me: false,
             }),
         }
         self.save()
@@ -240,6 +265,8 @@ mod tests {
         book.named(a, " Phone ").unwrap();
         book.named(a, "").unwrap();
         book.set_blocked(b, true).unwrap();
+        book.added_me(a, true).unwrap();
+        book.added_me(b, true).unwrap();
 
         let book = PeerBook::open(path).unwrap();
         assert_eq!(book.saved.len(), 2);
@@ -247,5 +274,7 @@ mod tests {
         assert_eq!((book.name_of(&a), phone.dial), (Some("Phone"), true));
         assert_eq!(book.name_of(&b), None);
         assert!(book.is_blocked(&b) && !book.is_blocked(&a));
+        // only a peer added here that added this device too is mutual
+        assert!(book.mutual(&a) && !book.mutual(&b));
     }
 }

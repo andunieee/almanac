@@ -305,7 +305,12 @@ pub struct PeerView {
     pub around: Vec<String>,
     /// the names of the ledgers here it's a member of, which it syncs
     pub shared: Vec<String>,
+    /// this device added it, so it's kept connected
+    pub added: bool,
+    /// it added this device
+    pub added_you: bool,
     /// the ledgers this device leads that it isn't a member of, which it could be added to
+    /// (only once both added each other)
     pub addable: Vec<LedgerRef>,
     /// the ledgers it shares with this device that this device doesn't have yet
     pub offers: Vec<OfferView>,
@@ -358,6 +363,10 @@ impl Host for AppHost {
 
     fn accept(&self, peer: &PublicKey) -> bool {
         !lock(&self.book).is_blocked(peer)
+    }
+
+    fn added(&self, peer: &PublicKey) -> bool {
+        lock(&self.book).get(peer).is_some_and(|p| p.dial)
     }
 }
 
@@ -796,13 +805,19 @@ impl RigatonnApp {
     }
 
     /// Makes a peer a member of a ledger, as its leader: it syncs it from then on. It's known
-    /// by `name`, or else by what it calls itself, to rules and every member.
+    /// by `name`, or else by what it calls itself, to rules and every member. Only a peer this
+    /// device added, that added it too, can be.
     pub fn add_member(&self, id: String, peer: String, name: String) -> Result<(), AppError> {
         let peer = parse_peer(&peer)?;
         let key = *peer.as_bytes();
         let ledger = parse_ledger(&id)?;
         if self.ledger(&id)?.config().is_member(&key) {
             return Err(failed("It's a member already."));
+        }
+        if !lock(&self.shared.book).mutual(&peer) {
+            return Err(failed(
+                "Only a peer that added this device, and that this device added, can be a member.",
+            ));
         }
         let name = match name.trim() {
             "" => lock(&self.shared.book)
@@ -1335,9 +1350,12 @@ impl RigatonnApp {
                     .into(),
                     around: around(&id),
                     shared: member_of.iter().map(|c| ledger_name(c)).collect(),
+                    added: saved.is_some_and(|p| p.dial),
+                    added_you: saved.is_some_and(|p| p.added_me),
                     addable: configs
                         .iter()
                         .filter(|c| c.leader == *me.as_bytes() && !c.is_member(key))
+                        .filter(|_| book.mutual(&id))
                         .map(|c| LedgerRef {
                             id: c.ledger.to_hex(),
                             name: ledger_name(c),
@@ -1395,8 +1413,9 @@ impl RigatonnApp {
         }
     }
 
-    /// Adds a peer by its ticket or node id (or one found around), and keeps it connected,
-    /// syncing the ledgers both are members of.
+    /// Adds a peer by its ticket or node id (or one found around, or one that connected), and
+    /// keeps it connected, syncing the ledgers both are members of. Once it added this device
+    /// too, either can make the other a member of a ledger it leads.
     pub fn add_peer(&self, address: String) -> Result<(), AppError> {
         let address = address.trim().to_string();
         if address.is_empty() {
@@ -1588,8 +1607,16 @@ fn handle_node_events(events: mpsc::Receiver<net::Event>, shared: &Arc<Shared>) 
             }
             net::Event::Catalog { peer, catalog } => {
                 // a peer lists the ledgers this device is a member of: those a leader made it a
-                // member of are joined right away
-                for ledger in &catalog.ledgers {
+                // member of are joined right away, if this device added the peer (or else they
+                // wait for the user to get them)
+                let added = {
+                    let mut book = book();
+                    if let Err(err) = book.added_me(peer, catalog.added) {
+                        book.note(format!("couldn't save peers: {err:#}"));
+                    }
+                    book.get(&peer).is_some_and(|p| p.dial)
+                };
+                for ledger in catalog.ledgers.iter().filter(|_| added) {
                     if !shared.library.contains(&ledger.id)
                         && lock(&shared.joining).insert(ledger.id)
                     {

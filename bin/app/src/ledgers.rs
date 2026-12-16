@@ -398,7 +398,8 @@ fn label_text(p: &crate::theme::Palette, text: String) -> impl IntoElement {
 }
 
 /// A ledger's members, as its leader sees them: they can be offered to lead, and the known peers
-/// that aren't members yet added. Only the admin app takes them out.
+/// that aren't members yet (and that added this device, as it added them) added. Only the admin
+/// app takes them out.
 #[derive(PartialEq)]
 struct Members(LedgerView, Vec<PeerView>);
 
@@ -411,7 +412,7 @@ impl Component for Members {
         let others: Vec<PeerView> = self
             .1
             .iter()
-            .filter(|peer| !peer.blocked && ledger.members.iter().all(|m| m.id != peer.id))
+            .filter(|peer| peer.addable.iter().any(|l| l.id == ledger.id))
             .cloned()
             .collect();
 

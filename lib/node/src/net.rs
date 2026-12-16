@@ -45,7 +45,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use crate::library::{Ledger, Library};
 use crate::session::{SharedEnv, SyncStats, read_frame, sync_session, write_frame};
 
-pub const ALPN: &[u8] = b"rigatonn/sync/9";
+pub const ALPN: &[u8] = b"rigatonn/sync/10";
 /// Tells a peer found on the local network that this node is around too: a [`Hello`] on a
 /// unidirectional stream, and the connection closes.
 pub const HELLO_ALPN: &[u8] = b"rigatonn/hello/2";
@@ -76,12 +76,13 @@ pub struct LedgerInfo {
     pub size: u64,
 }
 
-/// What a node tells a connected peer about itself: what it's called, and the ledgers the peer
-/// is a member of.
+/// What a node tells a connected peer about itself: what it's called, the ledgers the peer is a
+/// member of, and whether it added the peer ([`Host::added`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Catalog {
     pub name: String,
     pub ledgers: Vec<LedgerInfo>,
+    pub added: bool,
 }
 
 /// What a node around says when it says hello.
@@ -134,6 +135,13 @@ pub trait Host: Send + Sync + 'static {
 
     /// Whether to talk to `peer` at all (e.g. it's not blocked).
     fn accept(&self, peer: &PublicKey) -> bool {
+        let _ = peer;
+        true
+    }
+
+    /// Whether `peer` was added here (e.g. by the user), which its catalog tells it: a peer is
+    /// only made a member of a ledger once both added each other.
+    fn added(&self, peer: &PublicKey) -> bool {
         let _ = peer;
         true
     }
@@ -593,10 +601,13 @@ impl<H: Host> Node<H> {
             };
             match request {
                 Request::Catalog => {
-                    let ledgers = self.blocking(move |h| Self::offered(h, &peer)).await?;
+                    let (ledgers, added) = self
+                        .blocking(move |h| (Self::offered(h, &peer), h.added(&peer)))
+                        .await?;
                     let catalog = Catalog {
                         name: lock(&self.name).clone(),
                         ledgers,
+                        added,
                     };
                     write_frame(&mut send, &catalog).await?;
                     send.finish().ok();
@@ -868,7 +879,11 @@ impl<H: Host> Node<H> {
         }
         let existing = lock(&self.connections).get(&id).cloned();
         match existing {
-            Some(conn) => self.refresh(conn).await,
+            // it learns it was added with the catalog it asks for again
+            Some(conn) => {
+                self.catalog_changed(conn.clone());
+                self.refresh(conn).await
+            }
             None => self.dial(addr).await,
         }
     }
@@ -1120,23 +1135,28 @@ impl<H: Host> Node<H> {
         self.keep_members().await;
         let connections = lock(&self.connections).clone();
         for conn in connections.into_values() {
-            let node = self.clone();
-            tokio::spawn(async move {
-                let notify = async {
-                    let (mut send, _recv) = conn.open_bi().await?;
-                    write_frame(&mut send, &Request::CatalogChanged).await?;
-                    send.finish()?;
-                    send.stopped().await?;
-                    anyhow::Ok(())
-                };
-                if let Err(err) = notify.await {
-                    node.error(format!(
-                        "telling {} about the catalog: {err:#}",
-                        conn.remote_id().fmt_short()
-                    ));
-                }
-            });
+            self.catalog_changed(conn);
         }
+    }
+
+    /// Tells a connected peer this node's catalog changed, so it asks again.
+    fn catalog_changed(&self, conn: Connection) {
+        let node = self.clone();
+        tokio::spawn(async move {
+            let notify = async {
+                let (mut send, _recv) = conn.open_bi().await?;
+                write_frame(&mut send, &Request::CatalogChanged).await?;
+                send.finish()?;
+                send.stopped().await?;
+                anyhow::Ok(())
+            };
+            if let Err(err) = notify.await {
+                node.error(format!(
+                    "telling {} about the catalog: {err:#}",
+                    conn.remote_id().fmt_short()
+                ));
+            }
+        });
     }
 }
 

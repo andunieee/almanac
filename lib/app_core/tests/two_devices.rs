@@ -1,5 +1,6 @@
 //! Two apps on this machine, through the interface the UI uses: one adds the other by its
-//! ticket, the leader of a ledger makes the other a member, which joins it, entries and their
+//! ticket, and is added back, the leader of a ledger makes the other a member (only once both
+//! added each other), which joins it, entries and their
 //! versions sync both ways, and the member follows the leader's state module; the members
 //! a leader adds, by the names it gives them, reach every member; and they find each other on
 //! the local network (`just test-views`).
@@ -104,14 +105,26 @@ fn two_devices_sync() {
         a.peers().known[0].name == "Bea's phone"
     });
 
-    // connected, they share nothing: each could add the other to the Score it leads
+    // b added a, but a didn't add b: neither can make the other a member yet
+    let b_id = b.peers().node_id;
+    wait_for("a to hear b added it", || a.peers().known[0].added_you);
+    let on_a = &a.peers().known[0];
+    assert!(!on_a.added && on_a.addable.is_empty());
+    assert!(b.peers().known[0].addable.is_empty());
+    assert!(
+        a.add_member(counter.id.clone(), b_id.clone(), "".into())
+            .is_err()
+    );
+
+    // once a adds b back, each could add the other to the Score it leads
+    a.add_peer(b_id.clone()).unwrap();
+    wait_for("b to hear a added it", || b.peers().known[0].added_you);
     let addable = &a.peers().known[0].addable;
     assert_eq!(addable.len(), 1);
     assert_eq!((&addable[0].id, &*addable[0].name), (&counter.id, "Score"));
     assert_ne!(b.peers().known[0].addable[0].id, counter.id);
 
     // once b is a member, b joins it, and gets its entries
-    let b_id = b.peers().node_id;
     assert!(a.name_peer(b_id.clone(), "Bea".into()).is_err());
     a.add_member(counter.id.clone(), b_id.clone(), "".into())
         .unwrap();
@@ -249,12 +262,25 @@ fn members_reach_every_member() {
     let (b, c) = (open(dirs[1].path(), "b"), open(dirs[2].path(), "c"));
     let counter = counter.id;
     let id = |app: &RigatonnApp| app.peers().node_id;
-    a.add_member(counter.clone(), id(&b), "".into()).unwrap();
+    // a and each of the others add each other before either is a member
+    let added_each_other = |other: &RigatonnApp| {
+        a.add_peer(id(other)).unwrap();
+        wait_for("a and it to add each other", || {
+            a.peers()
+                .known
+                .iter()
+                .any(|p| p.id == id(other) && !p.addable.is_empty())
+        });
+    };
     b.add_peer(ticket(&a)).unwrap();
+    wait_for("a to know b", || a.peers().known.len() == 1);
+    added_each_other(&b);
+    a.add_member(counter.clone(), id(&b), "".into()).unwrap();
     wait_for("b to join", || ledger(&b, &counter).is_some());
 
     c.add_peer(ticket(&a)).unwrap();
     wait_for("a to know c", || a.peers().known.len() == 2);
+    added_each_other(&c);
     a.add_member(counter.clone(), id(&c), "Cy".into()).unwrap();
     wait_for("b to see c", || {
         b.peers()
