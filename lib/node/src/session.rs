@@ -3,8 +3,13 @@
 //! Frames are a little-endian `u32` length followed by messagepack. Peers alternate [`Turn`]s,
 //! the initiator first. A peer that receives an empty turn and has nothing left to send ends
 //! the session by closing its side; the other peer then reads end-of-stream.
+//!
+//! A peer can't keep a session going forever: it fails once the peer sent ranges in more turns
+//! than any reconciliation needs ([`MAX_RANGE_TURNS`]), or sent too many turns that bring
+//! nothing ([`MAX_IDLE_TURNS`]). Each version is sent once per session, however often it's
+//! asked for.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use rigatonn::sync::{self, Key, Turn};
@@ -19,6 +24,14 @@ pub type SharedEnv<S> = Arc<Mutex<RunEnvironment<S>>>;
 const MAX_FRAME: usize = 64 * 1024 * 1024;
 /// Entries per turn; the rest are sent in later turns.
 const MAX_ENTRIES_PER_TURN: usize = 256;
+/// The most turns of the peer's that carry ranges. Each round trip splits a range into
+/// [`sync::SPLIT_BUCKETS`] until it holds [`sync::KEYS_THRESHOLD`] keys, so even 2^64 keys take
+/// about 15 levels, the peer sending ranges on half of them: only a malicious peer sends more.
+const MAX_RANGE_TURNS: usize = 64;
+/// The most turns of the peer's that bring nothing: no ranges, no new versions, and nothing
+/// to send back. An honest peer only sends one when a version it sends got here some other
+/// way meanwhile.
+const MAX_IDLE_TURNS: usize = 16;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct SyncStats {
@@ -71,6 +84,9 @@ pub async fn sync_session<S: Store + 'static>(
 ) -> anyhow::Result<SyncStats> {
     let mut stats = SyncStats::default();
     let mut outbox: VecDeque<Key> = VecDeque::new();
+    // what's been queued to send, so nothing is sent twice
+    let mut queued: HashSet<Key> = HashSet::new();
+    let (mut range_turns, mut idle_turns) = (0, 0);
 
     if initiator {
         let ranges = sync::initial_ranges(&*lock(env))?;
@@ -94,22 +110,39 @@ pub async fn sync_session<S: Store + 'static>(
             break;
         }
 
+        if !turn.ranges.is_empty() {
+            range_turns += 1;
+            anyhow::ensure!(
+                range_turns <= MAX_RANGE_TURNS,
+                "peer sent ranges in more than {MAX_RANGE_TURNS} turns"
+            );
+        }
         let reply = {
             let mut env = lock(env);
+            let mut received = 0;
             if !turn.entries.is_empty() {
-                stats.received += env.store_log(turn.entries, peer)?.len();
+                received = env.store_log(turn.entries, peer)?.len();
+                stats.received += received;
             }
             let outcome = sync::reconcile(&*env, &turn.ranges)?;
-            outbox.extend(turn.want);
-            outbox.extend(outcome.send);
+            let fresh = turn.want.into_iter().chain(outcome.send);
+            outbox.extend(fresh.filter(|key| queued.insert(key.clone())));
             let keys: Vec<Key> = outbox
                 .drain(..outbox.len().min(MAX_ENTRIES_PER_TURN))
                 .collect();
-            Turn {
+            let reply = Turn {
                 ranges: outcome.ranges,
                 want: outcome.want,
                 entries: env.log_for_sync(&keys)?,
+            };
+            if turn.ranges.is_empty() && received == 0 && reply.is_empty() {
+                idle_turns += 1;
+                anyhow::ensure!(
+                    idle_turns <= MAX_IDLE_TURNS,
+                    "peer sent more than {MAX_IDLE_TURNS} turns that bring nothing"
+                );
             }
+            reply
         };
         stats.sent += reply.entries.len();
         sent_empty = reply.is_empty();
@@ -345,5 +378,58 @@ mod tests {
         assert_eq!(session.await.unwrap().unwrap().sent, n);
         lock(&b).catch_up().unwrap();
         assert_eq!(all(&a), all(&b));
+    }
+
+    #[tokio::test]
+    async fn a_peer_that_never_settles_is_turned_away() {
+        let a = env(1);
+        for i in 0..100 {
+            lock(&a).add("a".into(), vec![], Some(10 + i)).unwrap();
+        }
+        let (session, mut io) = answering(&a, prefix(2));
+        // it sends the same fingerprint that never matches, however often it's split
+        let mut turns = 0;
+        let err = loop {
+            let turn = Turn {
+                ranges: vec![sync::Range {
+                    lower: Key::min(),
+                    upper: Key::max(),
+                    mode: sync::Mode::Fingerprint([0; 16]),
+                }],
+                ..Turn::default()
+            };
+            if write_frame(&mut io, &turn).await.is_err()
+                || read_frame::<Turn>(&mut io).await.unwrap_or(None).is_none()
+            {
+                break session.await.unwrap().unwrap_err().to_string();
+            }
+            turns += 1;
+        };
+        assert_eq!(turns, MAX_RANGE_TURNS);
+        assert!(err.contains("ranges in more than"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_peer_that_asks_again_and_again_is_turned_away() {
+        let a = env(1);
+        let entry = lock(&a).add("a".into(), vec![], Some(10)).unwrap();
+        let (session, mut io) = answering(&a, prefix(2));
+        // it gets the version the first time it asks, and nothing after
+        let mut got = 0;
+        let err = loop {
+            let turn = Turn {
+                want: vec![Key::of(&entry)],
+                ..Turn::default()
+            };
+            if write_frame(&mut io, &turn).await.is_err() {
+                break session.await.unwrap().unwrap_err().to_string();
+            }
+            match read_frame::<Turn>(&mut io).await.unwrap_or(None) {
+                Some(reply) => got += reply.entries.len(),
+                None => break session.await.unwrap().unwrap_err().to_string(),
+            }
+        };
+        assert_eq!(got, 1);
+        assert!(err.contains("bring nothing"), "{err}");
     }
 }
