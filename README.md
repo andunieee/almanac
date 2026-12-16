@@ -16,11 +16,14 @@ the state module takes.
   that show its state (views, reports, schema), the Rust they were written in, the models its
   members take dictation with, and a rule saying who may write what.
 
-Ledgers are founded and led from the **admin app** (`bin/admin`), where a ledger's programs are
-written as files of Rust, with a model in a conversation beside them, and published. The model
-learns how to write them from a skill, `skills/rigatonn-programs`, which it reads from GitHub
-with a tool that fetches addresses on the web (in the admin app, any; on the service, only some,
-read with GET): a change to it reaches every model once it's pushed to `master`.
+A ledger's programs are files of Rust, which a model writes as well as anyone: models learn how
+from a skill, [`skills/rigatonn-programs`](skills/rigatonn-programs/SKILL.md), which they read
+from GitHub. Ledgers are founded and led from a directory of those files, with the CLI and an
+agent of your choice ([Getting started](#getting-started)), or from the **admin app**
+(`bin/admin`), with a model in a conversation beside them ([Leading ledgers from the admin
+app](#leading-ledgers-from-the-admin-app)). The admin app's model reads the skill with a tool that
+fetches addresses on the web (any there; on the service, only some, read with GET): a change to
+the skill reaches every model once it's pushed to `master`.
 
 | path               | crate                  | what it is                                                                              |
 | ---                | ---                    | ---                                                                                     |
@@ -31,7 +34,7 @@ read with GET): a change to it reaches every model once it's pushed to `master`.
 | `lib/llm`          | `rigatonn_llm`         | accounts with providers of models, and asking them                                      |
 | `lib/write`        | `rigatonn_write`       | a ledger's programs as files, compiling Rust into modules, and models writing them      |
 | `lib/app_core`     | `rigatonn_app_core`    | everything the app does, for its UI to call                                             |
-| `bin/cli`          | `rigatonn_cli`         | a command line peer, used in this guide                                                 |
+| `bin/cli`          | `rigatonn_cli`         | a command line peer, used in these guides                                               |
 | `bin/app`          | `rigatonn_app`         | the desktop and Android app                                                             |
 | `bin/admin`        | `rigatonn_admin`       | the desktop app that founds ledgers and leads them, their programs written with a model |
 | `bin/server`       | `rigatonn_server`      | a self-hosted peer, with an HTTP API and reports for whoever its admins let in          |
@@ -44,7 +47,93 @@ read with GET): a change to it reaches every model once it's pushed to `master`.
 | `wasm/schemas`     | `schema_*`             | example schemas: `shop`                                                                 |
 | `skills`           |                        | how models write ledgers' programs, as skills, read from GitHub                         |
 
-## A new ledger with a new state module, from scratch
+## Getting started
+
+This makes a ledger in a directory of its own, has an agent (Claude Code, Codex, any that reads
+and writes files and runs commands) write its programs, and shows it in the app on your
+computer or your phone.
+
+### 1. Install the CLI
+
+It needs Rust and [`just`](https://github.com/casey/just). From a clone of this repository:
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install --path bin/cli               # installs `cli`
+just wasm-sdk                              # what the programs are compiled with, in target/wasm-sdk
+export RIGATONN_WASM_SDK=$PWD/target/wasm-sdk
+```
+
+The SDK is built by the Rust you have: build it again (`just wasm-sdk`) when you update Rust.
+Keep `RIGATONN_WASM_SDK` set where you'll use the CLI (in your shell's profile, say).
+
+### 2. Make a ledger in a directory
+
+```sh
+cli init groceries
+cd groceries
+```
+
+`groceries/` has the ledger's programs, which start as programs that compile and do little
+(`state.rs`, its state module; `schema.rs`; a view, `view_main.rs`; a report,
+`report_main.rs`), `ledger.toml` (its name and members), `rule.cel` (who may write what) and
+`dictation.toml` (the models the apps take dictation with). Nothing is founded yet.
+
+### 3. Have an agent write the programs
+
+Open your agent in `groceries/`, and point it to the skill, saying what the ledger is for:
+
+```text
+Read https://raw.githubusercontent.com/rigatonn/rigatonn/master/skills/rigatonn-programs/SKILL.md
+and the files it links to, then write this ledger's programs: we keep the shopping list of our
+house in it. Anyone adds what's missing, with how many and which shop; whoever buys it marks it
+bought, with what it cost. Show what's left to buy by shop, and a report of what we spent each
+month.
+```
+
+The skill tells it what each program does, how to write it, and how to compile and try them with
+the CLI ([`cli.md`](skills/rigatonn-programs/cli.md)): on a throwaway copy of the ledger, so
+what it tries doesn't end up in yours. Read what it wrote, and ask it for changes until it's
+what you want.
+
+### 4. Found the ledger
+
+```sh
+cli push
+```
+
+It compiles the programs and founds the ledger, writing its id in `ledger.toml`; this peer (its
+key and what it holds, in `groceries/data/`) leads it. Every `push` after updates it: change
+the files (or have the agent change them) and push again, and members get the new programs when
+they sync.
+
+### 5. Show it in the app
+
+Run the app on your computer (`just run-app`) or your phone (`just run-android`, with it
+plugged in). Its **Peers** tab shows its node id, under *This device*. Make it a member, in
+`ledger.toml`:
+
+```toml
+members = [{ key = "<the app's node id>", name = "phone" }]
+```
+
+and push, then run this peer's node:
+
+```sh
+cli push
+cli node            # says its node id: "peer <its node id>"; Ctrl-C stops it
+```
+
+In the app's **Peers**, add the node by its node id (*Ticket or node id*, then *Add*): it says
+it shares `groceries` with the device, and *Get it* joins it. The app shows the view, takes
+entries, and syncs them with the node while both are running, on the same network or not.
+Stop the node before you push again, and run it again after.
+
+To make the ledger from the admin app instead, see [Leading ledgers from the admin
+app](#leading-ledgers-from-the-admin-app): it founds a ledger given only its name, and has a
+model write its programs beside them, reading the same skill.
+
+## A new ledger with a new state module, by hand
 
 This guide writes a state module, `tally`, that counts things. It founds a ledger running it, adds
 entries, gives the state module a view and changes it. Commands run from the repository root, and need

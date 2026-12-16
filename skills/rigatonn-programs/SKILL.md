@@ -36,7 +36,12 @@ and what it can do.
 
 ## Your tools
 
-You work on the files directly, and the leader sees each change as you make it:
+If you're working in a directory of the ledger's files (it has a `ledger.toml`), with tools of
+your own and Rigatonn's CLI, read [cli.md](cli.md): it says how to compile, publish and try them
+there, and the rest of this section is about other tools than yours.
+
+In the admin app, or on the service, you work on the files directly, and the leader sees each
+change as you make it:
 
 - `list_files`, `read_file`: what there is, and what's in one;
 - `write_file`: a whole file, new or in place of what it had;

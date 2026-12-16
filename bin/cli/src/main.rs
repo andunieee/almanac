@@ -182,6 +182,14 @@ enum Commands {
     /// take over the ledger, which its leader offers this peer to lead: this peer leads it from
     /// then on (sync it with the others for them to know)
     TakeOver,
+    /// run this peer's node until it's stopped: it finds peers on the local network, connects to
+    /// those given, and keeps the ledgers it holds in sync with every peer that's a member of
+    /// them (an app, among others), joining those they share with it
+    Node {
+        /// a peer to connect to (its iroh node id, or a ticket), as many times as there are
+        #[arg(long)]
+        peer: Vec<String>,
+    },
     /// join a ledger a peer shares with this one (`--ledger`, or the first it shares), and sync
     /// it, once
     Join {
@@ -344,6 +352,83 @@ fn sync_once(
     }
 }
 
+/// Runs a node until it's stopped, connected to `peers`, saying what it syncs.
+fn run_node(
+    library: std::sync::Arc<Lib>,
+    secret: iroh::SecretKey,
+    name: String,
+    peers: Vec<String>,
+) -> anyhow::Result<()> {
+    let options = net::Options {
+        name,
+        mdns: true,
+        ble: false,
+    };
+    writeln!(std::io::stderr(), "peer {}", secret.public())?;
+    for ledger in library.list() {
+        writeln!(
+            std::io::stderr(),
+            "holding {} ({})",
+            ledger.name(),
+            ledger.id
+        )?;
+    }
+    let (node, events) = net::spawn(library.clone(), secret, options);
+    for peer in peers {
+        node.cmd_tx
+            .send(net::Cmd::Connect { peer })
+            .map_err(|_| anyhow!("the node stopped"))?;
+    }
+    let mut err = std::io::stderr();
+    for event in events {
+        match event {
+            net::Event::Catalog { peer, catalog } => {
+                for ledger in catalog.ledgers.iter().filter(|l| !library.contains(&l.id)) {
+                    let from = &catalog.name;
+                    writeln!(err, "joining {} ({}) from {from}", ledger.name, ledger.id)?;
+                    let ledger = ledger.id;
+                    node.cmd_tx.send(net::Cmd::Fetch { peer, ledger }).ok();
+                }
+            }
+            net::Event::PeerConnected(peer) => writeln!(err, "connected to {peer}")?,
+            net::Event::PeerDisconnected(peer) => writeln!(err, "disconnected from {peer}")?,
+            net::Event::Synced {
+                peer,
+                ledger,
+                received,
+                sent,
+                report,
+            } => {
+                let ledger = ledger.short();
+                writeln!(
+                    err,
+                    "synced {ledger} with {peer}: {received} in, {sent} out"
+                )?;
+                for (id, why) in &report.failed {
+                    writeln!(err, "  entry {id} was rejected: {why}")?;
+                }
+            }
+            net::Event::Followed { peer, ledger, .. } => {
+                writeln!(err, "{} has a new config, from {peer}", ledger.short())?
+            }
+            net::Event::Fetched {
+                peer,
+                ledger,
+                result,
+            } => match result {
+                Ok(()) => writeln!(err, "joined {} from {peer}", ledger.short())?,
+                Err(why) => writeln!(err, "joining {} from {peer}: {why}", ledger.short())?,
+            },
+            net::Event::Unreachable { peer, error } => {
+                writeln!(err, "{peer} is unreachable: {error}")?
+            }
+            net::Event::Error(why) => writeln!(err, "{why}")?,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 fn print_report(report: &ApplyReport) -> anyhow::Result<()> {
     writeln!(std::io::stderr(), "applied {} entries", report.applied)?;
     for (id, err) in &report.failed {
@@ -396,6 +481,9 @@ fn main() -> anyhow::Result<()> {
                 cli.ledger,
                 *timeout,
             );
+        }
+        Commands::Node { peer } => {
+            return run_node(library, secret, cli.name(), peer.clone());
         }
         Commands::Sync { peer, timeout } => {
             let ledger = pick(&cli, &library)?.id;
@@ -581,6 +669,7 @@ fn main() -> anyhow::Result<()> {
         | Commands::Export { .. }
         | Commands::Push { .. }
         | Commands::Sync { .. }
+        | Commands::Node { .. }
         | Commands::Join { .. }
         | Commands::Rule { .. }
         | Commands::OfferLead { .. }
