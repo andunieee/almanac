@@ -1,7 +1,6 @@
-//! The peers the app knows: those the user added for a ledger (or to join one from), which are
-//! kept connected, and those that connected to it, with what each calls itself and whether it
-//! added this device. Kept in `peers.json`; what's learned about them while running (what they
-//! offer, when they last synced) isn't.
+//! The peers the app knows: the leaders whose invites it used, by ledger, which are kept
+//! connected, and those that connected to it, with what each calls itself. Kept in `peers.json`;
+//! what's learned about them while running (what they offer, when they last synced) isn't.
 
 use iroh::PublicKey;
 use rigatonn::LedgerId;
@@ -18,23 +17,17 @@ const LOG_LINES: usize = 50;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SavedPeer {
     pub id: PublicKey,
-    /// the ticket it was added with, if any, which may still hold its addresses
-    #[serde(default)]
-    pub addr: Option<String>,
     /// what it calls itself, as it said last
     #[serde(default)]
     pub name: String,
-    /// the user added it, so it's kept connected; peers that connected on their own aren't
+    /// it invited this device, so it's kept connected; peers that connected on their own aren't
     #[serde(default)]
     pub dial: bool,
-    /// the ledgers it was added for; none if it was added to join one from
+    /// the ledgers it invited this device to
     #[serde(default)]
     pub ledgers: Vec<LedgerId>,
     #[serde(default)]
     pub blocked: bool,
-    /// it added this device, as its catalog said last
-    #[serde(default)]
-    pub added_me: bool,
 }
 
 /// A peer found around, that isn't necessarily known.
@@ -111,13 +104,8 @@ impl PeerBook {
         self.get(id).is_some_and(|p| p.blocked)
     }
 
-    /// Adds a peer for `ledger`, or to join one from, and keeps it connected.
-    pub fn add(
-        &mut self,
-        id: PublicKey,
-        addr: Option<String>,
-        ledger: Option<LedgerId>,
-    ) -> anyhow::Result<()> {
+    /// Keeps a peer that invited this device to `ledger` connected.
+    pub fn add(&mut self, id: PublicKey, ledger: LedgerId) -> anyhow::Result<()> {
         if self.get(&id).is_none() {
             let name = self
                 .nearby
@@ -126,53 +114,26 @@ impl PeerBook {
                 .unwrap_or_default();
             self.saved.push(SavedPeer {
                 id,
-                addr: None,
                 name,
                 dial: false,
                 ledgers: Vec::new(),
                 blocked: false,
-                added_me: false,
             });
         }
         let peer = self.get_mut(&id).unwrap();
         peer.dial = true;
         peer.blocked = false;
-        if addr.is_some() {
-            peer.addr = addr;
-        }
-        if let Some(ledger) = ledger
-            && !peer.ledgers.contains(&ledger)
-        {
+        if !peer.ledgers.contains(&ledger) {
             peer.ledgers.push(ledger);
         }
         self.save()
     }
 
-    /// Ties a peer this device added to a ledger it joined from it.
-    pub fn joined(&mut self, id: &PublicKey, ledger: LedgerId) -> anyhow::Result<()> {
-        match self.get(id) {
-            Some(peer) if peer.dial && !peer.ledgers.contains(&ledger) => {
-                self.add(*id, None, Some(ledger))
-            }
-            _ => Ok(()),
-        }
-    }
-
-    /// Whether a peer shows among `ledger`'s: it was added for it, or for no ledger yet.
+    /// Whether a peer shows among `ledger`'s: it invited this device to it, or it's tied to no
+    /// ledger.
     pub fn shown_in(&self, id: &PublicKey, ledger: Option<&LedgerId>) -> bool {
         self.get(id)
             .is_some_and(|p| p.ledgers.is_empty() || ledger.is_some_and(|l| p.ledgers.contains(l)))
-    }
-
-    /// Whether a peer was added for `ledger` (or, with none, to join from).
-    pub fn added_for(&self, id: &PublicKey, ledger: Option<&LedgerId>) -> bool {
-        self.get(id).is_some_and(|p| {
-            p.dial
-                && match ledger {
-                    Some(ledger) => p.ledgers.contains(ledger),
-                    None => p.ledgers.is_empty(),
-                }
-        })
     }
 
     /// Notes what a peer calls itself (nothing, if it didn't say).
@@ -191,23 +152,6 @@ impl PeerBook {
             }
             _ => Ok(()),
         }
-    }
-
-    /// Notes whether a known peer added this device, as its catalog says.
-    pub fn added_me(&mut self, id: PublicKey, added: bool) -> anyhow::Result<()> {
-        match self.get_mut(&id) {
-            Some(peer) if peer.added_me != added => {
-                peer.added_me = added;
-                self.save()
-            }
-            _ => Ok(()),
-        }
-    }
-
-    /// Whether this device added a peer for `ledger`, and the peer added it back.
-    pub fn mutual(&self, id: &PublicKey, ledger: &LedgerId) -> bool {
-        self.get(id)
-            .is_some_and(|p| p.dial && p.added_me && !p.blocked && p.ledgers.contains(ledger))
     }
 
     /// What a peer calls itself, if it said.
@@ -230,12 +174,10 @@ impl PeerBook {
             .unwrap_or_default();
         self.saved.push(SavedPeer {
             id,
-            addr: None,
             name,
             dial: false,
             ledgers: Vec::new(),
             blocked: false,
-            added_me: false,
         });
         self.save()
     }
@@ -257,7 +199,7 @@ impl PeerBook {
         Ok(true)
     }
 
-    /// Forgets the peers only added for `ledger`: those that are gone.
+    /// Forgets the peers only there for `ledger`: those that are gone.
     pub fn drop_ledger(&mut self, ledger: &LedgerId) -> anyhow::Result<Vec<PublicKey>> {
         let only: Vec<PublicKey> = self
             .saved
@@ -284,12 +226,10 @@ impl PeerBook {
             }
             None => self.saved.push(SavedPeer {
                 id,
-                addr: None,
                 name: String::new(),
                 dial: false,
                 ledgers: Vec::new(),
                 blocked,
-                added_me: false,
             }),
         }
         self.save()
@@ -326,15 +266,12 @@ mod tests {
             iroh::SecretKey::generate().public(),
         );
         let mut book = PeerBook::open(path.clone()).unwrap();
-        let ledger = LedgerId([1; 32]);
-        book.add(a, Some("ticket".into()), Some(ledger)).unwrap();
+        book.add(a, LedgerId([1; 32])).unwrap();
         book.met(b).unwrap();
         book.met(a).unwrap();
         book.named(a, " Phone ").unwrap();
         book.named(a, "").unwrap();
         book.set_blocked(b, true).unwrap();
-        book.added_me(a, true).unwrap();
-        book.added_me(b, true).unwrap();
 
         let book = PeerBook::open(path).unwrap();
         assert_eq!(book.saved.len(), 2);
@@ -342,37 +279,28 @@ mod tests {
         assert_eq!((book.name_of(&a), phone.dial), (Some("Phone"), true));
         assert_eq!(book.name_of(&b), None);
         assert!(book.is_blocked(&b) && !book.is_blocked(&a));
-        assert!(book.mutual(&a, &ledger) && !book.mutual(&b, &ledger));
-        assert!(!book.mutual(&a, &LedgerId([2; 32])));
     }
 
     #[test]
-    fn peers_belong_to_the_ledgers_they_were_added_for() {
+    fn peers_belong_to_the_ledgers_they_invited_to() {
         let dir = tempfile::tempdir().unwrap();
         let mut book = PeerBook::open(dir.path().join("peers.json")).unwrap();
         let key = || iroh::SecretKey::generate().public();
         let (x, y) = (LedgerId([1; 32]), LedgerId([2; 32]));
-        let (only_x, both, joining, met) = (key(), key(), key(), key());
-        book.add(only_x, None, Some(x)).unwrap();
-        book.add(both, None, Some(x)).unwrap();
-        book.add(both, None, Some(y)).unwrap();
-        book.add(joining, None, None).unwrap();
+        let (only_x, both, met) = (key(), key(), key());
+        book.add(only_x, x).unwrap();
+        book.add(both, x).unwrap();
+        book.add(both, y).unwrap();
         book.met(met).unwrap();
 
         assert!(book.shown_in(&only_x, Some(&x)) && !book.shown_in(&only_x, Some(&y)));
-        assert!(book.shown_in(&joining, Some(&y)) && book.shown_in(&met, Some(&y)));
-        assert!(book.added_for(&joining, None) && !book.added_for(&met, Some(&y)));
-
-        book.joined(&joining, x).unwrap();
-        book.joined(&met, x).unwrap();
-        assert!(!book.shown_in(&joining, Some(&y)) && book.added_for(&joining, Some(&x)));
-        assert!(!book.added_for(&met, Some(&x)));
+        assert!(book.shown_in(&met, Some(&y)) && book.shown_in(&met, None));
 
         assert!(!book.forget(&both, Some(&y)).unwrap());
         assert!(!book.shown_in(&both, Some(&y)));
         let mut gone = book.drop_ledger(&x).unwrap();
         gone.sort();
-        let mut expected = vec![only_x, both, joining];
+        let mut expected = vec![only_x, both];
         expected.sort();
         assert_eq!(gone, expected);
         assert!(book.get(&met).is_some());

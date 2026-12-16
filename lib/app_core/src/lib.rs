@@ -265,17 +265,22 @@ pub struct VersionView {
 pub struct PeersView {
     /// what this device goes by
     pub name: String,
-    /// this device's id, and a ticket with its addresses too, which others can connect to
     pub node_id: String,
-    pub ticket: String,
-    /// the ticket as a QR code
-    pub qr: QrView,
+    /// this device leads the selected ledger, so it invites devices to it
+    pub can_invite: bool,
     pub known: Vec<PeerView>,
     /// peers around that aren't known
     pub nearby: Vec<NearbyView>,
     pub bluetooth: bool,
     /// what happened lately, newest first
     pub log: Vec<String>,
+}
+
+/// An invite to a ledger, which makes the device that reads it a member.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InviteView {
+    pub code: String,
+    pub qr: QrView,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -305,12 +310,6 @@ pub struct PeerView {
     pub around: Vec<String>,
     /// the selected ledger's name, if it's a member of it
     pub shared: Vec<String>,
-    /// this device added it for the selected ledger (or, with none, to join one from)
-    pub added: bool,
-    /// it added this device
-    pub added_you: bool,
-    /// the selected ledger, if this device leads it and could make it a member
-    pub addable: Vec<LedgerRef>,
     /// the ledgers it shares with this device that this device doesn't have yet
     pub offers: Vec<OfferView>,
     /// kept connected (the user added it, or it's a member of the selected ledger)
@@ -362,10 +361,6 @@ impl Host for AppHost {
 
     fn accept(&self, peer: &PublicKey) -> bool {
         !lock(&self.book).is_blocked(peer)
-    }
-
-    fn added(&self, peer: &PublicKey) -> bool {
-        lock(&self.book).get(peer).is_some_and(|p| p.dial)
     }
 }
 
@@ -663,8 +658,9 @@ impl RigatonnApp {
         }
 
         for peer in lock(&book).saved.iter().filter(|p| p.dial && !p.blocked) {
-            let addr = peer.addr.clone().unwrap_or_else(|| peer.id.to_string());
-            shared.cmd(net::Cmd::Connect { peer: addr })?;
+            shared.cmd(net::Cmd::Connect {
+                peer: peer.id.to_string(),
+            })?;
         }
         {
             let shared = shared.clone();
@@ -803,34 +799,35 @@ impl RigatonnApp {
         Ok(())
     }
 
-    /// Makes a peer a member of a ledger, as its leader: it syncs it from then on. It's known
-    /// by `name`, or else by what it calls itself, to rules and every member. Only a peer this
-    /// device added for the ledger, that added it too, can be.
-    pub fn add_member(&self, id: String, peer: String, name: String) -> Result<(), AppError> {
-        let peer = parse_peer(&peer)?;
-        let key = *peer.as_bytes();
-        let ledger = parse_ledger(&id)?;
-        if self.ledger(&id)?.config().is_member(&key) {
-            return Err(failed("It's a member already."));
+    /// An invite to the selected ledger, which this device leads: the device that reads it
+    /// becomes a member.
+    pub fn invite(&self) -> Result<InviteView, AppError> {
+        let ledger = self.shared.current_ledger()?;
+        let nonce = self
+            .shared
+            .library
+            .invite(&ledger.id)
+            .map_err(|e| failed(format!("{e:#}")))?;
+        let code = self.shared.node.invite(ledger.id, nonce).to_string();
+        Ok(InviteView {
+            qr: qr(&code),
+            code,
+        })
+    }
+
+    /// Becomes a member of the ledger an invite is to, and joins it.
+    pub fn join(&self, code: String) -> Result<(), AppError> {
+        let invite: rigatonn_node::Invite = code.parse()?;
+        if invite.leader == self.shared.node.node_id {
+            return Err(failed("That's this device's own invite."));
         }
-        if !lock(&self.shared.book).mutual(&peer, &ledger) {
-            return Err(failed(
-                "Only a peer that added this device, and that this device added, can be a member.",
-            ));
+        if self.shared.library.contains(&invite.ledger) {
+            return Err(failed("That ledger is here already."));
         }
-        let name = match name.trim() {
-            "" => lock(&self.shared.book)
-                .name_of(&peer)
-                .unwrap_or_default()
-                .to_string(),
-            name => name.to_string(),
-        };
-        self.shared.reconfigure(
-            &ledger,
-            |c| c.members.push(Member { key, name }),
-            Modules::new(),
-        )?;
-        Ok(())
+        lock(&self.shared.book).add(invite.leader, invite.ledger)?;
+        lock(&self.shared.joining).insert(invite.ledger);
+        self.shared.set_status("Joining…");
+        self.shared.cmd(net::Cmd::Join { invite })
     }
 
     /// Offers to hand a ledger to one of its members, who leads it once it takes over (see
@@ -1298,7 +1295,6 @@ impl RigatonnApp {
 
     pub fn peers(&self) -> PeersView {
         let shared = &self.shared;
-        let ticket = shared.node.ticket();
         let connected = shared.node.connected();
         let names = |shorts: &[String]| -> (Vec<String>, u32) {
             let ledgers = shared.library.list();
@@ -1371,16 +1367,6 @@ impl RigatonnApp {
                     .into(),
                     around: around(&id),
                     shared: member_of.iter().map(|c| ledger_name(c)).collect(),
-                    added: book.added_for(&id, current.as_ref()),
-                    added_you: saved.is_some_and(|p| p.added_me),
-                    addable: leads
-                        .filter(|c| !c.is_member(key) && book.mutual(&id, &c.ledger))
-                        .map(|c| LedgerRef {
-                            id: c.ledger.to_hex(),
-                            name: ledger_name(c),
-                        })
-                        .into_iter()
-                        .collect(),
                     offers: book
                         .offers(&id, |offer| shared.library.contains(&offer.id))
                         .into_iter()
@@ -1424,31 +1410,12 @@ impl RigatonnApp {
         PeersView {
             name: lock(&shared.name).clone(),
             node_id: shared.node.node_id.to_string(),
-            qr: qr(&ticket),
-            ticket,
+            can_invite: config.as_ref().is_some_and(|c| c.leader == *me.as_bytes()),
             known,
             nearby,
             bluetooth: shared.bluetooth,
             log: book.log.iter().cloned().collect(),
         }
-    }
-
-    /// Adds a peer for the selected ledger (or, with none, to join one from) by its ticket or
-    /// node id, and keeps it connected. Once it added this device too, the leader can make it a
-    /// member.
-    pub fn add_peer(&self, address: String) -> Result<(), AppError> {
-        let address = address.trim().to_string();
-        if address.is_empty() {
-            return Err(failed("Which peer? Enter its ticket or node id."));
-        }
-        let addr = net::parse_addr(&address)?;
-        if addr.id == self.shared.node.node_id {
-            return Err(failed("That's this device."));
-        }
-        let ticket = (address != addr.id.to_string()).then_some(address.clone());
-        let ledger = self.shared.current().map(|(ledger, _)| ledger.id);
-        lock(&self.shared.book).add(addr.id, ticket, ledger)?;
-        self.shared.cmd(net::Cmd::Connect { peer: address })
     }
 
     /// Forgets a peer for the selected ledger, dropping the connection to it if it's there for
@@ -1630,17 +1597,8 @@ fn handle_node_events(events: mpsc::Receiver<net::Event>, shared: &Arc<Shared>) 
                 book().problems.insert(peer, error);
             }
             net::Event::Catalog { peer, catalog } => {
-                // a peer lists the ledgers this device is a member of: those a leader made it a
-                // member of are joined right away, if this device added the peer (or else they
-                // wait for the user to get them)
-                let added = {
-                    let mut book = book();
-                    if let Err(err) = book.added_me(peer, catalog.added) {
-                        book.note(format!("couldn't save peers: {err:#}"));
-                    }
-                    book.get(&peer).is_some_and(|p| p.dial)
-                };
-                for ledger in catalog.ledgers.iter().filter(|_| added) {
+                // only an invite makes this device a member, so what it's offered is joined
+                for ledger in &catalog.ledgers {
                     if !shared.library.contains(&ledger.id)
                         && lock(&shared.joining).insert(ledger.id)
                     {
@@ -1711,11 +1669,6 @@ fn handle_node_events(events: mpsc::Receiver<net::Event>, shared: &Arc<Shared>) 
                 lock(&shared.joining).remove(&ledger);
                 match result {
                     Ok(()) => {
-                        let mut book = book();
-                        if let Err(err) = book.joined(&peer, ledger) {
-                            book.note(format!("couldn't save peers: {err:#}"));
-                        }
-                        drop(book);
                         if shared.current().is_none() {
                             shared.select(shared.library.get(&ledger), None);
                         }

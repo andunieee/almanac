@@ -1,6 +1,7 @@
-//! The selected ledger's peers: those added for it (by ticket, typed, pasted or scanned, or
-//! picked from those found around), its members, and those not tied to a ledger yet. Each goes
-//! by what it calls itself, unless the ledger's leader named it otherwise.
+//! The selected ledger's peers: its members, the leader whose invite brought it here, and those
+//! tied to no ledger. Devices join ledgers with invites (typed, pasted or scanned), which only
+//! leaders make. Each goes by what it calls itself, unless the ledger's leader named it
+//! otherwise.
 
 use freya::prelude::*;
 use rigatonn_app_core::{NearbyView, PeerView, PeersView};
@@ -33,7 +34,8 @@ impl Component for PeersScreen {
             .width(Size::fill())
             .spacing(12.)
             .child(ThisDevice(peers.clone()))
-            .child(AddPeer)
+            .maybe(peers.can_invite, |el| el.child(Invite))
+            .child(Join)
             .maybe(vpn(), |el| {
                 el.child(small(
                     "A VPN carries this device's traffic, so peers on the local network can't \
@@ -93,12 +95,10 @@ impl Component for ThisDevice {
     fn render(&self) -> impl IntoElement {
         let p = use_palette();
         let model = use_model();
-        let mut show_code = use_state(|| false);
         let mut renaming = use_state(|| false);
         let mut name = use_state(String::new);
         let mut problem = use_state(|| None::<String>);
         let peers = &self.0;
-        let ticket = peers.ticket.clone();
         let rename = if renaming() {
             button_row()
                 .child(Btn::new("Save").text().on_press(move |()| {
@@ -129,31 +129,63 @@ impl Component for ThisDevice {
             .maybe_child(failure(&p, problem.read().clone()))
             .child(rename)
             .child(code(peers.node_id.clone(), p.text))
-            .child(
-                button_row()
-                    .child(
-                        Btn::new("Copy ticket")
-                            .outline()
-                            .on_press(move |()| platform::copy(ticket.clone())),
-                    )
-                    .child(
-                        Btn::new(if show_code() {
-                            "Hide code"
-                        } else {
-                            "Show code"
-                        })
-                        .outline()
-                        .on_press(move |()| show_code.toggle()),
-                    ),
-            )
-            .maybe_child(show_code().then(|| qr_view(&peers.qr, 240.)).flatten())
     }
 }
 
 #[derive(PartialEq)]
-struct AddPeer;
+struct Invite;
 
-impl Component for AddPeer {
+impl Component for Invite {
+    fn render(&self) -> impl IntoElement {
+        let p = use_palette();
+        let model = use_model();
+        let mut invite = use_state(|| None::<rigatonn_app_core::InviteView>);
+        let mut problem = use_state(|| None::<String>);
+        let make = move |()| match model.invite() {
+            Ok(made) => {
+                invite.set(Some(made));
+                problem.set(None);
+            }
+            Err(failed) => problem.set(Some(failed)),
+        };
+        let shown = invite.read().clone();
+        card(&p)
+            .child(heading("Invite a device"))
+            .child(small(
+                "The device that reads it becomes a member. Each invite is used once.",
+                p.text_muted,
+            ))
+            .maybe_child(failure(&p, problem.read().clone()))
+            .maybe(shown.is_some(), |el| {
+                let shown = shown.clone().unwrap();
+                let copied = shown.code.clone();
+                el.child(code(shown.code.clone(), p.text))
+                    .maybe_child(qr_view(&shown.qr, 240.))
+                    .child(
+                        button_row().child(
+                            Btn::new("Copy")
+                                .outline()
+                                .on_press(move |()| platform::copy(copied.clone())),
+                        ),
+                    )
+            })
+            .child(
+                button_row().child(
+                    Btn::new(if shown.is_some() {
+                        "New invite"
+                    } else {
+                        "Make an invite"
+                    })
+                    .on_press(make),
+                ),
+            )
+    }
+}
+
+#[derive(PartialEq)]
+struct Join;
+
+impl Component for Join {
     fn render(&self) -> impl IntoElement {
         let p = use_palette();
         let model = use_model();
@@ -163,17 +195,16 @@ impl Component for AddPeer {
         let add = {
             let model = model.clone();
             move |()| {
-                let failed = model.add_peer(&address.peek());
+                let failed = model.join(&address.peek());
                 if failed.is_none() {
                     address.set(String::new());
                 }
                 problem.set(failed);
             }
         };
-        // a scanned code is added right away
         let scanned = move |code: String| {
             scanning.set(false);
-            let failed = model.add_peer(code.trim());
+            let failed = model.join(code.trim());
             if failed.is_some() {
                 address.set(code.trim().to_string());
             }
@@ -181,10 +212,10 @@ impl Component for AddPeer {
         };
 
         card(&p)
-            .child(heading("Add a peer to this ledger"))
+            .child(heading("Join a ledger"))
             .maybe(scanning(), |el| el.child(Scanner::new(scanned)))
             .maybe(!scanning(), |el| {
-                el.child(Field::new(address).label("Ticket or node id".to_string()))
+                el.child(Field::new(address).label("Invite".to_string()))
             })
             .maybe_child(failure(&p, problem.read().clone()))
             .child(if scanning() {
@@ -194,7 +225,7 @@ impl Component for AddPeer {
                         .on_press(move |()| scanning.set(false)),
                 )
             } else {
-                button_row().child(Btn::new("Add").on_press(add)).maybe(
+                button_row().child(Btn::new("Join").on_press(add)).maybe(
                     platform::can_scan(),
                     |el| {
                         el.child(Btn::new("Scan code").outline().on_press(move |()| {
@@ -213,8 +244,6 @@ struct Nearby(NearbyView);
 impl Component for Nearby {
     fn render(&self) -> impl IntoElement {
         let p = use_palette();
-        let model = use_model();
-        let mut problem = use_state(|| None::<String>);
         let nearby = &self.0;
         let has = if !nearby.shared.is_empty() {
             format!(
@@ -231,7 +260,6 @@ impl Component for Nearby {
         } else {
             "Has no ledgers".into()
         };
-        let id = nearby.id.clone();
         card(&p)
             .child(title(if nearby.name.is_empty() {
                 nearby.short.clone()
@@ -243,14 +271,6 @@ impl Component for Nearby {
                 p.text_muted,
             ))
             .child(small(has, p.text_muted))
-            .maybe_child(failure(&p, problem.read().clone()))
-            .child(
-                button_row().child(
-                    Btn::new("Add")
-                        .text()
-                        .on_press(move |()| problem.set(model.add_peer(&id))),
-                ),
-            )
     }
 
     fn render_key(&self) -> DiffKey {
@@ -290,29 +310,9 @@ impl Component for Peer {
                     })
                 }
             });
-            // being connected syncs nothing: they sync the ledgers both are members of
-            let add = (!peer.blocked)
-                .then(|| peer.addable.clone())
-                .unwrap_or_default();
-            // adding one that connected on its own accepts it: once both added each other, either
-            // can make the other a member of a ledger it leads
-            let accept = (!peer.added && !peer.blocked).then(|| {
-                let (model, id) = (model.clone(), id.clone());
-                Btn::new("Add")
-                    .text()
-                    .on_press(move |()| problem.set(model.add_peer(&id)))
-            });
             let (block_model, block_id, blocked) = (model.clone(), id.clone(), peer.blocked);
             let forget_id = id.clone();
             button_row()
-                .maybe_child(accept)
-                .children(add.into_iter().map(|ledger| {
-                    let (model, id) = (model.clone(), id.clone());
-                    Btn::new(format!("Add to {}", ledger.name))
-                        .text()
-                        .on_press(move |()| problem.set(model.add_member(&ledger.id, &id, "")))
-                        .into_element()
-                }))
                 .maybe_child(rename)
                 .child(
                     Btn::new(if peer.blocked { "Unblock" } else { "Block" })
@@ -344,7 +344,6 @@ impl Component for Peer {
                 },
             )
             .child(small(status(peer), p.text_muted))
-            .maybe_child(added(peer).map(|text| small(text, p.text_muted)))
             .maybe(!peer.shared.is_empty(), |el| {
                 el.child(small(
                     format!("Member of {}", peer.shared.join(", ")),
@@ -390,17 +389,6 @@ impl Component for Peer {
 
     fn render_key(&self) -> DiffKey {
         DiffKey::from(&self.0.id)
-    }
-}
-
-/// Who added whom, while they haven't both: only then do they share ledgers.
-fn added(peer: &PeerView) -> Option<&'static str> {
-    match (peer.added, peer.added_you) {
-        _ if peer.blocked => None,
-        (true, true) => None,
-        (true, false) => Some("Hasn't added this device yet"),
-        (false, true) => Some("Added this device: add it back to share ledgers"),
-        (false, false) => Some("Neither added the other"),
     }
 }
 

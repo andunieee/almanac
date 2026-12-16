@@ -6,7 +6,7 @@
 //! takes members out and changes rules.
 
 use freya::prelude::*;
-use rigatonn_app_core::{LedgerView, PeerView, Role};
+use rigatonn_app_core::{LedgerView, Role};
 
 use crate::{model::use_model, platform, theme::use_palette, use_nav, widgets::*};
 
@@ -16,10 +16,10 @@ pub struct LedgersScreen;
 impl Component for LedgersScreen {
     fn render(&self) -> impl IntoElement {
         let model = use_model();
-        let (ledgers, peers) = model
+        let ledgers = model
             .read()
             .as_ref()
-            .map(|s| (s.ledgers.clone(), s.peers.known.clone()))
+            .map(|s| s.ledgers.clone())
             .unwrap_or_default();
         rect()
             .width(Size::fill())
@@ -27,11 +27,11 @@ impl Component for LedgersScreen {
             .children(
                 ledgers
                     .iter()
-                    .map(|ledger| LedgerCard(ledger.clone(), peers.clone()).into_element()),
+                    .map(|ledger| LedgerCard(ledger.clone()).into_element()),
             )
             .maybe(ledgers.is_empty(), |el| {
                 el.child(text(
-                    "No ledgers yet: get one from a peer, or found one in the admin app.",
+                    "No ledgers yet: join one with an invite (Peers), or found one in the admin app.",
                 ))
             })
     }
@@ -58,7 +58,7 @@ enum Editing {
 }
 
 #[derive(PartialEq)]
-struct LedgerCard(LedgerView, Vec<PeerView>);
+struct LedgerCard(LedgerView);
 
 impl Component for LedgerCard {
     fn render(&self) -> impl IntoElement {
@@ -247,7 +247,7 @@ impl Component for LedgerCard {
                 el.child(Field::new(name).label("Name".to_string()))
             })
             .maybe(editing() == Editing::Members, |el| {
-                el.child(Members(ledger.clone(), self.1.clone()))
+                el.child(Members(ledger.clone()))
             })
             .maybe(editing() == Editing::Modules, |el| {
                 el.child(Modules(ledger.clone()))
@@ -397,11 +397,10 @@ fn label_text(p: &crate::theme::Palette, text: String) -> impl IntoElement {
     label().font_size(12.).color(p.text).text(text)
 }
 
-/// A ledger's members, as its leader sees them: they can be offered to lead, and the known peers
-/// that aren't members yet (and that added this device, as it added them) added. Only the admin
-/// app takes them out.
+/// A ledger's members, as its leader sees them: they can be offered to lead. Devices become
+/// members with invites (see the Peers tab). Only the admin app takes them out.
 #[derive(PartialEq)]
-struct Members(LedgerView, Vec<PeerView>);
+struct Members(LedgerView);
 
 impl Component for Members {
     fn render(&self) -> impl IntoElement {
@@ -409,12 +408,6 @@ impl Component for Members {
         let model = use_model();
         let mut problem = use_state(|| None::<String>);
         let ledger = &self.0;
-        let others: Vec<PeerView> = self
-            .1
-            .iter()
-            .filter(|peer| peer.addable.iter().any(|l| l.id == ledger.id))
-            .cloned()
-            .collect();
 
         rect()
             .width(Size::fill())
@@ -441,27 +434,6 @@ impl Component for Members {
                     .child(Btn::new(lead_label).text().on_press(move |()| {
                         problem.set(lead_model.hand_over(&lead_id, &lead_peer))
                     }))
-                    .into_element()
-            }))
-            .children(others.iter().map(|peer| {
-                let (model, id, key) = (model.clone(), ledger.id.clone(), peer.id.clone());
-                let name = peer.name.clone();
-                button_row()
-                    .child(
-                        label()
-                            .font_size(12.)
-                            .color(p.text_muted)
-                            .text(if name.is_empty() {
-                                peer.short.clone()
-                            } else {
-                                format!("{name} ({})", peer.short)
-                            }),
-                    )
-                    .child(
-                        Btn::new("Add")
-                            .text()
-                            .on_press(move |()| problem.set(model.add_member(&id, &key, ""))),
-                    )
                     .into_element()
             }))
             .maybe_child(failure(&p, problem.read().clone()))

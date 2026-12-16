@@ -117,10 +117,6 @@ impl Model {
         self.attempt(|a| a.set_module(id.into(), role, wasm))
     }
 
-    pub fn add_member(&self, id: &str, peer: &str, name: &str) -> Option<String> {
-        self.attempt(|a| a.add_member(id.into(), peer.into(), name.into()))
-    }
-
     pub fn hand_over(&self, id: &str, peer: &str) -> Option<String> {
         self.attempt(|a| a.hand_over(id.into(), peer.into()))
     }
@@ -141,8 +137,14 @@ impl Model {
         self.attempt(|a| a.fetch_ledger(peer.into(), id.into()))
     }
 
-    pub fn add_peer(&self, address: &str) -> Option<String> {
-        self.attempt(|a| a.add_peer(address.into()))
+    pub fn invite(&self) -> Result<rigatonn_app_core::InviteView, String> {
+        let invite = self.app.invite().map_err(|e| e.to_string());
+        self.refresh();
+        invite
+    }
+
+    pub fn join(&self, code: &str) -> Option<String> {
+        self.attempt(|a| a.join(code.into()))
     }
 
     /// Renames this device.

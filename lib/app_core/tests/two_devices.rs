@@ -1,9 +1,7 @@
-//! Two apps on this machine, through the interface the UI uses: one adds the other by its
-//! ticket, and is added back, the leader of a ledger makes the other a member (only once both
-//! added each other), which joins it, entries and their
-//! versions sync both ways, and the member follows the leader's state module; the members
-//! a leader adds, by the names it gives them, reach every member; and they find each other on
-//! the local network (`just test-views`).
+//! Two apps on this machine, through the interface the UI uses: the leader of a ledger invites
+//! the other, which joins it with the invite, entries and their versions sync both ways, and the
+//! member follows the leader's state module; the members a leader invites, by the names it gives
+//! them, reach every member; and they find each other on the local network (`just test-views`).
 
 use rigatonn_app_core::{
     AppListener, Input, LedgerView, RigatonnApp, Role, Widget,
@@ -39,13 +37,13 @@ fn ledger(app: &RigatonnApp, id: &str) -> Option<LedgerView> {
     app.ledgers().into_iter().find(|l| l.id == id)
 }
 
-/// Waits until `app` can be added by its ticket: it knows its own addresses.
-fn ticket(app: &RigatonnApp) -> String {
-    wait_for("its addresses", || {
-        let ticket: iroh_tickets::endpoint::EndpointTicket = app.peers().ticket.parse().unwrap();
-        !ticket.endpoint_addr().is_empty()
+/// Joins the ledger `leader` has selected with an invite it makes, once `app` found it around.
+fn join(leader: &RigatonnApp, app: &RigatonnApp) {
+    let id = leader.peers().node_id;
+    wait_for("the leader to be around", || {
+        app.peers().nearby.iter().any(|n| n.id == id)
     });
-    app.peers().ticket
+    app.join(leader.invite().unwrap().code).unwrap();
 }
 
 fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
@@ -90,49 +88,17 @@ fn two_devices_sync() {
     press(&a, "+ 1");
     wait_for("the entry", || a.entries(10).unwrap().len() == 1);
 
-    // b adds a by its ticket; a doesn't share its ledger yet. Each knows what the other calls
-    // itself, and b renames itself
-    b.add_peer(ticket(&a)).unwrap();
-    wait_for("a to know b", || a.peers().known.len() == 1);
-    let peers = b.peers();
-    let on_b = &peers.known[0];
-    assert!(on_b.connected && on_b.kept && on_b.name == "Al's laptop");
-    assert!(on_b.offers.is_empty() && !on_b.nameable);
+    // only the leader of the selected ledger invites to it, and not itself
     assert!(b.rename("  ".into()).is_err());
     b.rename("Bea's phone".into()).unwrap();
     assert_eq!(b.peers().name, "Bea's phone");
-    wait_for("a to hear b's name", || {
-        a.peers().known[0].name == "Bea's phone"
-    });
+    assert!(a.peers().can_invite);
+    assert!(a.join(a.invite().unwrap().code).is_err());
+    assert!(b.join("not an invite".into()).is_err());
 
-    // b added a, but a didn't add b: neither can make the other a member yet
+    // b joins with a's invite, by the name it goes by, and gets its entries
     let b_id = b.peers().node_id;
-    wait_for("a to hear b added it", || a.peers().known[0].added_you);
-    let on_a = &a.peers().known[0];
-    assert!(!on_a.added && on_a.addable.is_empty());
-    assert!(b.peers().known[0].addable.is_empty());
-    assert!(
-        a.add_member(counter.id.clone(), b_id.clone(), "".into())
-            .is_err()
-    );
-
-    // once a adds b back, each could add the other to the Score it leads
-    a.add_peer(b_id.clone()).unwrap();
-    wait_for("b to hear a added it", || b.peers().known[0].added_you);
-    let addable = &a.peers().known[0].addable;
-    assert_eq!(addable.len(), 1);
-    assert_eq!((&addable[0].id, &*addable[0].name), (&counter.id, "Score"));
-    assert_ne!(b.peers().known[0].addable[0].id, counter.id);
-
-    // once b is a member, b joins it, and gets its entries
-    assert!(a.name_peer(b_id.clone(), "Bea".into()).is_err());
-    a.add_member(counter.id.clone(), b_id.clone(), "".into())
-        .unwrap();
-    assert!(a.peers().known[0].addable.is_empty());
-    assert!(
-        a.add_member(counter.id.clone(), b_id.clone(), "".into())
-            .is_err()
-    );
+    join(&a, &b);
     wait_for("b to join it", || ledger(&b, &counter.id).is_some());
     b.select_ledger(counter.id.clone()).unwrap();
     wait_for("b to get a's entry", || b.entries(10).unwrap().len() == 1);
@@ -142,6 +108,7 @@ fn two_devices_sync() {
     assert_eq!(joined.members[1].name, "Bea's phone");
     assert!(joined.members[1].is_me && joined.members[0].leader);
     assert_eq!(b.peers().known[0].shared, vec!["Score".to_string()]);
+    assert!(!b.peers().can_invite);
 
     // the leader names it, which b sees too
     assert!(a.peers().known[0].nameable);
@@ -253,8 +220,9 @@ fn two_devices_sync() {
     wait_for("a to get the delete", || a.entries(10).unwrap()[0].deleted);
 }
 
-/// The leader adds c, which only it is connected to: b, a member already, sees c by the name
-/// the leader gave it, and connects to it, so they sync directly.
+/// The leader invites c, which only it is connected to: b, a member already, sees c by the name
+/// the leader gave it, and connects to it, so they sync directly. Dropping the ledger, c drops
+/// the peers it had for it.
 #[test]
 fn members_reach_every_member() {
     let dirs: Vec<_> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
@@ -262,26 +230,14 @@ fn members_reach_every_member() {
     let (b, c) = (open(dirs[1].path(), "b"), open(dirs[2].path(), "c"));
     let counter = counter.id;
     let id = |app: &RigatonnApp| app.peers().node_id;
-    // a and each of the others add each other before either is a member
-    let added_each_other = |other: &RigatonnApp| {
-        a.add_peer(id(other)).unwrap();
-        wait_for("a and it to add each other", || {
-            a.peers()
-                .known
-                .iter()
-                .any(|p| p.id == id(other) && !p.addable.is_empty())
-        });
-    };
-    b.add_peer(ticket(&a)).unwrap();
-    wait_for("a to know b", || a.peers().known.len() == 1);
-    added_each_other(&b);
-    a.add_member(counter.clone(), id(&b), "".into()).unwrap();
+    join(&a, &b);
     wait_for("b to join", || ledger(&b, &counter).is_some());
 
-    c.add_peer(ticket(&a)).unwrap();
-    wait_for("a to know c", || a.peers().known.len() == 2);
-    added_each_other(&c);
-    a.add_member(counter.clone(), id(&c), "Cy".into()).unwrap();
+    join(&a, &c);
+    wait_for("c to be a member", || {
+        ledger(&a, &counter).unwrap().members.len() == 3
+    });
+    a.name_peer(id(&c), "Cy".into()).unwrap();
     wait_for("b to see c", || {
         b.peers()
             .known
@@ -320,8 +276,9 @@ fn finds_devices_on_the_local_network() {
     assert_eq!(found.around, vec!["local network".to_string()]);
     assert_eq!((found.name.as_str(), found.others), ("a", 1));
 
-    // adding it by its id alone, as picking it does, reaches it, and it's no longer suggested
-    b.add_peer(a_id.clone()).unwrap();
+    // joining with an invite of a's, which only names it, reaches it there, and a is no longer
+    // only around
+    b.join(a.invite().unwrap().code).unwrap();
     wait_for("b to connect to a", || {
         b.peers().known.first().is_some_and(|p| p.connected)
     });
