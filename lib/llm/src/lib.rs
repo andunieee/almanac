@@ -10,6 +10,8 @@ use serde_json::{Value, json};
 
 pub mod agent;
 pub mod pool;
+#[doc(hidden)]
+pub mod testing;
 
 pub use pool::{Ai, Listed, Pick};
 pub use reqwest;
@@ -797,45 +799,9 @@ mod tests {
         ]
     }
 
-    /// Answers one request with `body`, and hands over what was asked.
-    fn answer(body: &'static str) -> (String, std::thread::JoinHandle<String>) {
-        use std::io::{BufRead, BufReader, Read, Write};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}/v1", listener.local_addr().unwrap());
-        let asked = std::thread::spawn(move || {
-            let mut stream = listener.incoming().next().unwrap().unwrap();
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let (mut head, mut length) = (String::new(), 0);
-            loop {
-                let mut line = String::new();
-                reader.read_line(&mut line).unwrap();
-                if line.trim().is_empty() {
-                    break;
-                }
-                if let Some((name, value)) = line.split_once(':')
-                    && name.eq_ignore_ascii_case("content-length")
-                {
-                    length = value.trim().parse().unwrap();
-                }
-                head.push_str(&line);
-            }
-            let mut request = vec![0; length];
-            reader.read_exact(&mut request).unwrap();
-            write!(
-                stream,
-                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\
-                 connection: close\r\n\r\n{body}",
-                body.len()
-            )
-            .unwrap();
-            head + &String::from_utf8_lossy(&request)
-        });
-        (url, asked)
-    }
-
     #[tokio::test]
     async fn transcribes() {
-        let (url, asked) = answer(r#"{"text":" 12.50 for lunch "}"#);
+        let (url, asked) = testing::scripted(vec![(200, r#"{"text":" 12.50 for lunch "}"#.into())]);
         let provider = Provider {
             provider: "custom".into(),
             base_url: url,
@@ -848,12 +814,36 @@ mod tests {
             .transcribe(&provider, b"RIFF".to_vec(), "said.wav")
             .await;
         assert_eq!(heard.unwrap(), "12.50 for lunch");
-        let asked = asked.join().unwrap();
+        let asked = asked.lock().unwrap()[0].clone();
         assert!(
-            asked.starts_with("POST /v1/audio/transcriptions "),
-            "{asked}"
+            asked.head.starts_with("POST /v1/audio/transcriptions "),
+            "{}",
+            asked.head
         );
-        assert!(asked.contains("whisper-1") && asked.contains("filename=\"said.wav\""));
+        assert!(asked.body.contains("whisper-1") && asked.body.contains("filename=\"said.wav\""));
+    }
+
+    #[tokio::test]
+    async fn asks_a_busy_provider_again() {
+        let (url, asked) = testing::scripted(vec![
+            (529, r#"{"error":{"message":"Overloaded"}}"#.into()),
+            (503, String::new()),
+            (200, r#"{"choices":[{"message":{"content":"hi"}}]}"#.into()),
+        ]);
+        let provider = Provider {
+            provider: "custom".into(),
+            base_url: url,
+            wire: Wire::OpenAi,
+            api_key: String::new(),
+            model: "m".into(),
+            models: Vec::new(),
+        };
+        let reply = Client::new("test")
+            .complete(&provider, "", "sys", &history(), &[])
+            .await
+            .unwrap();
+        assert_eq!(reply.text, "hi");
+        assert_eq!(asked.lock().unwrap().len(), 3);
     }
 
     #[test]

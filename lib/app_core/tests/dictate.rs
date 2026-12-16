@@ -6,64 +6,46 @@ use rigatonn::{Author, MemStore, Module, ModuleHash, RunEnvironment, testing::le
 use rigatonn_app_core::{
     DictateMode, Engine,
     dictate::dictate,
-    llm::{Client, Provider, Wire},
+    llm::{
+        Client, Provider, Wire,
+        testing::{Asked, scripted},
+    },
     testing::{state, view},
 };
 use serde_json::{Value, json};
-use std::{
-    io::{BufRead, BufReader, Read, Write},
-    net::TcpListener,
-    sync::{Arc, Mutex},
-};
+use std::sync::{Arc, Mutex};
 
 /// A provider speaking OpenAI's chat completions that answers `replies` in order, and keeps the
 /// requests it got.
-fn provider(replies: Vec<Value>) -> (Provider, Arc<Mutex<Vec<Value>>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let requests = Arc::new(Mutex::new(Vec::new()));
-    let got = requests.clone();
-    std::thread::spawn(move || {
-        for (reply, stream) in replies.into_iter().zip(listener.incoming()) {
-            let mut stream = stream.unwrap();
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut length = 0;
-            loop {
-                let mut line = String::new();
-                reader.read_line(&mut line).unwrap();
-                if line.trim().is_empty() {
-                    break;
-                }
-                if let Some((name, value)) = line.split_once(':')
-                    && name.eq_ignore_ascii_case("content-length")
-                {
-                    length = value.trim().parse().unwrap();
-                }
-            }
-            let mut body = vec![0; length];
-            reader.read_exact(&mut body).unwrap();
-            got.lock()
-                .unwrap()
-                .push(serde_json::from_slice(&body).unwrap());
-            let reply = json!({ "choices": [{ "message": reply }] }).to_string();
-            write!(
-                stream,
-                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\
-                 connection: close\r\n\r\n{reply}",
-                reply.len()
+fn provider(replies: Vec<Value>) -> (Provider, Arc<Mutex<Vec<Asked>>>) {
+    let answers = replies
+        .into_iter()
+        .map(|reply| {
+            (
+                200,
+                json!({ "choices": [{ "message": reply }] }).to_string(),
             )
-            .unwrap();
-        }
-    });
+        })
+        .collect();
+    let (base_url, asked) = scripted(answers);
     let provider = Provider {
         provider: "custom".into(),
-        base_url: format!("http://127.0.0.1:{port}/v1"),
+        base_url,
         wire: Wire::OpenAi,
         api_key: String::new(),
         model: "scripted".into(),
         models: Vec::new(),
     };
-    (provider, requests)
+    (provider, asked)
+}
+
+/// What the requests sent.
+fn sent(asked: &Mutex<Vec<Asked>>) -> Vec<Value> {
+    let asked = asked.lock().unwrap();
+    asked
+        .iter()
+        .map(|a| serde_json::from_str(&a.body).unwrap())
+        .collect()
 }
 
 fn calls(calls: &[(&str, Value)]) -> Value {
@@ -146,7 +128,7 @@ fn the_model_adds_through_the_view() {
     let done = run(&engine, &provider, "add five", DictateMode::Add).unwrap();
     assert_eq!(done, "Added 5.");
 
-    let requests = requests.lock().unwrap();
+    let requests = sent(&requests);
     let first = requests[0]["messages"][1]["content"].as_str().unwrap();
     assert!(
         first.contains("field amount number \"Amount\" = \"1\""),
@@ -174,7 +156,7 @@ fn filling_in_leaves_submitting_to_the_user() {
     ]);
     run(&engine, &provider, "seven", DictateMode::Fill).unwrap();
 
-    let requests = requests.lock().unwrap();
+    let requests = sent(&requests);
     let tools: Vec<&str> = requests[0]["tools"]
         .as_array()
         .unwrap()
