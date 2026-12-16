@@ -25,20 +25,6 @@ pub(crate) struct AppState {
     pub(crate) admin_port: u16,
     /// the ledgers it holds, and its node
     pub(crate) peer: Peer,
-    /// the peers to keep connected to, one ticket or node id per line
-    pub(crate) peers_path: PathBuf,
-}
-
-impl AppState {
-    pub(crate) fn saved_peers(&self) -> Vec<String> {
-        std::fs::read_to_string(&self.peers_path)
-            .unwrap_or_default()
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .map(str::to_string)
-            .collect()
-    }
 }
 
 /// The server's node id, and a ticket peers can dial it with.
@@ -71,45 +57,31 @@ pub(crate) async fn ledgers(
 }
 
 #[derive(Deserialize)]
-pub struct PeerRequest {
-    /// a ticket or a node id
-    peer: String,
-}
-
-/// Connects to a peer and keeps connected to it, now and after restarts.
-pub(crate) async fn add_peer(
-    AxumState(state): AxumState<Arc<AppState>>,
-    headers: HeaderMap,
-    Json(request): Json<PeerRequest>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    authorize(&headers, &state, None, true)?;
-    let peer = request.peer.trim().to_string();
-    state.peer.connect(&peer)?;
-    let mut peers = state.saved_peers();
-    if !peers.contains(&peer) {
-        peers.push(peer);
-        std::fs::write(&state.peers_path, peers.join("\n"))
-            .map_err(|e| ApiError::internal(format!("saving the peers: {e}")))?;
-    }
-    Ok(Json(serde_json::json!({})))
-}
-
-#[derive(Deserialize)]
 pub struct JoinRequest {
-    /// the node id of a connected member that has it
-    peer: String,
+    invite: String,
 }
 
-/// Joins a ledger a connected peer shares with the server. It's here once the node says so.
+/// Becomes a member of the ledger an invite is to, and joins it. It's here once the node says
+/// so.
 pub(crate) async fn join(
     AxumState(state): AxumState<Arc<AppState>>,
-    Path(ledger): Path<String>,
     headers: HeaderMap,
     Json(request): Json<JoinRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     authorize(&headers, &state, None, true)?;
-    state.peer.join(&ledger, &request.peer)?;
-    Ok(Json(serde_json::json!({})))
+    let ledger = state.peer.join(&request.invite)?;
+    Ok(Json(serde_json::json!({ "ledger": ledger.to_hex() })))
+}
+
+/// An invite to a ledger the server leads, used once.
+pub(crate) async fn invite(
+    AxumState(state): AxumState<Arc<AppState>>,
+    Path(ledger): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    authorize(&headers, &state, Some(&ledger), true)?;
+    let invite = state.peer.invite(&ledger)?;
+    Ok(Json(serde_json::json!({ "invite": invite })))
 }
 
 /// Adds an entry, which the ledger's state module must accept.

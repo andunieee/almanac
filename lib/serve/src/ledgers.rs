@@ -112,6 +112,7 @@ pub fn ledger_output(ledger: &Ledger<MdbxStore>) -> LedgerOutput {
 pub struct ConfigRequest {
     pub name: Option<String>,
     pub rule: Option<String>,
+    /// the members it keeps, renamed: devices become members with invites, never here
     pub members: Option<Vec<MemberOutput>>,
     /// a member's key, offered to lead it: it leads once it takes over; empty takes the offer
     /// back
@@ -258,25 +259,22 @@ impl Peer {
         Ok(ledger_output(&ledger))
     }
 
-    /// Connects to a peer (a ticket or a node id).
-    pub fn connect(&self, peer: &str) -> Result<(), ApiError> {
-        let peer = peer.trim().to_string();
-        net::parse_addr(&peer).map_err(|e| ApiError::bad_request(e.to_string()))?;
-        self.node.cmd_tx.send(net::Cmd::Connect { peer }).ok();
-        Ok(())
+    /// An invite to a ledger the server leads, used once: the device that uses it becomes a
+    /// member.
+    pub fn invite(&self, ledger: &str) -> Result<String, ApiError> {
+        let id = self.ledger(ledger)?.id;
+        let nonce = self.library.invite(&id).map_err(library_error)?;
+        Ok(self.node.invite(id, nonce).to_string())
     }
 
-    /// Joins a ledger a connected member (its node id) shares with the server. It's here once
-    /// the node says so.
-    pub fn join(&self, ledger: &str, peer: &str) -> Result<LedgerId, ApiError> {
-        let ledger: LedgerId = ledger
+    /// Becomes a member of the ledger an invite is to, and joins it. It's here once the node
+    /// says so.
+    pub fn join(&self, invite: &str) -> Result<LedgerId, ApiError> {
+        let invite: rigatonn_node::Invite = invite
             .parse()
-            .map_err(|_| ApiError::bad_request("not a ledger id"))?;
-        let peer = peer
-            .trim()
-            .parse()
-            .map_err(|_| ApiError::bad_request("not a node id"))?;
-        self.node.cmd_tx.send(net::Cmd::Fetch { peer, ledger }).ok();
+            .map_err(|e: anyhow::Error| ApiError::bad_request(e.to_string()))?;
+        let ledger = invite.ledger;
+        self.node.cmd_tx.send(net::Cmd::Join { invite }).ok();
         Ok(ledger)
     }
 
@@ -319,6 +317,15 @@ impl Peer {
             if !changes {
                 return Ok(ApplyReport::default());
             }
+            let config = library.get(&id).map(|l| l.config());
+            let known = |key: &[u8; 32]| config.as_ref().is_some_and(|c| c.is_member(key));
+            let named = members.iter().flatten().map(|m| &m.key);
+            if named.chain(offer.iter().flatten()).any(|key| !known(key)) {
+                return Err(ApiError::bad_request(
+                    "only members are named or offered to lead: devices become members with \
+                     invites",
+                ));
+            }
             library
                 .reconfigure(
                     &id,
@@ -335,7 +342,7 @@ impl Peer {
                         if let Some(offer) = offer {
                             c.offered_to = offer;
                         }
-                        // whoever it's offered to is a member, as the leader always is
+                        // the leader, and whoever it's offered to, stay members
                         for key in [Some(c.leader), c.offered_to].into_iter().flatten() {
                             if !c.members.iter().any(|m| m.key == key) {
                                 c.members.push(Member {

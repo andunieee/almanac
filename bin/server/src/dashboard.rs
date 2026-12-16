@@ -407,18 +407,15 @@ impl Dashboard {
                     self.shared.http, self.shared.public
                 ),
             }),
-            vtree::text("server-ticket-label").text("Its ticket, for peers to add it:"),
-            vtree::text("server-ticket")
-                .variant("code")
-                .text(state.peer.node.ticket()),
             vtree::text("ledgers-title").variant("h2").text("Ledgers"),
         ];
         let ledgers = state.peer.library.list();
         if ledgers.is_empty() {
-            nodes.push(vtree::text("ledgers-none").text(
-                "None yet. Make the server a member of one from the admin app: it joins the \
-                 ledgers peers share with it.",
-            ));
+            nodes.push(
+                vtree::text("ledgers-none").text(
+                    "None yet. It joins one with an invite its leader makes (POST /api/join).",
+                ),
+            );
         }
         for ledger in ledgers {
             let config = ledger.config();

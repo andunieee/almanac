@@ -88,20 +88,11 @@ fn start(config: config::Config) -> anyhow::Result<Arc<AppState>> {
         http: google::http_client(),
         programs: programs::Programs::new(data_dir.join("drafts")),
         modules_dir,
-        peers_path: data_dir.join("peers"),
         config,
     });
     {
         let state = state.clone();
         std::thread::spawn(move || handle_events(events, &state));
-    }
-    for peer in std::fs::read_to_string(&state.peers_path)
-        .unwrap_or_default()
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-    {
-        let peer = peer.trim().to_string();
-        state.peer.node.cmd_tx.send(net::Cmd::Connect { peer }).ok();
     }
     Ok(state)
 }
@@ -121,9 +112,9 @@ fn router(state: Arc<AppState>) -> Router {
             get(api::ledgers).post(api::found).layer(wasm),
         )
         .route("/api/node", get(api::node))
-        .route("/api/peers", post(api::add_peer))
         .route("/api/{ledger}", axum::routing::delete(api::remove_ledger))
-        .route("/api/{ledger}/join", post(api::join))
+        .route("/api/join", post(api::join))
+        .route("/api/{ledger}/invite", post(api::invite))
         .route("/api/{ledger}/config", put(api::configure))
         .route(
             "/api/{ledger}/modules/state",

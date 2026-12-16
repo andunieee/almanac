@@ -19,6 +19,4 @@ pub struct AppState {
     pub programs: Programs,
     /// state modules compiled, by the hash of their source
     pub modules_dir: PathBuf,
-    /// the peers to keep connected to, one ticket or node id per line
-    pub peers_path: PathBuf,
 }

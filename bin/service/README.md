@@ -46,8 +46,9 @@ tab:
 - downloads its files, as `rigatonn_write::project` lays them out (`ledger.toml`, `rule.cel`,
   `dictation.toml`, and its programs, as sources or built): the CLI pushes them (`rig push`) to
   found a ledger of the user's own elsewhere, or to change this one as its leader;
-- hands it over to a peer of the user's (a computer at home): it's made a member and offered the
-  lead, and it takes over with the CLI (`rig join`, `rig take-over`, `rig sync`). It keeps the
+- hands it over to a peer of the user's (a computer at home): it joins with an invite the
+  service makes (`rig join <invite>`), is offered the lead, and takes over with the CLI
+  (`rig take-over`, `rig sync`). It keeps the
   same ledger, with all its entries, and its members follow it; the user deletes it from the
   service then, and stops paying for it.
 

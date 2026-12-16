@@ -118,7 +118,6 @@ async fn main() -> anyhow::Result<()> {
             node,
             name: settings.name,
         },
-        peers_path: data_dir.join("peers"),
         data_dir,
     });
     let settings_store = state.settings.clone();
@@ -169,9 +168,6 @@ async fn main() -> anyhow::Result<()> {
         tokio::spawn(dashboard::serve_iroh(identity, shared.clone()));
     }
 
-    for peer in state.saved_peers() {
-        state.peer.node.cmd_tx.send(net::Cmd::Connect { peer }).ok();
-    }
     println!("iroh node id: {}", state.peer.node.node_id);
 
     let app = Router::new()
@@ -181,8 +177,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/admin/{*path}", get(web::admin_asset))
         .route("/api/ledgers", get(api::ledgers))
         .route("/api/node", get(api::node))
-        .route("/api/peers", post(api::add_peer))
-        .route("/api/{ledger}/join", post(api::join))
+        .route("/api/join", post(api::join))
+        .route("/api/{ledger}/invite", post(api::invite))
         .route("/api/{ledger}/entry", post(api::entry))
         .route("/api/{ledger}/state", get(api::state))
         .route("/api/{ledger}/entries", get(api::entries))

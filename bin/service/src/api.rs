@@ -89,44 +89,14 @@ pub async fn found(
 }
 
 #[derive(Deserialize)]
-pub struct PeerRequest {
-    /// a ticket or a node id
-    peer: String,
-}
-
-/// Connects to a peer, and keeps connected to it.
-pub async fn add_peer(
-    State(state): S,
-    method: Method,
-    headers: HeaderMap,
-    Json(request): Json<PeerRequest>,
-) -> Result<Json<Value>, ApiError> {
-    caller(&state, &method, &headers)?.may_add()?;
-    let peer = request.peer.trim().to_string();
-    state.peer.connect(&peer)?;
-    let mut peers: Vec<String> = std::fs::read_to_string(&state.peers_path)
-        .unwrap_or_default()
-        .lines()
-        .map(String::from)
-        .collect();
-    if !peers.contains(&peer) {
-        peers.push(peer);
-        std::fs::write(&state.peers_path, peers.join("\n")).map_err(ApiError::internal_anyhow)?;
-    }
-    Ok(Json(json!({})))
-}
-
-#[derive(Deserialize)]
 pub struct JoinRequest {
-    /// the node id of a connected member that has it
-    peer: String,
+    invite: String,
 }
 
-/// Joins a ledger a connected peer shares with the service, for the user: it's theirs from
+/// Becomes a member of the ledger an invite is to, and joins it, for the user: it's theirs from
 /// now on, and here once the node fetched it.
 pub async fn join(
     State(state): S,
-    Path(ledger): Path<String>,
     method: Method,
     headers: HeaderMap,
     Json(request): Json<JoinRequest>,
@@ -134,9 +104,25 @@ pub async fn join(
     let caller = caller(&state, &method, &headers)?;
     caller.may_add()?;
     caller.may_spend(&state)?;
-    let id = state.peer.join(&ledger, &request.peer)?;
-    claim(&state, caller.user.id, &id.to_hex())?;
-    Ok(Json(json!({})))
+    let invite: rigatonn_node::Invite = request
+        .invite
+        .parse()
+        .map_err(|e: anyhow::Error| ApiError::bad_request(e.to_string()))?;
+    claim(&state, caller.user.id, &invite.ledger.to_hex())?;
+    let id = state.peer.join(&request.invite)?;
+    Ok(Json(json!({ "ledger": id.to_hex() })))
+}
+
+/// An invite to a ledger the service leads, used once.
+pub async fn invite(
+    State(state): S,
+    Path(ledger): Path<String>,
+    method: Method,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let caller = caller(&state, &method, &headers)?;
+    caller.reaches(&state, &ledger, true)?;
+    Ok(Json(json!({ "invite": state.peer.invite(&ledger)? })))
 }
 
 pub async fn configure(

@@ -9,36 +9,38 @@ use serde_json::{Value, json};
 #[component]
 pub fn Home(ledger: api::Ledger, reload: RwSignal<u32>) -> impl IntoView {
     let node = LocalResource::new(|| api::get::<Value>("/api/node"));
-    let key = RwSignal::new(String::new());
-    let name = RwSignal::new("home".to_string());
+    let invite = RwSignal::new(None::<String>);
     let error = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);
     let ledger = StoredValue::new(ledger);
     let id = ledger.with_value(|l| l.id.clone());
     let offered = ledger.with_value(|l| l.offered_to.clone());
+    let others: Vec<api::Member> = ledger.with_value(|l| {
+        l.members
+            .iter()
+            .filter(|m| m.key != l.leader)
+            .cloned()
+            .collect()
+    });
 
-    let offer = move |e: leptos::ev::SubmitEvent| {
-        e.prevent_default();
+    let make_invite = move |_| {
         error.set(None);
-        let key = key.get_untracked().trim().to_lowercase();
-        if key.len() != 64 || !key.chars().all(|c| c.is_ascii_hexdigit()) {
-            error.set(Some(
-                "That isn't a peer id: `rig id` prints it, 64 characters.".into(),
-            ));
-            return;
-        }
-        let mut members = ledger.with_value(|l| l.members.clone());
-        if !members.iter().any(|m| m.key == key) {
-            members.push(api::Member {
-                key: key.clone(),
-                name: name.get_untracked().trim().to_string(),
-            });
-        }
-        let body = json!({ "members": members, "leader": key });
+        let url = format!("/api/{}/invite", ledger.with_value(|l| l.id.clone()));
+        busy.set(true);
+        spawn_local(async move {
+            match api::post::<Value>(&url, &json!({})).await {
+                Ok(made) => invite.set(made["invite"].as_str().map(String::from)),
+                Err(err) => error.set(Some(err)),
+            }
+            busy.set(false);
+        });
+    };
+    let offer = move |key: String| {
+        error.set(None);
         let url = format!("/api/{}/config", ledger.with_value(|l| l.id.clone()));
         busy.set(true);
         spawn_local(async move {
-            match api::put::<Value>(&url, &body).await {
+            match api::put::<Value>(&url, &json!({ "leader": key })).await {
                 Ok(_) => reload.update(|n| *n += 1),
                 Err(err) => error.set(Some(err)),
             }
@@ -71,23 +73,43 @@ pub fn Home(ledger: api::Ledger, reload: RwSignal<u32>) -> impl IntoView {
                 <p class="muted">"The service doesn't lead this ledger, so it can't hand it over."</p>
             })}
             <ol class="stack">
-                <li>"On that computer, with the Rigatonn CLI, see its id: "<pre class="mono">"rig id"</pre></li>
                 <li>
-                    <form class="row" on:submit=offer>
-                        <label class="grow">"Its id"
-                            <input class="mono" placeholder="64 characters" prop:value=move || key.get() on:input=move |e| key.set(event_target_value(&e))/>
-                        </label>
-                        <label>"Its name"
-                            <input prop:value=move || name.get() on:input=move |e| name.set(event_target_value(&e))/>
-                        </label>
-                        <button type="submit" disabled=move || busy.get() || !leads>"Make it a member, and offer it the lead"</button>
-                    </form>
+                    "Make an invite, used once, and use it on that computer, with the Rigatonn CLI:"
+                    <button type="button" on:click=make_invite disabled=move || busy.get() || !leads>"Make an invite"</button>
+                    {move || invite.get().map(|code| view! {
+                        <pre class="mono">{format!("rig join {code}")}</pre>
+                    })}
+                </li>
+                <li>"Once it's a member, offer it the lead:"
+                    {if others.is_empty() {
+                        view! { <p class="muted small">"No other member yet."</p> }.into_any()
+                    } else {
+                        view! {
+                            <ul class="stack">
+                                {others.into_iter().map(|member| {
+                                    let key = member.key.clone();
+                                    let label = if member.name.is_empty() {
+                                        member.key[..12].to_string()
+                                    } else {
+                                        member.name.clone()
+                                    };
+                                    view! {
+                                        <li class="row">
+                                            <span class="grow">{label}</span>
+                                            <button type="button" disabled=move || busy.get() || !leads
+                                                on:click=move |_| offer(key.clone())>"Offer it the lead"</button>
+                                        </li>
+                                    }
+                                }).collect_view()}
+                            </ul>
+                        }.into_any()
+                    }}
                     <Problem error=error/>
                     {offered.map(|to| view! { <p class="muted small">"Offered to "<span class="mono">{to}</span>"."</p> })}
                 </li>
-                <li>"On it, have the ledger, take the lead, and tell the service:"
+                <li>"On it, take the lead, and tell the service:"
                     <pre class="mono">{move || format!(
-                        "rig join --peer {t}\nrig --ledger {id} take-over\nrig --ledger {id} sync --peer {t}",
+                        "rig --ledger {id} take-over\nrig --ledger {id} sync --peer {t}",
                         t = ticket(),
                         id = ledger.with_value(|l| l.id.clone()),
                     )}</pre>

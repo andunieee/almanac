@@ -54,8 +54,8 @@ pub(crate) async fn index(
                     li { code { "GET /api/node" } ": its id and ticket" }
                     li { code { "GET /api/ledgers" } }
                     li { code { "POST /api/ledgers?name=<name>" } ", with a state module's WASM: founds a ledger this server leads, running it" }
-                    li { code { "POST /api/peers" } ", with " code { "{\"peer\": <ticket or node id>}" } }
-                    li { code { "POST /api/<ledger>/join" } ", with " code { "{\"peer\": <node id of a member>}" } }
+                    li { code { "POST /api/join" } ", with " code { "{\"invite\": <an invite its leader made>}" } }
+                    li { code { "POST /api/<ledger>/invite" } ", as its leader: " code { "{\"invite\": …}" } ", used once" }
                     li { code { "PUT /api/<ledger>/config" } ", with any of " code { "name" } ", " code { "rule" } ", " code { "members" } ", " code { "leader" } " (offered to lead; it leads once it takes over), " code { "take_over" } }
                     li { code { "PUT /api/<ledger>/modules/state" } ", with another build of its state module, which rebuilds its state" }
                     li { code { "GET /api/<ledger>/state?path=<path>" } }
