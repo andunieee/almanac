@@ -1387,6 +1387,17 @@ async fn run<H: Host>(
         events,
     };
     serve_incoming(&node);
+    {
+        let (endpoint, addr) = (node.endpoint.clone(), addr.clone());
+        tokio::spawn(async move {
+            use n0_future::StreamExt;
+            use n0_watcher::Watcher;
+            let mut changes = endpoint.watch_addr().stream();
+            while let Some(now) = changes.next().await {
+                *lock(&addr) = now;
+            }
+        });
+    }
     node.advertise().await;
     node.keep_members().await;
     if options.mdns
@@ -1431,7 +1442,6 @@ async fn run<H: Host>(
             _ = watch.tick() => {
                 node.watch_local_addr(&mut local).await;
                 node.tend_around();
-                *lock(&addr) = node.endpoint.addr();
             }
         }
     }

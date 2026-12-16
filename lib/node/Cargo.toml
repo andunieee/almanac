@@ -17,6 +17,7 @@ iroh-tickets = "1"
 iroh-mdns-address-lookup = "0.6"
 iroh-ble-transport = { version = "0.5.1-beta.7", optional = true }
 n0-future = "0.3"
+n0-watcher = "1"
 rigatonn = { path = "../core", default-features = false }
 rigatonn_common = { path = "../common" }
 rmp-serde = { workspace = true }
