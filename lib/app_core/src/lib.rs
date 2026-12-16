@@ -296,25 +296,24 @@ pub struct PeerView {
     pub name: String,
     /// what it calls itself, if it said
     pub calls_itself: String,
-    /// this device leads a ledger it's a member of, so it names it for every member
+    /// this device leads the selected ledger, which it's a member of, so it names it
     pub nameable: bool,
     pub connected: bool,
     /// how the connection goes: "direct", "relay", "bluetooth", or "" when unknown
     pub via: String,
     /// where it was seen around: "local network", "bluetooth"
     pub around: Vec<String>,
-    /// the names of the ledgers here it's a member of, which it syncs
+    /// the selected ledger's name, if it's a member of it
     pub shared: Vec<String>,
-    /// this device added it, so it's kept connected
+    /// this device added it for the selected ledger (or, with none, to join one from)
     pub added: bool,
     /// it added this device
     pub added_you: bool,
-    /// the ledgers this device leads that it isn't a member of, which it could be added to
-    /// (only once both added each other)
+    /// the selected ledger, if this device leads it and could make it a member
     pub addable: Vec<LedgerRef>,
     /// the ledgers it shares with this device that this device doesn't have yet
     pub offers: Vec<OfferView>,
-    /// kept connected (the user added it, or it's a member of a ledger here)
+    /// kept connected (the user added it, or it's a member of the selected ledger)
     pub kept: bool,
     pub blocked: bool,
     pub last_sync: String,
@@ -806,7 +805,7 @@ impl RigatonnApp {
 
     /// Makes a peer a member of a ledger, as its leader: it syncs it from then on. It's known
     /// by `name`, or else by what it calls itself, to rules and every member. Only a peer this
-    /// device added, that added it too, can be.
+    /// device added for the ledger, that added it too, can be.
     pub fn add_member(&self, id: String, peer: String, name: String) -> Result<(), AppError> {
         let peer = parse_peer(&peer)?;
         let key = *peer.as_bytes();
@@ -814,7 +813,7 @@ impl RigatonnApp {
         if self.ledger(&id)?.config().is_member(&key) {
             return Err(failed("It's a member already."));
         }
-        if !lock(&self.shared.book).mutual(&peer) {
+        if !lock(&self.shared.book).mutual(&peer, &ledger) {
             return Err(failed(
                 "Only a peer that added this device, and that this device added, can be a member.",
             ));
@@ -935,14 +934,40 @@ impl RigatonnApp {
     }
 
     /// Drops a ledger, with its entries and states, here: they stay on the peers that have
-    /// them.
+    /// them. The peers that were only here for it are forgotten.
     pub fn remove_ledger(&self, id: String) -> Result<(), AppError> {
         let id = parse_ledger(&id)?;
+        let removed = self.ledger(&id.to_hex())?.config();
         let was_current = self.shared.current().is_some_and(|(p, _)| p.id == id);
         if was_current {
             self.shared.select(None, None);
         }
         self.shared.library.remove(&id)?;
+        let others: Vec<rigatonn::Config> = self
+            .shared
+            .library
+            .list()
+            .iter()
+            .map(|l| l.config())
+            .collect();
+        let elsewhere = |peer: &PublicKey| others.iter().any(|c| c.is_member(peer.as_bytes()));
+        let gone = {
+            let mut book = lock(&self.shared.book);
+            let mut gone = book.drop_ledger(&id)?;
+            for member in &removed.members {
+                let Ok(peer) = PublicKey::from_bytes(&member.key) else {
+                    continue;
+                };
+                let met = book.get(&peer).is_some_and(|p| !p.dial && !p.blocked);
+                if met && !elsewhere(&peer) && book.forget(&peer, None)? {
+                    gone.push(peer);
+                }
+            }
+            gone
+        };
+        for peer in gone.into_iter().filter(|peer| !elsewhere(peer)) {
+            self.shared.cmd(net::Cmd::Disconnect { peer })?;
+        }
         if was_current {
             self.shared
                 .select(self.shared.library.list().into_iter().next(), None);
@@ -1303,43 +1328,39 @@ impl RigatonnApp {
             around
         };
 
-        // those added or met, and the members of the ledgers here, connected or not
         let me = shared.node.node_id;
-        let ledgers = shared.library.list();
-        let configs: Vec<rigatonn::Config> = ledgers.iter().map(|p| p.config()).collect();
-        let mut ids: Vec<PublicKey> = book.saved.iter().map(|p| p.id).collect();
-        for config in &configs {
-            for member in &config.members {
-                if let Ok(key) = PublicKey::from_bytes(&member.key)
-                    && key != me
-                    && !ids.contains(&key)
-                {
-                    ids.push(key);
-                }
+        let config = shared.current().map(|(ledger, _)| ledger.config());
+        let current = config.as_ref().map(|c| c.ledger);
+        let mut ids: Vec<PublicKey> = book
+            .saved
+            .iter()
+            .map(|p| p.id)
+            .filter(|id| book.shown_in(id, current.as_ref()))
+            .collect();
+        for member in config.iter().flat_map(|c| &c.members) {
+            if let Ok(key) = PublicKey::from_bytes(&member.key)
+                && key != me
+                && !ids.contains(&key)
+            {
+                ids.push(key);
             }
         }
         let calls_itself = |id: &PublicKey| book.name_of(id).unwrap_or_default().to_string();
-        let current = shared.current().map(|(p, _)| p.id);
         let mut known: Vec<PeerView> = ids
-            .into_iter()
-            .map(|id| {
+            .iter()
+            .map(|&id| {
                 let saved = book.get(&id);
                 let key = id.as_bytes();
                 let via = connected.get(&id);
-                let member_of: Vec<&rigatonn::Config> =
-                    configs.iter().filter(|c| c.is_member(key)).collect();
-                // the open ledger's leader names it first
-                let given = member_of
-                    .iter()
-                    .filter(|c| Some(c.ledger) == current)
-                    .chain(member_of.iter())
-                    .find_map(|c| c.name_of(key).filter(|n| !n.is_empty()));
+                let member_of = config.as_ref().filter(|c| c.is_member(key));
+                let leads = config.as_ref().filter(|c| c.leader == *me.as_bytes());
+                let given = member_of.and_then(|c| c.name_of(key).filter(|n| !n.is_empty()));
                 PeerView {
                     id: id.to_string(),
                     short: id.fmt_short().to_string(),
                     name: given.map_or_else(|| calls_itself(&id), str::to_string),
                     calls_itself: calls_itself(&id),
-                    nameable: member_of.iter().any(|c| c.leader == *me.as_bytes()),
+                    nameable: member_of.is_some() && leads.is_some(),
                     connected: via.is_some(),
                     via: match via {
                         Some(Some(net::Via::Direct)) => "direct",
@@ -1350,16 +1371,15 @@ impl RigatonnApp {
                     .into(),
                     around: around(&id),
                     shared: member_of.iter().map(|c| ledger_name(c)).collect(),
-                    added: saved.is_some_and(|p| p.dial),
+                    added: book.added_for(&id, current.as_ref()),
                     added_you: saved.is_some_and(|p| p.added_me),
-                    addable: configs
-                        .iter()
-                        .filter(|c| c.leader == *me.as_bytes() && !c.is_member(key))
-                        .filter(|_| book.mutual(&id))
+                    addable: leads
+                        .filter(|c| !c.is_member(key) && book.mutual(&id, &c.ledger))
                         .map(|c| LedgerRef {
                             id: c.ledger.to_hex(),
                             name: ledger_name(c),
                         })
+                        .into_iter()
                         .collect(),
                     offers: book
                         .offers(&id, |offer| shared.library.contains(&offer.id))
@@ -1370,7 +1390,7 @@ impl RigatonnApp {
                             size: p.size,
                         })
                         .collect(),
-                    kept: saved.is_some_and(|p| p.dial) || !member_of.is_empty(),
+                    kept: saved.is_some_and(|p| p.dial) || member_of.is_some(),
                     blocked: saved.is_some_and(|p| p.blocked),
                     last_sync: book
                         .last_sync
@@ -1386,7 +1406,7 @@ impl RigatonnApp {
         let mut nearby: Vec<NearbyView> = book
             .nearby
             .iter()
-            .filter(|(id, _)| book.get(id).is_none())
+            .filter(|(id, _)| !ids.contains(id))
             .map(|(id, found)| {
                 let (shared_names, others) = names(&found.ledgers);
                 NearbyView {
@@ -1413,9 +1433,9 @@ impl RigatonnApp {
         }
     }
 
-    /// Adds a peer by its ticket or node id (or one found around, or one that connected), and
-    /// keeps it connected, syncing the ledgers both are members of. Once it added this device
-    /// too, either can make the other a member of a ledger it leads.
+    /// Adds a peer for the selected ledger (or, with none, to join one from) by its ticket or
+    /// node id, and keeps it connected. Once it added this device too, the leader can make it a
+    /// member.
     pub fn add_peer(&self, address: String) -> Result<(), AppError> {
         let address = address.trim().to_string();
         if address.is_empty() {
@@ -1426,16 +1446,20 @@ impl RigatonnApp {
             return Err(failed("That's this device."));
         }
         let ticket = (address != addr.id.to_string()).then_some(address.clone());
-        lock(&self.shared.book).add(addr.id, ticket)?;
+        let ledger = self.shared.current().map(|(ledger, _)| ledger.id);
+        lock(&self.shared.book).add(addr.id, ticket, ledger)?;
         self.shared.cmd(net::Cmd::Connect { peer: address })
     }
 
-    /// Forgets a peer and drops the connection to it. It can connect again (block it to keep
-    /// it away).
+    /// Forgets a peer for the selected ledger, dropping the connection to it if it's there for
+    /// no other. It can connect again (block it to keep it away).
     pub fn forget_peer(&self, id: String) -> Result<(), AppError> {
         let peer = parse_peer(&id)?;
-        lock(&self.shared.book).forget(&peer)?;
-        self.shared.cmd(net::Cmd::Disconnect { peer })
+        let ledger = self.shared.current().map(|(ledger, _)| ledger.id);
+        if lock(&self.shared.book).forget(&peer, ledger.as_ref())? {
+            self.shared.cmd(net::Cmd::Disconnect { peer })?;
+        }
+        Ok(())
     }
 
     /// A blocked peer can't connect, nor sync anything.
@@ -1687,6 +1711,11 @@ fn handle_node_events(events: mpsc::Receiver<net::Event>, shared: &Arc<Shared>) 
                 lock(&shared.joining).remove(&ledger);
                 match result {
                     Ok(()) => {
+                        let mut book = book();
+                        if let Err(err) = book.joined(&peer, ledger) {
+                            book.note(format!("couldn't save peers: {err:#}"));
+                        }
+                        drop(book);
                         if shared.current().is_none() {
                             shared.select(shared.library.get(&ledger), None);
                         }

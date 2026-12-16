@@ -1,8 +1,6 @@
-//! Who this device syncs with. Peers sync the ledgers both are members of, and offer the ones
-//! they share with this device that it doesn't have yet. They're added by ticket (typed, pasted
-//! or scanned) or picked from those found around, which advertise the ledgers they have; the
-//! members of the ledgers here are peers too. Each goes by what it calls itself, unless the
-//! leader of a ledger it's a member of named it otherwise.
+//! The selected ledger's peers: those added for it (by ticket, typed, pasted or scanned, or
+//! picked from those found around), its members, and those not tied to a ledger yet. Each goes
+//! by what it calls itself, unless the ledger's leader named it otherwise.
 
 use freya::prelude::*;
 use rigatonn_app_core::{NearbyView, PeerView, PeersView};
@@ -183,7 +181,7 @@ impl Component for AddPeer {
         };
 
         card(&p)
-            .child(heading("Add a peer"))
+            .child(heading("Add a peer to this ledger"))
             .maybe(scanning(), |el| el.child(Scanner::new(scanned)))
             .maybe(!scanning(), |el| {
                 el.child(Field::new(address).label("Ticket or node id".to_string()))
@@ -354,7 +352,7 @@ impl Component for Peer {
                 ))
             })
             .maybe(peer.shared.is_empty() && peer.offers.is_empty(), |el| {
-                el.child(small("Shares no ledger with this device", p.text_muted))
+                el.child(small("Not a member of this ledger", p.text_muted))
             })
             .maybe(!peer.last_sync.is_empty(), |el| {
                 el.child(small(

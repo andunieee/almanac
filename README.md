@@ -122,8 +122,9 @@ rig push
 rig node            # says its node id: "peer <its node id>"; Ctrl-C stops it
 ```
 
-In the app's **Peers**, add the node by its node id (*Ticket or node id*, then *Add*): it says
-it shares `groceries` with the device, and *Get it* joins it. The app shows the view, takes
+In the app's **Peers**, add the node by its node id (*Ticket or node id*, then *Add*): the app
+joins `groceries` from it, and the node is one of that ledger's peers from then on (each ledger
+has its own: a peer added for one doesn't show in the others). The app shows the view, takes
 entries, and syncs them with the node while both are running, on the same network or not.
 Stop the node before you push again, and run it again after.
 

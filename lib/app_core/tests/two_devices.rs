@@ -296,6 +296,9 @@ fn members_reach_every_member() {
             .iter()
             .any(|p| p.id == id(&c) && p.connected)
     });
+
+    c.remove_ledger(counter.clone()).unwrap();
+    assert!(c.peers().known.is_empty());
 }
 
 #[test]
