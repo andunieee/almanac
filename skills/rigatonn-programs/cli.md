@@ -9,7 +9,9 @@ compile, publish and try them with Rigatonn's CLI, `rig`, run in the directory.
 - `state.rs`, `schema.rs`, `view_<name>.rs`, `report_<name>.rs`: the programs, as the other files
   of this skill say. Any of them may be a `.wasm` built elsewhere instead.
 - `ledger.toml`: the ledger's name, its id once it's founded (leave it as it is), and its
-  members, by their keys (node ids, in hex): `members = [{ key = "…", name = "phone" }]`.
+  members, by their keys (node ids, in hex): `members = [{ key = "…", name = "phone" }]`. Devices
+  only become members with invites the user makes (`rig invite`): here they're renamed or taken
+  out, never added.
 - `rule.cel`: who may write what, a CEL expression (`true` lets every member write anything).
 - `dictation.toml`: the models the members' apps take dictation with.
 - `data/`: this peer's own (its key, the ledgers it holds). Never change it.

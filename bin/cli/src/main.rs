@@ -1,9 +1,7 @@
 use anyhow::anyhow;
 use clap::{Parser, Subcommand};
 use mimalloc::MiMalloc;
-use rigatonn::{
-    ApplyReport, Config, LedgerId, MdbxStore, Member, ModuleHash, Modules, Query, Role, Rule,
-};
+use rigatonn::{ApplyReport, LedgerId, MdbxStore, ModuleHash, Modules, Query, Role, Rule};
 use rigatonn_common::report::Params;
 use rigatonn_common::{
     entry::{EntryId, from_hex, to_hex, values_to_json},
@@ -137,12 +135,9 @@ enum Commands {
     SetSchema { file: Option<String> },
     /// as the ledger's leader: change the CEL expression that says who may write what
     Rule { rule: String },
-    /// as the ledger's leader: make a peer (by its node id) a member, which syncs it
-    Member {
-        key: String,
-        #[arg(default_value = "")]
-        name: String,
-    },
+    /// as the ledger's leader: print an invite to it, used once, which makes the device that
+    /// uses it a member (this peer's node must run, `rig node`, for it to be used)
+    Invite,
     /// sync the ledger with a peer (another device, or a server) that's a member of it, over
     /// iroh, once
     Sync {
@@ -190,12 +185,9 @@ enum Commands {
         #[arg(long)]
         peer: Vec<String>,
     },
-    /// join a ledger a peer shares with this one (`--ledger`, or the first it shares), and sync
-    /// it, once
+    /// become a member of a ledger with an invite its leader made, join it, and sync it, once
     Join {
-        /// the peer's iroh node id, or a ticket
-        #[arg(long)]
-        peer: String,
+        invite: rigatonn_node::Invite,
         /// give up after this many seconds
         #[arg(long, default_value_t = 60)]
         timeout: u64,
@@ -352,6 +344,54 @@ fn sync_once(
     }
 }
 
+/// Uses `invite`, joins its ledger from its leader, and syncs it once, or gives up after
+/// `timeout` seconds.
+fn join(
+    library: std::sync::Arc<Lib>,
+    secret: iroh::SecretKey,
+    name: String,
+    invite: rigatonn_node::Invite,
+    timeout: u64,
+) -> anyhow::Result<()> {
+    let options = net::Options {
+        name,
+        mdns: true,
+        ble: false,
+    };
+    let (leader, ledger) = (invite.leader, invite.ledger);
+    let (node, events) = net::spawn(library, secret, options);
+    node.cmd_tx
+        .send(net::Cmd::Join { invite })
+        .map_err(|_| anyhow!("sync node stopped"))?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout);
+    loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        match events.recv_timeout(left) {
+            Ok(net::Event::Fetched {
+                ledger: fetched,
+                result,
+                ..
+            }) if fetched == ledger => {
+                result.map_err(|e| anyhow!(e))?;
+                writeln!(std::io::stderr(), "joined {ledger}")?;
+            }
+            Ok(net::Event::Synced {
+                peer,
+                ledger: synced,
+                received,
+                sent,
+                report,
+            }) if peer == leader && synced == ledger => {
+                writeln!(std::io::stderr(), "synced: {received} in, {sent} out")?;
+                return print_report(&report);
+            }
+            Ok(net::Event::Error(err)) => writeln!(std::io::stderr(), "{err}")?,
+            Ok(_) => {}
+            Err(_) => return Err(anyhow!("timed out")),
+        }
+    }
+}
+
 /// Runs a node until it's stopped, connected to `peers`, saying what it syncs.
 fn run_node(
     library: std::sync::Arc<Lib>,
@@ -472,15 +512,26 @@ fn main() -> anyhow::Result<()> {
     }
     let (library, secret) = load(&cli)?;
     match &cli.command {
-        Commands::Join { peer, timeout } => {
-            return sync_once(
-                library,
-                secret,
-                cli.name(),
-                peer.clone(),
-                cli.ledger,
-                *timeout,
-            );
+        Commands::Join { invite, timeout } => {
+            return join(library, secret, cli.name(), invite.clone(), *timeout);
+        }
+        Commands::Invite => {
+            let ledger = pick(&cli, &library)?.id;
+            let nonce = library.invite(&ledger)?;
+            let options = net::Options {
+                name: cli.name(),
+                mdns: false,
+                ble: false,
+            };
+            let (node, _events) = net::spawn(library, secret, options);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            let mut invite = node.invite(ledger, nonce);
+            while invite.relay.is_none() && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                invite = node.invite(ledger, nonce);
+            }
+            println!("{invite}");
+            return Ok(());
         }
         Commands::Node { peer } => {
             return run_node(library, secret, cli.name(), peer.clone());
@@ -564,13 +615,6 @@ fn main() -> anyhow::Result<()> {
                 "this peer leads {} now: sync it with the others",
                 ledger.id
             )?;
-            return Ok(());
-        }
-        Commands::Member { key, name } => {
-            let key: iroh::PublicKey = key.parse()?;
-            let key = *key.as_bytes();
-            let add = |c: &mut Config| c.members.push(Member { key, name });
-            library.reconfigure(&ledger.id, add, Modules::new())?;
             return Ok(());
         }
         Commands::SetView { name, file } => {
@@ -679,7 +723,7 @@ fn main() -> anyhow::Result<()> {
         | Commands::Rule { .. }
         | Commands::OfferLead { .. }
         | Commands::TakeOver
-        | Commands::Member { .. }
+        | Commands::Invite
         | Commands::SetView { .. }
         | Commands::SetReport { .. }
         | Commands::SetSchema { .. }

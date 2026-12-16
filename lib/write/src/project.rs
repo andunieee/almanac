@@ -1,7 +1,8 @@
 //! A ledger as the files of a directory, to edit by hand and push to a ledger, founding it the
 //! first time, without the admin app; or to take a ledger elsewhere (out of a service, home):
 //!
-//! - `ledger.toml`: its name, its members (by their keys, in hex), and once it's founded (or
+//! - `ledger.toml`: its name, its members (by their keys, in hex: devices become members with
+//!   invites, so it only names, or leaves out, those that are), and once it's founded (or
 //!   exported), its `id`;
 //! - `rule.cel`: the CEL expression that says who may write what (see [`rigatonn::Rule`]);
 //! - `dictation.toml`: the models of providers the apps take dictation with, if they do;
@@ -35,8 +36,9 @@ pub const RULE_FILE: &str = "rule.cel";
 pub const DICTATION_FILE: &str = "dictation.toml";
 
 const LEDGER_HEADER: &str = "\
-# The ledger this directory is of. `rigatonn push` founds it the first time, and writes its id
-# here; from then on it updates it, as its leader. Members are by their keys (node ids), in hex.
+# The ledger this directory is of. `rig push` founds it the first time, and writes its id here;
+# from then on it updates it, as its leader. Members are by their keys (node ids), in hex: devices
+# become members with invites (`rig invite`), and here they're renamed or taken out.
 ";
 
 const DICTATION_TEMPLATE: &str = "\
@@ -250,6 +252,11 @@ pub async fn push<S: LedgerStore>(
             name: String::new(),
         };
         let first = Config::first(nobody, &project.meta.name, ModuleHash::of(b""));
+        let founder = Member {
+            key: library.author().public(),
+            name: me.to_string(),
+        };
+        let founded = members(&project.meta, &Config::first(founder, "", first.state))?;
         let publication = (publish(&first, &Modules::new()).await?)
             .ok_or("there are no programs to found it with")?;
         let mut modules = publication.modules;
@@ -263,7 +270,7 @@ pub async fn push<S: LedgerStore>(
                 c.sources = published.sources;
                 c.rule = project.rule.clone();
                 c.dictation = project.dictation.clone();
-                c.members = members(&project.meta, c);
+                c.members = founded;
             })
             .map_err(fail)?;
         let mut meta = project.meta;
@@ -291,7 +298,7 @@ pub async fn push<S: LedgerStore>(
     next.name = project.meta.name.trim().to_string();
     next.rule = project.rule.clone();
     next.dictation = project.dictation.clone();
-    next.members = members(&project.meta, &next);
+    next.members = members(&project.meta, &next)?;
     if next == config {
         return Ok(Pushed::Unchanged);
     }
@@ -302,17 +309,24 @@ pub async fn push<S: LedgerStore>(
     Ok(Pushed::Updated(report))
 }
 
-/// The members `meta` names (whose keys were checked as it was read), and the leader of
-/// `config` first if it doesn't name it.
-fn members(meta: &Meta, config: &Config) -> Vec<Member> {
-    let mut members: Vec<Member> = (meta.members.iter())
-        .filter_map(|m| {
-            Some(Member {
-                key: parse_key(&m.key)?,
-                name: m.name.trim().to_string(),
-            })
-        })
-        .collect();
+/// The members `meta` names, which `config` must have already, and its leader first if it
+/// doesn't name it.
+fn members(meta: &Meta, config: &Config) -> Result<Vec<Member>, String> {
+    let mut members = Vec::new();
+    for member in &meta.members {
+        let key = parse_key(&member.key).ok_or_else(|| format!("{} isn't a key", member.key))?;
+        if !config.is_member(&key) {
+            return Err(format!(
+                "{LEDGER_FILE} names {}, which isn't a member: devices become members with \
+                 invites (`rig invite`)",
+                member.key
+            ));
+        }
+        members.push(Member {
+            key,
+            name: member.name.trim().to_string(),
+        });
+    }
     if !members.iter().any(|m| m.key == config.leader) {
         let leader = (config.members.iter())
             .find(|m| m.key == config.leader)
@@ -323,7 +337,7 @@ fn members(meta: &Meta, config: &Config) -> Vec<Member> {
             });
         members.insert(0, leader);
     }
-    members
+    Ok(members)
 }
 
 fn read(dir: &Dir) -> Result<Project, String> {
