@@ -20,3 +20,7 @@ maplit = "1"
 chrono = "0.4"
 hypereffect = "0.8"
 
+# what lib/write's build script builds the wasm SDK with: a profile of its own, so it never waits
+# on the locks of the build that runs it
+[profile.wasm-sdk-build]
+inherits = "release"

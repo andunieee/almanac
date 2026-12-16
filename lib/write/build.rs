@@ -105,7 +105,14 @@ fn build(sdk: &Path) -> PathBuf {
     let mut cargo = Command::new(env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
     cargo
         .current_dir(&root)
-        .args(["build", "--release", "--locked", "--target", WASM_TARGET])
+        .args([
+            "build",
+            "--profile",
+            "wasm-sdk-build",
+            "--locked",
+            "--target",
+            WASM_TARGET,
+        ])
         .args(["-p", "rigatonn_wasm_shared"])
         .arg("--manifest-path")
         .arg(root.join("Cargo.toml"))
