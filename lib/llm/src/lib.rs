@@ -23,6 +23,11 @@ const MAX_TOKENS: u32 = 16000;
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 /// most of an error body worth showing
 const MAX_ERROR: usize = 600;
+/// tries of a request the provider is too busy for, or failed for a moment
+const ATTEMPTS: u32 = 4;
+/// the wait before trying again, which doubles each time, unless the provider says how long
+const FIRST_WAIT: Duration = Duration::from_secs(2);
+const MAX_WAIT: Duration = Duration::from_secs(30);
 /// OpenCode asks for one per conversation, the same on every request of it
 const OPENCODE_SESSION: &str = "x-opencode-session";
 
@@ -331,21 +336,47 @@ impl Client {
         }
     }
 
-    async fn send(&self, request: reqwest::RequestBuilder) -> Result<Value, String> {
-        let response = request
-            .send()
-            .await
-            .map_err(|err| format!("couldn't reach the provider: {err}"))?;
-        let status = response.status();
-        let body = response
-            .text()
-            .await
-            .map_err(|err| format!("couldn't read the answer: {err}"))?;
-        if !status.is_success() {
-            return Err(error_message(status, &body));
+    /// Sends `request`, again a few times while the provider is busy or failing for a moment.
+    async fn send(&self, mut request: reqwest::RequestBuilder) -> Result<Value, String> {
+        let (mut wait, mut attempt) = (FIRST_WAIT, 1);
+        loop {
+            let again = request.try_clone().filter(|_| attempt < ATTEMPTS);
+            let (failure, asked) = match request.send().await {
+                Err(err) if err.is_connect() => {
+                    (format!("couldn't reach the provider: {err}"), None)
+                }
+                Err(err) => return Err(format!("couldn't reach the provider: {err}")),
+                Ok(response) => {
+                    let status = response.status();
+                    let asked = response
+                        .headers()
+                        .get(reqwest::header::RETRY_AFTER)
+                        .and_then(|v| v.to_str().ok()?.trim().parse().ok())
+                        .map(Duration::from_secs);
+                    let body = response
+                        .text()
+                        .await
+                        .map_err(|err| format!("couldn't read the answer: {err}"))?;
+                    if status.is_success() {
+                        return serde_json::from_str(&body).map_err(|err| {
+                            format!("the provider answered something that isn't JSON: {err}")
+                        });
+                    }
+                    let failure = error_message(status, &body);
+                    if !passing(status) {
+                        return Err(failure);
+                    }
+                    (failure, asked)
+                }
+            };
+            let Some(again) = again else {
+                return Err(failure);
+            };
+            tokio::time::sleep(asked.unwrap_or(wait).min(MAX_WAIT)).await;
+            wait *= 2;
+            attempt += 1;
+            request = again;
         }
-        serde_json::from_str(&body)
-            .map_err(|err| format!("the provider answered something that isn't JSON: {err}"))
     }
 
     /// the ids of the models the key can use, sorted
@@ -473,6 +504,12 @@ impl Client {
             }
         }
     }
+}
+
+/// a status that may be gone if the request is made again: too many requests, an overloaded or
+/// failing server
+fn passing(status: reqwest::StatusCode) -> bool {
+    matches!(status.as_u16(), 408 | 429 | 500 | 502 | 503 | 504 | 529)
 }
 
 /// the status and what the provider said about it, briefly
