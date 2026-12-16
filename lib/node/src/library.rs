@@ -4,7 +4,8 @@
 //! changed by its leader, here, or followed from peers that have a newer one.
 //!
 //! On disk, `<dir>/<id>/` holds the store (`store/`) and what the config names by hash, its
-//! modules' WASM and its sources (`files/<hash>`).
+//! modules' WASM and its sources (`files/<hash>`). `<dir>/invites.json` has the nonces of the
+//! invites the ledgers led here made that weren't used yet.
 
 use crate::net::LedgerInfo;
 use crate::session::SharedEnv;
@@ -71,8 +72,17 @@ pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+const INVITES: &str = "invites.json";
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Pending {
+    ledger: LedgerId,
+    nonce: [u8; 16],
+}
+
 pub struct Library<S: Store + 'static> {
     dir: PathBuf,
+    invites: Mutex<()>,
     /// who makes and signs the versions made here, and the configs of the ledgers it leads
     author: Author,
     ledgers: Mutex<BTreeMap<LedgerId, Arc<Ledger<S>>>>,
@@ -84,6 +94,7 @@ impl<S: Store + Send + 'static> Library<S> {
         std::fs::create_dir_all(dir)?;
         let library = Library {
             dir: dir.to_path_buf(),
+            invites: Mutex::default(),
             author,
             ledgers: Mutex::default(),
         };
@@ -109,6 +120,57 @@ impl<S: Store + Send + 'static> Library<S> {
 
     pub fn author(&self) -> &Author {
         &self.author
+    }
+
+    /// The nonce of a new invite to a ledger this peer leads.
+    pub fn invite(&self, id: &LedgerId) -> anyhow::Result<[u8; 16]> {
+        let ledger = self.ledger(id)?;
+        anyhow::ensure!(
+            ledger.config().leader == self.author.public(),
+            "only its leader invites to a ledger"
+        );
+        let mut nonce = [0; 16];
+        getrandom::fill(&mut nonce).map_err(|e| anyhow::anyhow!("no randomness: {e}"))?;
+        let _guard = lock(&self.invites);
+        let mut pending = self.pending()?;
+        pending.push(Pending { ledger: *id, nonce });
+        self.keep_pending(&pending)?;
+        Ok(nonce)
+    }
+
+    /// Uses up an invite: `key` becomes a member, called `name`.
+    pub fn redeem(
+        &self,
+        id: &LedgerId,
+        nonce: &[u8; 16],
+        key: [u8; 32],
+        name: &str,
+    ) -> anyhow::Result<()> {
+        let _guard = lock(&self.invites);
+        let mut pending = self.pending()?;
+        let before = pending.len();
+        pending.retain(|p| p.ledger != *id || p.nonce != *nonce);
+        anyhow::ensure!(pending.len() < before, "that invite isn't valid");
+        if !self.ledger(id)?.config().is_member(&key) {
+            let name = name.trim().to_string();
+            self.reconfigure(id, |c| c.members.push(Member { key, name }), Modules::new())?;
+        }
+        self.keep_pending(&pending)
+    }
+
+    fn pending(&self) -> anyhow::Result<Vec<Pending>> {
+        match std::fs::read(self.dir.join(INVITES)) {
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    fn keep_pending(&self, pending: &[Pending]) -> anyhow::Result<()> {
+        let tmp = self.dir.join(format!("{INVITES}.tmp"));
+        std::fs::write(&tmp, serde_json::to_vec(pending)?)?;
+        std::fs::rename(&tmp, self.dir.join(INVITES))?;
+        Ok(())
     }
 
     fn load(&self, dir: &Path) -> anyhow::Result<Ledger<S>> {

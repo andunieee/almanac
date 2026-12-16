@@ -45,7 +45,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use crate::library::{Ledger, Library};
 use crate::session::{SharedEnv, SyncStats, read_frame, sync_session, write_frame};
 
-pub const ALPN: &[u8] = b"rigatonn/sync/10";
+pub const ALPN: &[u8] = b"rigatonn/sync/11";
 /// Tells a peer found on the local network that this node is around too: a [`Hello`] on a
 /// unidirectional stream, and the connection closes.
 pub const HELLO_ALPN: &[u8] = b"rigatonn/hello/2";
@@ -76,13 +76,12 @@ pub struct LedgerInfo {
     pub size: u64,
 }
 
-/// What a node tells a connected peer about itself: what it's called, the ledgers the peer is a
-/// member of, and whether it added the peer ([`Host::added`]).
+/// What a node tells a connected peer about itself: what it's called, and the ledgers the peer
+/// is a member of.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Catalog {
     pub name: String,
     pub ledgers: Vec<LedgerInfo>,
-    pub added: bool,
 }
 
 /// What a node around says when it says hello.
@@ -125,6 +124,13 @@ pub enum Request {
     /// the sender's catalog (its name, the ledgers it offers, their configs) changed: ask
     /// again; not answered
     CatalogChanged,
+    /// to the leader: an invite it made, used by the sender, called `name`, to become a member;
+    /// answered with a `Result<(), String>`
+    Redeem {
+        ledger: LedgerId,
+        nonce: [u8; 16],
+        name: String,
+    },
 }
 
 /// The ledgers a node holds, and whom it talks to.
@@ -135,13 +141,6 @@ pub trait Host: Send + Sync + 'static {
 
     /// Whether to talk to `peer` at all (e.g. it's not blocked).
     fn accept(&self, peer: &PublicKey) -> bool {
-        let _ = peer;
-        true
-    }
-
-    /// Whether `peer` was added here (e.g. by the user), which its catalog tells it: a peer is
-    /// only made a member of a ledger once both added each other.
-    fn added(&self, peer: &PublicKey) -> bool {
         let _ = peer;
         true
     }
@@ -203,6 +202,8 @@ pub enum Cmd {
     LedgersChanged,
     /// join a ledger a peer offers: get its configs and state module from it
     Fetch { peer: PublicKey, ledger: LedgerId },
+    /// become a member of a ledger with an invite its leader made, and join it from the leader
+    Join { invite: crate::Invite },
     /// go by another name, and tell peers
     Rename { name: String },
 }
@@ -280,6 +281,16 @@ pub struct Handle {
 }
 
 impl Handle {
+    /// An invite to a ledger this node leads, with the nonce [`Library::invite`] made.
+    pub fn invite(&self, ledger: LedgerId, nonce: [u8; 16]) -> crate::Invite {
+        crate::Invite {
+            ledger,
+            nonce,
+            leader: self.node_id,
+            relay: lock(&self.addr).relay_urls().next().cloned(),
+        }
+    }
+
     /// A ticket other peers can connect to this node with: its id and current addresses.
     pub fn ticket(&self) -> String {
         EndpointTicket::new(lock(&self.addr).clone()).to_string()
@@ -494,13 +505,19 @@ impl<H: Host> Node<H> {
             peer,
             catalog: catalog.clone(),
         });
-        let ours: HashMap<LedgerId, u64> =
-            match self.blocking(move |h| Self::offered(h, &peer)).await {
-                Ok(ours) => ours.into_iter().map(|l| (l.id, l.version)).collect(),
-                Err(err) => return self.error(format!("{err:#}")),
-            };
+        // a newer config may make the peer a member here: it's signed by the ledger's leader
+        let held = self.blocking(move |h| {
+            let ledgers = h.library().list();
+            let held: HashMap<LedgerId, u64> =
+                ledgers.iter().map(|l| (l.id, l.info().version)).collect();
+            held
+        });
+        let held = match held.await {
+            Ok(held) => held,
+            Err(err) => return self.error(format!("{err:#}")),
+        };
         for theirs in catalog.ledgers {
-            let Some(&version) = ours.get(&theirs.id) else {
+            let Some(&version) = held.get(&theirs.id) else {
                 continue;
             };
             let node = self.clone();
@@ -601,13 +618,10 @@ impl<H: Host> Node<H> {
             };
             match request {
                 Request::Catalog => {
-                    let (ledgers, added) = self
-                        .blocking(move |h| (Self::offered(h, &peer), h.added(&peer)))
-                        .await?;
+                    let ledgers = self.blocking(move |h| Self::offered(h, &peer)).await?;
                     let catalog = Catalog {
                         name: lock(&self.name).clone(),
                         ledgers,
-                        added,
                     };
                     write_frame(&mut send, &catalog).await?;
                     send.finish().ok();
@@ -653,6 +667,22 @@ impl<H: Host> Node<H> {
                     send.finish().ok();
                     if let Some(conn) = conn {
                         self.clone().refresh(conn).await;
+                    }
+                }
+                Request::Redeem {
+                    ledger,
+                    nonce,
+                    name,
+                } => {
+                    let key = *peer.as_bytes();
+                    let redeemed = self
+                        .blocking(move |h| h.library().redeem(&ledger, &nonce, key, &name))
+                        .await?
+                        .map_err(|e| format!("{e:#}"));
+                    write_frame(&mut send, &redeemed).await?;
+                    send.finish().ok();
+                    if redeemed.is_ok() {
+                        self.ledgers_changed().await;
                     }
                 }
             }
@@ -879,13 +909,47 @@ impl<H: Host> Node<H> {
         }
         let existing = lock(&self.connections).get(&id).cloned();
         match existing {
-            // it learns it was added with the catalog it asks for again
-            Some(conn) => {
-                self.catalog_changed(conn.clone());
-                self.refresh(conn).await
-            }
+            Some(conn) => self.refresh(conn).await,
             None => self.dial(addr).await,
         }
+    }
+
+    /// Asks the leader an invite names to make this node a member, then joins the ledger.
+    async fn join(self, invite: crate::Invite) {
+        let (peer, ledger) = (invite.leader, invite.ledger);
+        let redeemed = async {
+            if peer == self.endpoint.id() {
+                return Err("that's this device's own invite".to_string());
+            }
+            let existing = lock(&self.connections).get(&peer).cloned();
+            let conn = match existing {
+                Some(conn) => conn,
+                None => {
+                    let mut addr = invite.leader_addr();
+                    if let Some(around) = lock(&self.around).get(&peer) {
+                        addr = addr.with_addrs(around.addr.addrs.iter().cloned());
+                    }
+                    let conn = self
+                        .endpoint
+                        .connect(addr, ALPN)
+                        .await
+                        .map_err(|e| format!("can't reach the leader: {e}"))?;
+                    tokio::spawn(self.clone().serve(conn.clone()));
+                    conn
+                }
+            };
+            let request = Request::Redeem {
+                ledger,
+                nonce: invite.nonce,
+                name: lock(&self.name).clone(),
+            };
+            self.ask::<Result<(), String>>(&conn, &request)
+                .await
+                .map_err(|e| format!("{e:#}"))??;
+            Ok(conn)
+        }
+        .await;
+        self.fetch_over(peer, redeemed, ledger).await
     }
 
     fn disconnect(&self, peer: PublicKey) {
@@ -899,13 +963,23 @@ impl<H: Host> Node<H> {
     /// Joins a ledger a connected peer offers.
     async fn fetch(self, peer: PublicKey, ledger: LedgerId) {
         let conn = lock(&self.connections).get(&peer).cloned();
+        self.fetch_over(peer, conn.ok_or("the peer isn't connected".into()), ledger)
+            .await
+    }
+
+    async fn fetch_over(self, peer: PublicKey, conn: Result<Connection, String>, ledger: LedgerId) {
         let result = async {
-            let conn = conn.ok_or("the peer isn't connected")?;
+            let conn = conn?;
             let (lineage, modules) = self.ask_ledger(&conn, ledger).await?;
-            self.blocking(move |h| h.library().join(lineage, modules).map(|_| ()))
-                .await
-                .and_then(|r| r)
-                .map_err(|e| format!("{e:#}"))?;
+            self.blocking(move |h| {
+                if h.library().contains(&ledger) {
+                    return Ok(());
+                }
+                h.library().join(lineage, modules).map(|_| ())
+            })
+            .await
+            .and_then(|r| r)
+            .map_err(|e| format!("{e:#}"))?;
             Ok::<_, String>(conn)
         }
         .await;
@@ -1344,6 +1418,9 @@ async fn run<H: Host>(
                 Some(Cmd::Fetch { peer, ledger }) => {
                     tokio::spawn(node.clone().fetch(peer, ledger));
                 }
+                Some(Cmd::Join { invite }) => {
+                    tokio::spawn(node.clone().join(invite));
+                }
                 Some(Cmd::Rename { name }) => {
                     *lock(&node.name) = name.trim().to_string();
                     node.ledgers_changed().await;
@@ -1518,6 +1595,51 @@ mod tests {
         );
         assert_eq!(parse_advert("rbl:"), Some((String::new(), vec![])));
         assert_eq!(parse_advert("something else"), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn invited_nodes_reach_members_that_never_heard_of_them() {
+        let (leader, _leader_events, _a) = node().await;
+        let (old, _old_events, _b) = node().await;
+        let (new, _new_events, _c) = node().await;
+        let ledger = leader
+            .host
+            .library()
+            .found("Counter", "", counter())
+            .unwrap();
+        let id = ledger.id;
+        add_member(&leader, &id, &old, "old");
+        old.host
+            .library()
+            .join(ledger.lineage(), (*ledger.modules()).clone())
+            .unwrap();
+        assert!(old.host.library().invite(&id).is_err());
+
+        let nonce = leader.host.library().invite(&id).unwrap();
+        let invite = crate::Invite {
+            ledger: id,
+            nonce,
+            leader: leader.endpoint.id(),
+            relay: None,
+        };
+        tokio::spawn(new.clone().connect(ticket(&leader)));
+        wait_for("new to reach the leader", || {
+            lock(&new.connections).contains_key(&leader.endpoint.id())
+        })
+        .await;
+        new.clone().join(invite.clone()).await;
+        let joined = new.host.library().get(&id).expect("new joined");
+        let key = *new.endpoint.id().as_bytes();
+        assert_eq!(joined.env().config().name_of(&key), Some("Node"));
+        let again = leader.host.library().redeem(&id, &nonce, [7; 32], "");
+        assert!(again.is_err());
+
+        joined.env().add("k".into(), vec![], Some(1)).unwrap();
+        let stale = old.host.library().get(&id).unwrap();
+        assert!(!stale.env().config().is_member(&key));
+        tokio::spawn(new.clone().connect(ticket(&old)));
+        wait_for("old to get new's entry", || count(&old, &id) == 1).await;
+        assert!(stale.env().config().is_member(&key));
     }
 
     #[tokio::test(flavor = "multi_thread")]
