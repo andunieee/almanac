@@ -22,6 +22,8 @@ const MAX_STEPS: usize = 40;
 const MAX_DESCRIPTION: usize = 12_000;
 /// Items of a list described, the first ones.
 const MAX_ITEMS: usize = 8;
+/// What a call answered once a later one shows the view as it is.
+const OLD_VIEW: &str = "(the view as it was then: a later call shows it as it is)";
 
 const SYSTEM: &str = "\
 You put what the user of an app said into the form of the view it shows, as they would by hand. \
@@ -124,6 +126,23 @@ impl<S: Store + Send + Sync + 'static> Tools for Form<'_, S> {
 
     fn step(&self, call: &Call, _: &str, _: bool) -> String {
         call.name.clone()
+    }
+
+    /// Only the last view a call answered with is kept whole, as each is the whole view.
+    fn forget(&self, history: &mut [Turn]) {
+        let mut answered = history
+            .iter_mut()
+            .rev()
+            .filter_map(|turn| match turn {
+                Turn::Results(outcomes) => Some(outcomes),
+                _ => None,
+            })
+            .flat_map(|outcomes| outcomes.iter_mut().rev())
+            .filter(|outcome| !outcome.error);
+        answered.next();
+        for outcome in answered {
+            outcome.content = OLD_VIEW.into();
+        }
     }
 }
 

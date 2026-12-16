@@ -157,6 +157,8 @@ fn the_model_adds_through_the_view() {
     let after = results(&requests[1]);
     assert_eq!(after.len(), 2);
     assert!(after[1].contains("text: \"Count: 5\""), "{}", after[1]);
+    // only the last view is sent whole
+    assert!(after[0].contains("a later call shows it"), "{}", after[0]);
 }
 
 #[test]

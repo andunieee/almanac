@@ -29,6 +29,9 @@ pub trait Tools {
 
     /// A line for whoever follows the work, about a tool the model used.
     fn step(&self, call: &Call, content: &str, error: bool) -> String;
+
+    /// Shortens what the model was told before, ahead of asking it again.
+    fn forget(&self, _history: &mut [Turn]) {}
 }
 
 /// Goes on with a conversation: the model answers the last of `history` (the user's), using
@@ -91,6 +94,7 @@ pub async fn converse(
             calls: reply.calls,
         });
         history.push(Turn::Results(outcomes));
+        tools.forget(history);
     }
     Err(format!("The model didn't finish in {turns} replies."))
 }
