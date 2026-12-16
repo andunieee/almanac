@@ -9,7 +9,10 @@ use crate::{
     view::{Input, ViewTree, Widget},
 };
 use rigatonn::Store;
-use rigatonn_llm::{Call, Client, Outcome, Provider, Tool, Turn};
+use rigatonn_llm::{
+    Call, Client, Provider, Tool, Turn,
+    agent::{Tools, converse},
+};
 use serde_json::{Value, json};
 use std::fmt::Write;
 
@@ -72,46 +75,56 @@ pub async fn dictate<S: Store + Send + Sync + 'static>(
             Mode::Add => ADD,
         },
     );
-    let tools = tools(mode);
     let now = chrono::Local::now().format("%A %Y-%m-%d %H:%M");
     let mut history = vec![Turn::User(format!(
         "The ledger is {ledger}. It's {now}.\n\nIts view:\n{}\nThe user said: {said}",
         describe(&engine.view().0)
     ))];
     let conversation = format!("dictate-{}", rigatonn::now_secs());
-    for _ in 0..MAX_STEPS {
-        let reply = client
-            .complete(provider, &conversation, &system, &history, &tools)
-            .await?;
-        if reply.calls.is_empty() {
-            return Ok(reply.text.trim().to_string());
-        }
-        let outcomes = reply
-            .calls
-            .iter()
-            .map(|call| {
-                let result = act(engine, mode, call);
-                if result.is_ok() {
-                    changed();
-                }
-                let (content, error) = match result {
-                    Ok(()) => (describe(&engine.view().0), false),
-                    Err(err) => (err, true),
-                };
-                Outcome {
-                    id: call.id.clone(),
-                    content,
-                    error,
-                }
-            })
-            .collect();
-        history.push(Turn::Assistant {
-            text: reply.text,
-            calls: reply.calls,
-        });
-        history.push(Turn::Results(outcomes));
+    let mut form = Form {
+        engine,
+        mode,
+        changed,
+    };
+    converse(
+        client,
+        provider,
+        &conversation,
+        &system,
+        &mut history,
+        &mut form,
+        MAX_STEPS,
+        &|_| {},
+    )
+    .await
+}
+
+/// The view the model works, as the user would.
+struct Form<'a, S: Store + 'static> {
+    engine: &'a Engine<S>,
+    mode: Mode,
+    changed: &'a dyn Fn(),
+}
+
+impl<S: Store + Send + Sync + 'static> Tools for Form<'_, S> {
+    fn tools(&self) -> Vec<Tool> {
+        tools(self.mode)
     }
-    Err("The model took too many steps, and was stopped.".into())
+
+    fn call(
+        &mut self,
+        call: &Call,
+    ) -> impl std::future::Future<Output = Result<String, String>> + Send {
+        let result = act(self.engine, self.mode, call).map(|()| {
+            (self.changed)();
+            describe(&self.engine.view().0)
+        });
+        std::future::ready(result)
+    }
+
+    fn step(&self, call: &Call, _: &str, _: bool) -> String {
+        call.name.clone()
+    }
 }
 
 fn tools(mode: Mode) -> Vec<Tool> {

@@ -6,12 +6,10 @@
 //! ([`publish`]).
 
 use crate::{
-    LedgerStore,
-    agent::{self, blocking},
-    compile_source,
+    LedgerStore, blocking, compile_source,
     fetch::Fetch,
     first_error,
-    llm::{Call, Tool},
+    llm::{Call, Tool, agent},
     read, read_step, reading_tools,
     simulation::{Programs, ReadBy, Simulation, TryEntry},
 };

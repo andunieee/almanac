@@ -12,14 +12,16 @@
 use futures_channel::oneshot;
 use rigatonn::{Config, LedgerId, ModuleHash, Modules, RedbStore, Source};
 use rigatonn_common::{ai::Account, entry::to_hex};
-use rigatonn_llm::{self as llm, Ai, Client, Turn, Wire};
+use rigatonn_llm::{
+    self as llm, Ai, Client, Turn, Wire,
+    agent::{self, Event},
+};
 use rigatonn_node::{
     Ledger, Library,
     library::lock,
     net::{self, Handle},
 };
 use rigatonn_write::{
-    agent::{self, Event},
     fetch::{Fetch, Reach},
     programs::{self, Bench, Files, LANGUAGE, Program, write_draft},
 };

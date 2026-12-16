@@ -8,6 +8,7 @@ use std::{sync::Arc, time::Duration};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+pub mod agent;
 pub mod pool;
 
 pub use pool::{Ai, Listed, Pick};

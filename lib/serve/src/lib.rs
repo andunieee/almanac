@@ -15,7 +15,7 @@ pub mod error;
 pub mod ledgers;
 pub mod reports;
 
-pub use rigatonn_write::{self as write, agent, compile, states};
+pub use rigatonn_write::{self as write, compile, states};
 
 pub use error::ApiError;
 pub use rigatonn_llm as llm;

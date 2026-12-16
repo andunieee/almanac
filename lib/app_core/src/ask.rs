@@ -10,7 +10,10 @@ use hypereffect::{
     client::{Client as Canvas, ResolvedTree},
 };
 use rigatonn_common::{entry::entry_to_json, report::EntriesQuery};
-use rigatonn_llm::{Call, Client, Outcome, Provider, Tool, Turn};
+use rigatonn_llm::{
+    Call, Client, Provider, Tool, Turn,
+    agent::{Event, Tools, converse},
+};
 use serde_json::json;
 use std::{
     collections::BTreeSet,
@@ -23,8 +26,6 @@ use std::{
 
 /// Replies of the model to one message, tools included, before it has to stop.
 const MAX_REPLIES: usize = 12;
-/// Most of a tool's answer the model gets back.
-const MAX_RESULT: usize = 12_000;
 const MAX_MESSAGE: usize = 8_000;
 
 const PROMPT: &str = include_str!("ask_prompt.md");
@@ -222,58 +223,24 @@ impl Ask {
     async fn answer(&self, message: String) {
         let mut history = self.history.lock().await;
         history.push(Turn::User(message));
-        let tools = tools();
-        let mut done = false;
-        for _ in 0..MAX_REPLIES {
-            let reply = match self
-                .llm
-                .complete(&self.provider, &self.id, &self.system, &history, &tools)
-                .await
-            {
-                Ok(reply) => reply,
-                Err(err) => {
-                    self.tell(Speaker::Failure, &err);
-                    done = true;
-                    break;
-                }
-            };
-            if !reply.text.trim().is_empty() {
-                self.tell(Speaker::Model, reply.text.trim());
+        let heard = |event| {
+            if let Event::Said(text) = event {
+                self.tell(Speaker::Model, &text);
             }
-            if reply.calls.is_empty() {
-                history.push(Turn::Assistant {
-                    text: reply.text,
-                    calls: Vec::new(),
-                });
-                done = true;
-                break;
-            }
-            let outcomes = reply
-                .calls
-                .iter()
-                .map(|call| {
-                    let (content, error) = match self.use_tool(call) {
-                        Ok(content) => (content, false),
-                        Err(err) => (err, true),
-                    };
-                    Outcome {
-                        id: call.id.clone(),
-                        content: cut(&content),
-                        error,
-                    }
-                })
-                .collect();
-            history.push(Turn::Assistant {
-                text: reply.text,
-                calls: reply.calls,
-            });
-            history.push(Turn::Results(outcomes));
-        }
-        if !done {
-            self.tell(
-                Speaker::Failure,
-                "The model took too many steps to answer, and was stopped.",
-            );
+        };
+        let result = converse(
+            &self.llm,
+            &self.provider,
+            &self.id,
+            &self.system,
+            &mut history,
+            &mut Reading(self),
+            MAX_REPLIES,
+            &heard,
+        )
+        .await;
+        if let Err(err) = result {
+            self.tell(Speaker::Failure, &err);
             // it must answer the next message from a reply of its own
             history.push(Turn::Assistant {
                 text: "(stopped)".into(),
@@ -393,6 +360,26 @@ impl Ask {
     }
 }
 
+/// The tools of a conversation, on the ledger and canvas it's about.
+struct Reading<'a>(&'a Ask);
+
+impl Tools for Reading<'_> {
+    fn tools(&self) -> Vec<Tool> {
+        tools()
+    }
+
+    fn call(
+        &mut self,
+        call: &Call,
+    ) -> impl std::future::Future<Output = Result<String, String>> + Send {
+        std::future::ready(self.0.use_tool(call))
+    }
+
+    fn step(&self, call: &Call, _: &str, _: bool) -> String {
+        call.name.clone()
+    }
+}
+
 /// A canvas that said hello, so it takes the model's messages.
 fn started_canvas() -> Canvas {
     let mut canvas = Canvas::new();
@@ -465,17 +452,6 @@ fn tools() -> Vec<Tool> {
             }),
         },
     ]
-}
-
-fn cut(text: &str) -> String {
-    if text.len() <= MAX_RESULT {
-        return text.to_string();
-    }
-    let mut end = MAX_RESULT;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}\n… (cut: {} bytes in all)", &text[..end], text.len())
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {

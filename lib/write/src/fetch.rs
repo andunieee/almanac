@@ -10,7 +10,7 @@ use std::{sync::Arc, time::Duration};
 
 /// how long a request may take, all of it
 const TIMEOUT: Duration = Duration::from_secs(30);
-/// most of a body read, of which the model gets [`crate::agent::cut`]'s worth from `from`
+/// most of a body read, of which the model gets [`crate::llm::agent::cut`]'s worth from `from`
 const MAX_BODY: usize = 4 * 1024 * 1024;
 /// most redirects followed
 const MAX_REDIRECTS: usize = 5;

@@ -1,12 +1,11 @@
 //! Ledgers' modules written as one file of Rust each: [`compile`] turns one into a wasm module, in
-//! a sandbox, and [`agent`] has a model work with tools in a conversation. [`programs`] are all
+//! a sandbox, and a model works with tools to write them ([`llm::agent`]). [`programs`] are all
 //! of a ledger's programs as files, which its config keeps the sources of, and which a model
 //! edits with whoever leads the ledger, in the admin app and on the hosted service, with tools
 //! to read the ledger, compile what it writes and try it out. [`simulation`] is where programs
 //! are tried: a throwaway ledger running them, whose views can be used as the apps use them,
 //! by hand or by [`script`]s. [`states`] tries a state module out on entries.
 
-pub mod agent;
 pub mod compile;
 pub mod fetch;
 pub mod programs;
@@ -19,7 +18,6 @@ pub mod states;
 
 pub use rigatonn_llm as llm;
 
-use agent::blocking;
 use llm::Tool;
 use rigatonn::Store;
 use rigatonn_common::report::EntriesQuery;
@@ -31,6 +29,15 @@ use std::{path::Path, sync::Arc};
 pub trait LedgerStore: Store + Send + Sync + 'static {}
 
 impl<S: Store + Send + Sync + 'static> LedgerStore for S {}
+
+/// Runs blocking work (wasm, rustc, the database) off the async runtime.
+pub async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| e.to_string())?
+}
 
 pub fn random_hex(bytes: usize) -> String {
     let mut buf = vec![0u8; bytes];
