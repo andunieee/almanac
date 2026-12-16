@@ -122,10 +122,15 @@ fn counts_through_rust() {
         false,
     );
 
-    // the raw log has the entries, with their versions
+    // the entries, newest first, each a line that opens; the filters are folded away
     click(&mut test, "Entries");
-    wait_for(&mut test, "2 entries, newest first", false);
+    wait_for(&mut test, "amount: 5", false);
     snapshot(&mut test, "entries");
+    assert!(!shows(&test, "Kinds"));
+    click(&mut test, "▸ Filters");
+    wait_for(&mut test, "Newest first", false);
+    click(&mut test, "▾ Filters");
+    click(&mut test, "amount: 5");
     click(&mut test, "Edit");
     let values = find(&test, "Values (JSON)", false).expect("the values field");
     let (x, y) = center(&values);
@@ -138,7 +143,7 @@ fn counts_through_rust() {
     test.write_text("{\"amount\": 10}");
     test.poll(Duration::from_millis(10), Duration::from_millis(50));
     click(&mut test, "Save as a new version");
-    wait_for(&mut test, "2 versions, newest ", true);
+    wait_for(&mut test, "amount: 10", false);
     click(&mut test, "History");
     wait_for(&mut test, "v1: increase (current)", false);
     snapshot(&mut test, "history");

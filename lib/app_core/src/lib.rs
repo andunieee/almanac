@@ -1121,14 +1121,15 @@ impl RigatonnApp {
     }
 
     /// Its live entries of `kinds` (separated by commas; any, if there's none) that happened
-    /// from the day `from` through the day `to` (`yyyy-mm-dd`, local; either may be empty), oldest
-    /// first: the newest `limit` of them, or the oldest when `from` is given.
+    /// from the day `from` through the day `to` (`yyyy-mm-dd`, local; either may be empty): the
+    /// newest `limit` of them, newest first, or the oldest, oldest first.
     pub fn find_entries(
         &self,
         kinds: String,
         from: String,
         to: String,
         limit: u32,
+        newest_first: bool,
     ) -> Result<Vec<FoundEntry>, AppError> {
         let ledger = self.shared.current_ledger()?;
         let day = |date: &str| -> Result<Option<u64>, AppError> {
@@ -1144,7 +1145,7 @@ impl RigatonnApp {
             since: day(&from)?,
             // the whole day of `to`
             until: day(&to)?.map(|until| until + 86_400),
-            limit: Some(limit.clamp(1, 1000) as usize),
+            limit: None,
             kinds: kinds
                 .split(',')
                 .map(str::trim)
@@ -1152,7 +1153,11 @@ impl RigatonnApp {
                 .map(String::from)
                 .collect(),
         };
-        let entries = rigatonn_node::reports::entries(&ledger, &query)?;
+        let mut entries = rigatonn_node::reports::entries(&ledger, &query)?;
+        if newest_first {
+            entries.reverse();
+        }
+        entries.truncate(limit.clamp(1, 1000) as usize);
         let mut shown = entries_shown(&self.shared, &ledger, &entries).into_iter();
         Ok(entries
             .into_iter()

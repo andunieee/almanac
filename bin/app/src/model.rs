@@ -7,7 +7,7 @@ use futures_channel::{mpsc, oneshot};
 use futures_util::StreamExt;
 use rigatonn_app_core::{
     AppError, AppView, AskView, DictateMode, FoundEntry, LedgerView, PeersView, RigatonnApp, Role,
-    StateRead,
+    StateRead, VersionView,
 };
 
 /// The views, all fetched at once.
@@ -221,10 +221,28 @@ impl Model {
         from: &str,
         to: &str,
         limit: u32,
+        newest_first: bool,
     ) -> Result<Vec<FoundEntry>, String> {
         self.app
-            .find_entries(kinds.into(), from.into(), to.into(), limit)
+            .find_entries(kinds.into(), from.into(), to.into(), limit, newest_first)
             .map_err(|e| e.to_string())
+    }
+
+    /// Every version of an entry, newest first.
+    pub fn history(&self, id: &str) -> Vec<VersionView> {
+        self.app.history(id.to_string()).unwrap_or_default()
+    }
+
+    pub fn edit_entry(&self, id: &str, kind: &str, values: &str) -> Option<String> {
+        self.attempt(|a| a.edit_entry(id.into(), kind.into(), values.into()))
+    }
+
+    pub fn delete_entry(&self, id: &str) -> Option<String> {
+        self.attempt(|a| a.delete_entry(id.into()))
+    }
+
+    pub fn revert_entry(&self, id: &str, version: &str) -> Option<String> {
+        self.attempt(|a| a.revert_entry(id.into(), version.into()))
     }
 
     /// Asks the model about the selected ledger; it answers in the background.
