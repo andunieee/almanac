@@ -93,6 +93,7 @@ impl Node {
         self.handle.node_id
     }
 
+    #[cfg(test)]
     pub fn ticket(&self) -> String {
         self.handle.ticket()
     }
@@ -108,8 +109,18 @@ impl Node {
             .map_err(|_| anyhow::anyhow!("the node stopped"))
     }
 
-    /// Connects to a peer (its id or a ticket) and keeps connected to it. Ledgers it makes
-    /// this peer a member of are joined.
+    /// Becomes a member of the ledger an invite is to, and joins it.
+    pub fn join(&self, invite: &str) -> anyhow::Result<()> {
+        let invite: rigatonn_node::Invite = invite.parse()?;
+        anyhow::ensure!(
+            !self.library.contains(&invite.ledger),
+            "that ledger is here already"
+        );
+        lock(&self.shared).joining.insert(invite.ledger);
+        self.cmd(net::Cmd::Join { invite })
+    }
+
+    #[cfg(test)]
     pub fn connect(&self, peer: &str) -> anyhow::Result<()> {
         net::parse_addr(peer)?;
         self.cmd(net::Cmd::Connect {

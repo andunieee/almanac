@@ -2498,26 +2498,23 @@ impl App {
         let mut message = None;
         let forms = &mut self.forms;
         egui::Window::new("Peers").open(&mut open).show(ctx, |ui| {
-            ui.label("This peer's id, for a ledger's leader to add it:");
+            ui.label("This peer's id:");
             ui.horizontal(|ui| {
                 ui.monospace(node.id().to_string());
                 if ui.add(Button::new("Copy").small()).clicked() {
                     ctx.copy_text(node.id().to_string());
                 }
-                if ui.add(Button::new("Copy ticket").small()).clicked() {
-                    ctx.copy_text(node.ticket());
-                }
             });
             ui.separator();
-            ui.label("Connect to a peer (its id or ticket):");
+            ui.label("Join a ledger, with an invite its leader made:");
             ui.horizontal(|ui| {
                 let typed = Input::new(&mut forms.peer)
-                    .placeholder("id or ticket")
+                    .placeholder("invite")
                     .width(320.0)
                     .show(ui);
-                if ui.add(Button::primary("Connect")).clicked() || typed.submitted {
-                    message = Some(match node.connect(&forms.peer) {
-                        Ok(()) => ("connecting...".to_string(), false),
+                if ui.add(Button::primary("Join")).clicked() || typed.submitted {
+                    message = Some(match node.join(&forms.peer) {
+                        Ok(()) => ("joining...".to_string(), false),
                         Err(err) => (format!("{err:#}"), true),
                     });
                 }
@@ -2558,29 +2555,30 @@ impl App {
         }
     }
 
-    /// With no ledger yet: this peer joins one made in a rigatonn app once its leader makes
-    /// it a member.
+    /// With no ledger yet: this peer joins one with an invite its leader made.
     fn show_welcome(&mut self, ui: &mut egui::Ui) {
         let Some(node) = &self.node else { return };
         let mut message = None;
         let forms = &mut self.forms;
         ui.heading("No ledger yet");
         ui.add_space(8.0);
-        ui.label("Have a ledger's leader add this peer as a member, in a rigatonn app, by its id:");
+        ui.label("This peer, by its id:");
         ui.horizontal(|ui| {
             ui.monospace(node.id().to_string());
             if ui.add(Button::new("Copy").small()).clicked() {
                 ui.ctx().copy_text(node.id().to_string());
             }
         });
-        ui.label("then connect to the leader (its id or ticket), and the ledger comes:");
+        ui.label(
+            "joins a ledger with an invite its leader made (in a rigatonn app, or rig invite):",
+        );
         ui.horizontal(|ui| {
             let typed = Input::new(&mut forms.peer)
-                .placeholder("id or ticket")
+                .placeholder("invite")
                 .width(320.0)
                 .show(ui);
-            if ui.add(Button::primary("Connect")).clicked() || typed.submitted {
-                message = node.connect(&forms.peer).err().map(|e| format!("{e:#}"));
+            if ui.add(Button::primary("Join")).clicked() || typed.submitted {
+                message = node.join(&forms.peer).err().map(|e| format!("{e:#}"));
             }
         });
         ui.add_space(16.0);

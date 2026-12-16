@@ -351,22 +351,20 @@ fn joins_a_ledger_and_syncs() {
     let leader = crate::node::Node::open(a.path(), "leader").unwrap();
     let member = crate::node::Node::open(b.path(), "member").unwrap();
     let ledger = found_shop(&leader.library, "leader");
-    let key = *member.id().as_bytes();
-    let add = |c: &mut rigatonn::Config| {
-        c.members.push(rigatonn::Member {
-            key,
-            name: "member".into(),
-        })
+    let invite = rigatonn_node::Invite {
+        ledger: ledger.id,
+        nonce: leader.library.invite(&ledger.id).unwrap(),
+        leader: leader.id(),
+        relay: None,
     };
-    leader
-        .library
-        .reconfigure(&ledger.id, add, Default::default())
-        .unwrap();
 
-    // the member joins once it hears from the leader
+    // the member joins with the leader's invite, once it reaches it
     eventually("the leader's address", || !leader.ticket().is_empty());
     member.connect(&leader.ticket()).unwrap();
+    eventually("reaching the leader", || member.connected() == 1);
+    member.join(&invite.to_string()).unwrap();
     eventually("joining", || member.library.contains(&ledger.id));
+    assert!(member.join(&invite.to_string()).is_err());
 
     let item = Entry {
         kind: "item".into(),

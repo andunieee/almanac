@@ -9,7 +9,7 @@ mod ui_tests;
 use std::path::PathBuf;
 
 const USAGE: &str = "usage: rigatonn-entries [--dir <data dir>] [--name <peer name>] \
-                     [--ledger <id prefix>] [--peer <id or ticket>]...";
+                     [--ledger <id prefix>] [--invite <invite>]...";
 
 fn main() -> anyhow::Result<()> {
     let mut dir = dirs::data_dir()
@@ -17,7 +17,7 @@ fn main() -> anyhow::Result<()> {
         .join("rigatonn-entries");
     let host = std::fs::read_to_string("/etc/hostname").unwrap_or_default();
     let mut name = rigatonn_common::default_name(&host, "entries");
-    let (mut ledger, mut peers) = (None, Vec::new());
+    let (mut ledger, mut invites) = (None, Vec::new());
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or_else(|| anyhow::anyhow!("{USAGE}"));
@@ -25,14 +25,14 @@ fn main() -> anyhow::Result<()> {
             "--dir" => dir = PathBuf::from(value()?),
             "--name" => name = value()?,
             "--ledger" => ledger = Some(value()?),
-            "--peer" => peers.push(value()?),
+            "--invite" => invites.push(value()?),
             _ => anyhow::bail!("{USAGE}"),
         }
     }
 
     let node = node::Node::open(&dir, &name)?;
-    for peer in &peers {
-        node.connect(peer)?;
+    for invite in &invites {
+        node.join(invite)?;
     }
     let ledgers = node.library.list();
     let ledger = match &ledger {
