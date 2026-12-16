@@ -55,6 +55,42 @@ const SOURCES: &[(&str, &str, &str, &str)] = &[
         include_str!("../templates/habits.rs"),
         include_str!("../templates/habits_forms.rs"),
     ),
+    (
+        "tenants",
+        "Tenant control",
+        include_str!("../templates/tenants.rs"),
+        include_str!("../templates/tenants_forms.rs"),
+    ),
+    (
+        "ranch",
+        "Cattle ranching",
+        include_str!("../templates/ranch.rs"),
+        include_str!("../templates/ranch_forms.rs"),
+    ),
+    (
+        "vet",
+        "Veterinary clinic",
+        include_str!("../templates/vet.rs"),
+        include_str!("../templates/vet_forms.rs"),
+    ),
+    (
+        "agency",
+        "Agency",
+        include_str!("../templates/agency.rs"),
+        include_str!("../templates/agency_forms.rs"),
+    ),
+    (
+        "jewelry",
+        "Custom jewelry",
+        include_str!("../templates/jewelry.rs"),
+        include_str!("../templates/jewelry_forms.rs"),
+    ),
+    (
+        "dental",
+        "Dental clinic",
+        include_str!("../templates/dental.rs"),
+        include_str!("../templates/dental_forms.rs"),
+    ),
 ];
 
 pub fn templates() -> Vec<Template> {
@@ -312,6 +348,157 @@ mod tests {
                 ],
                 json!({"habits": {"run": {"days": 3, "streak": 1, "best": 2, "last": 13}}}),
                 vec![1],
+            ),
+            (
+                "tenants",
+                vec![
+                    entry("building", json!({"id": "b1", "name": "Oak House"})),
+                    entry(
+                        "unit",
+                        json!({"id": "u1", "building": "b1", "name": "3B", "rent": 950.5}),
+                    ),
+                    entry("tenant", json!({"id": "t1", "name": "Ana"})),
+                    entry(
+                        "lease",
+                        json!({"id": "l1", "unit": "u1", "tenant": "t1", "starts": 1_767_225_600}),
+                    ),
+                    entry(
+                        "lease",
+                        json!({"id": "l2", "unit": "u1", "tenant": "t1", "starts": 1_767_225_600}),
+                    ),
+                    entry("charge", json!({"lease": "l1"})),
+                    entry("payment", json!({"lease": "l1", "amount": 500})),
+                    entry("move_out", json!({"lease": "l1"})),
+                ],
+                json!({
+                    "owed": 45050,
+                    "leases": {"l1": {"active": false, "charged": 95050, "paid": 50000, "owes": 45050}},
+                    "buildings": {"b1": {"units": 1, "leased": 0, "income": 50000}},
+                    "names": {"leases": {"l1": "3B, Oak House · Ana"}},
+                }),
+                vec![4],
+            ),
+            (
+                "ranch",
+                vec![
+                    entry(
+                        "animal",
+                        json!({"id": "A1", "name": "Bella", "price": 1500}),
+                    ),
+                    entry("animal", json!({"id": "A2", "mother": "A1"})),
+                    entry("animal", json!({"id": "A2"})),
+                    entry("sale", json!({"animal": "A2", "amount": 900})),
+                    entry("death", json!({"animal": "A2"})),
+                ],
+                json!({
+                    "herd": {"alive": 1, "sold": 1},
+                    "animals": {"A1": {"calves": 1, "cost": 150000}, "A2": {"status": "sold"}},
+                    "income": 90000,
+                    "profit": -60000,
+                }),
+                vec![2, 4],
+            ),
+            (
+                "vet",
+                vec![
+                    entry("client", json!({"id": "c1", "name": "Ana"})),
+                    entry("pet", json!({"id": "p1", "name": "Rex", "owner": "c1"})),
+                    entry("pet", json!({"id": "p2", "name": "Tom", "owner": "c9"})),
+                    entry(
+                        "visit",
+                        json!({"pet": "p1", "reason": "limping", "price": 60}),
+                    ),
+                    entry("payment", json!({"client": "c1", "amount": 50})),
+                ],
+                json!({
+                    "clients": {"c1": {"billed": 6000, "paid": 5000, "owes": 1000, "pets": 1}},
+                    "pets": {"p1": {"visits": 1}},
+                    "names": {"pets": {"p1": "Rex (Ana)"}},
+                }),
+                vec![2],
+            ),
+            (
+                "agency",
+                vec![
+                    entry("client", json!({"id": "acme", "name": "Acme"})),
+                    entry("person", json!({"id": "ana", "name": "Ana", "costs": 40})),
+                    entry(
+                        "project",
+                        json!({"id": "site", "name": "Website", "client": "acme", "rate": 90}),
+                    ),
+                    entry(
+                        "time",
+                        json!({"project": "site", "person": "ana", "hours": 1.5}),
+                    ),
+                    entry("invoice", json!({"project": "site", "amount": 315})),
+                    entry("close", json!({"project": "site"})),
+                    entry(
+                        "time",
+                        json!({"project": "site", "person": "ana", "hours": 1}),
+                    ),
+                ],
+                json!({
+                    "projects": {"site": {"minutes": 90, "cost": 6000, "billable": 13500, "invoiced": 31500, "profit": 25500, "open": false}},
+                    "clients": {"acme": {"owes": 31500}},
+                }),
+                vec![6],
+            ),
+            (
+                "jewelry",
+                vec![
+                    entry("customer", json!({"id": "c1", "name": "Mia"})),
+                    entry(
+                        "piece",
+                        json!({"id": "r1", "name": "Ring", "customer": "c1", "price": 2400}),
+                    ),
+                    entry("stage", json!({"piece": "r1", "stage": "nope"})),
+                    entry(
+                        "material",
+                        json!({"piece": "r1", "what": "diamond", "cost": 1200}),
+                    ),
+                    entry("payment", json!({"piece": "r1", "amount": 1000})),
+                    entry("stage", json!({"piece": "r1", "stage": "delivered"})),
+                    entry("stage", json!({"piece": "r1", "stage": "ready"})),
+                ],
+                json!({
+                    "pieces": {"r1": {"stage": "delivered", "margin": 120000, "owed": 140000}},
+                    "customers": {"c1": {"owes": 140000, "pieces": ["r1"]}},
+                    "stages": {"design": 0, "delivered": 1},
+                }),
+                vec![2, 6],
+            ),
+            (
+                "dental",
+                vec![
+                    entry("patient", json!({"id": "p1", "name": "Leo"})),
+                    entry("patient", json!({"id": "p2", "name": "Sara"})),
+                    entry("dentist", json!({"id": "d1", "name": "Dr. Ruiz"})),
+                    entry(
+                        "treatment",
+                        json!({"id": "t1", "patient": "p1", "dentist": "d1", "procedure": "root canal", "price": 800}),
+                    ),
+                    entry(
+                        "treatment",
+                        json!({"id": "t2", "patient": "p2", "dentist": "d1", "procedure": "crown", "follows": "t1"}),
+                    ),
+                    entry(
+                        "session",
+                        json!({"id": "s1", "patient": "p1", "dentist": "d1"}),
+                    ),
+                    entry("worked", json!({"session": "s1", "treatment": "t1"})),
+                    entry("finish", json!({"treatment": "t1"})),
+                    entry("worked", json!({"session": "s1", "treatment": "t1"})),
+                    entry(
+                        "payment",
+                        json!({"patient": "p1", "amount": 500, "treatment": "t1"}),
+                    ),
+                ],
+                json!({
+                    "treatments": {"t1": {"status": "finished", "paid": 50000, "owed": 30000}},
+                    "patients": {"p1": {"owes": 30000, "dentists": {"d1": 1}}},
+                    "dentists": {"d1": {"patients": {"p1": 1}}},
+                }),
+                vec![4, 8],
             ),
         ];
         for (id, entries, expected, skipped) in tries {
