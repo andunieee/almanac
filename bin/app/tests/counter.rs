@@ -143,12 +143,13 @@ fn counts_through_rust() {
     wait_for(&mut test, "v1: increase (current)", false);
     snapshot(&mut test, "history");
 
-    // the peers: Rust checks what's entered
+    // the peers, where the leader invites devices
     click(&mut test, "Peers");
     wait_for(&mut test, "Desk", false);
     snapshot(&mut test, "peers");
-    click(&mut test, "Add");
-    wait_for(&mut test, "Which peer? Enter its ticket or node id.", false);
+    assert!(!shows(&test, "Join a ledger"));
+    click(&mut test, "Make an invite");
+    wait_for(&mut test, "New invite", false);
     // this device renames itself
     click(&mut test, "Rename");
     type_into(&mut test, "Name", "Desk", "Big desk");
@@ -163,4 +164,12 @@ fn counts_through_rust() {
     assert!(shows(&test, "No other members."));
     // the rule, members taken out and new ledgers are the admin app's
     assert!(!shows(&test, "Rule") && !shows(&test, "New ledger…"));
+
+    // joining another ledger: Rust checks what's entered
+    click(&mut test, "Join a ledger");
+    wait_for(&mut test, "Paste", false);
+    click(&mut test, "Join");
+    wait_for(&mut test, "isn't an invite", true);
+    click(&mut test, "‹ Back");
+    wait_for(&mut test, "Score (open)", false);
 }

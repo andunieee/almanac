@@ -5,6 +5,7 @@
 mod ask;
 mod dictation;
 mod entries;
+mod join;
 mod ledger_view;
 mod ledgers;
 pub mod model;
@@ -22,6 +23,7 @@ use crate::{
     ask::AskScreen,
     dictation::DictationBar,
     entries::EntriesScreen,
+    join::JoinScreen,
     ledger_view::DrawnView,
     ledgers::LedgersScreen,
     model::{Model, Snapshot, use_model},
@@ -131,11 +133,13 @@ impl Section {
     }
 }
 
-/// Where the user is: a tab of the selected ledger, or the settings, over them.
+/// Where the user is: a tab of the selected ledger, or the settings, over them, or joining a
+/// ledger from the settings.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Nav {
     section: State<Section>,
     settings: State<bool>,
+    joining: State<bool>,
 }
 
 impl Nav {
@@ -163,10 +167,18 @@ impl Component for Shell {
         let p = use_palette();
         let mut section = use_state(|| Section::Views);
         let mut settings = use_state(|| false);
-        let nav = use_provide_context(|| Nav { section, settings });
+        let mut joining = use_state(|| false);
+        let nav = use_provide_context(|| Nav {
+            section,
+            settings,
+            joining,
+        });
+        let no_ledgers = self.0.read().as_ref().is_some_and(|s| s.ledgers.is_empty());
         let on_key = move |e: Event<KeyboardEventData>| {
             if platform::is_back(&e.key) {
-                if settings() {
+                if joining() {
+                    joining.set(false);
+                } else if settings() {
                     settings.set(false);
                 } else if section() != Section::Views {
                     section.set(Section::Views);
@@ -176,7 +188,40 @@ impl Component for Shell {
             }
         };
 
-        let (header, tabs, content): (Element, Option<Rect>, Element) = if settings() {
+        let titled = |back: Option<Btn>, name: &str| {
+            rect()
+                .horizontal()
+                .width(Size::fill())
+                .padding((8., 4.))
+                .cross_align(Alignment::center())
+                .maybe_child(back)
+                .child(
+                    label()
+                        .font_size(18.)
+                        .font_weight(FontWeight::SEMI_BOLD)
+                        .text(name.to_string()),
+                )
+        };
+        let (header, tabs, content): (Element, Option<Rect>, Element) = if settings() && joining() {
+            let back = Btn::new("‹ Back")
+                .text()
+                .on_press(move |()| joining.set(false));
+            (
+                titled(Some(back), "Join a ledger").into(),
+                None,
+                JoinScreen.into(),
+            )
+        } else if !settings() && no_ledgers {
+            let header = titled(None, "Join a ledger")
+                .content(Content::flex())
+                .child(rect().width(Size::flex(1.)));
+            let header = header.child(
+                Btn::new("Settings")
+                    .text()
+                    .on_press(move |()| nav.open_settings()),
+            );
+            (header.into(), None, JoinScreen.into())
+        } else if settings() {
             let header = rect()
                 .horizontal()
                 .width(Size::fill())
@@ -264,16 +309,25 @@ impl Component for Shell {
     }
 }
 
-/// What holds for the whole device rather than the selected ledger: the ledgers it holds.
+/// What holds for the whole device rather than the selected ledger: the ledgers it holds, and
+/// joining another.
 #[derive(PartialEq)]
 struct SettingsScreen;
 
 impl Component for SettingsScreen {
     fn render(&self) -> impl IntoElement {
+        let mut nav = use_nav();
         rect()
             .width(Size::fill())
             .spacing(12.)
             .child(heading("Ledgers"))
+            .child(
+                button_row().child(
+                    Btn::new("Join a ledger")
+                        .outline()
+                        .on_press(move |()| nav.joining.set(true)),
+                ),
+            )
             .child(LedgersScreen)
     }
 }

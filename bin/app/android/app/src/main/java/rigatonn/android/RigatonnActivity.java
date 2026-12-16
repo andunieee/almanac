@@ -280,6 +280,13 @@ public class RigatonnActivity extends NativeActivity {
                 reply(id, new byte[0]);
                 break;
             }
+            case "paste": {
+                ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                ClipData clip = clipboard.getPrimaryClip();
+                CharSequence text = clip != null && clip.getItemCount() > 0 ? clip.getItemAt(0).coerceToText(this) : "";
+                reply(id, text.toString().getBytes(StandardCharsets.UTF_8));
+                break;
+            }
             case "move_to_back":
                 moveTaskToBack(true);
                 reply(id, new byte[0]);

@@ -1,12 +1,11 @@
 //! The selected ledger's peers: its members, the leader whose invite brought it here, and those
-//! tied to no ledger. Devices join ledgers with invites (typed, pasted or scanned), which only
-//! leaders make. Each goes by what it calls itself, unless the ledger's leader named it
-//! otherwise.
+//! tied to no ledger; its leader invites devices to it here. Each goes by what it calls itself,
+//! unless the ledger's leader named it otherwise.
 
 use freya::prelude::*;
 use rigatonn_app_core::{NearbyView, PeerView, PeersView};
 
-use crate::{model::use_model, platform, scan::Scanner, theme::use_palette, widgets::*};
+use crate::{model::use_model, platform, theme::use_palette, widgets::*};
 
 #[derive(PartialEq)]
 pub struct PeersScreen;
@@ -35,7 +34,6 @@ impl Component for PeersScreen {
             .spacing(12.)
             .child(ThisDevice(peers.clone()))
             .maybe(peers.can_invite, |el| el.child(Invite))
-            .child(Join)
             .maybe(vpn(), |el| {
                 el.child(small(
                     "A VPN carries this device's traffic, so peers on the local network can't \
@@ -179,62 +177,6 @@ impl Component for Invite {
                     .on_press(make),
                 ),
             )
-    }
-}
-
-#[derive(PartialEq)]
-struct Join;
-
-impl Component for Join {
-    fn render(&self) -> impl IntoElement {
-        let p = use_palette();
-        let model = use_model();
-        let mut address = use_state(String::new);
-        let mut scanning = use_state(|| false);
-        let mut problem = use_state(|| None::<String>);
-        let add = {
-            let model = model.clone();
-            move |()| {
-                let failed = model.join(&address.peek());
-                if failed.is_none() {
-                    address.set(String::new());
-                }
-                problem.set(failed);
-            }
-        };
-        let scanned = move |code: String| {
-            scanning.set(false);
-            let failed = model.join(code.trim());
-            if failed.is_some() {
-                address.set(code.trim().to_string());
-            }
-            problem.set(failed);
-        };
-
-        card(&p)
-            .child(heading("Join a ledger"))
-            .maybe(scanning(), |el| el.child(Scanner::new(scanned)))
-            .maybe(!scanning(), |el| {
-                el.child(Field::new(address).label("Invite".to_string()))
-            })
-            .maybe_child(failure(&p, problem.read().clone()))
-            .child(if scanning() {
-                button_row().child(
-                    Btn::new("Stop scanning")
-                        .outline()
-                        .on_press(move |()| scanning.set(false)),
-                )
-            } else {
-                button_row().child(Btn::new("Join").on_press(add)).maybe(
-                    platform::can_scan(),
-                    |el| {
-                        el.child(Btn::new("Scan code").outline().on_press(move |()| {
-                            problem.set(None);
-                            scanning.set(true);
-                        }))
-                    },
-                )
-            })
     }
 }
 

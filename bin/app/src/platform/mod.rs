@@ -198,6 +198,21 @@ pub fn copy(text: String) {
     }
 }
 
+/// What the clipboard has, as text.
+pub async fn paste() -> Option<String> {
+    #[cfg(target_os = "android")]
+    {
+        android::request("paste", &[])
+            .await
+            .ok()
+            .map(|text| String::from_utf8_lossy(&text).into_owned())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        Clipboard::get_text().await.ok()
+    }
+}
+
 /// Whether the ledgers' reports are served for a browser here to open (see
 /// `rigatonn_app_core::reports`): on the desktop. On Android their files are shared instead.
 pub fn serves_reports() -> bool {

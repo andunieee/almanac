@@ -31,7 +31,7 @@ impl Component for LedgersScreen {
             )
             .maybe(ledgers.is_empty(), |el| {
                 el.child(text(
-                    "No ledgers yet: join one with an invite (Peers), or found one in the admin app.",
+                    "No ledgers yet: join one with an invite, or found one in the admin app.",
                 ))
             })
     }
