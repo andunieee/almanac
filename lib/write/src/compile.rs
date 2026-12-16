@@ -73,9 +73,11 @@ fn bundled() -> Option<&'static [(&'static str, &'static [u8])]> {
     }
 }
 
-/// The SDK in `sdk`, putting the one this binary embeds there if there's none.
+/// The SDK in `sdk`, putting the one this binary embeds there if there's none, or if what's
+/// there is another one it embedded (an older build's).
 fn materialize(sdk: &Path) -> Result<PathBuf, Failed> {
-    if sdk.join("externs").exists() {
+    let embedded = sdk.join("bundled").exists();
+    if sdk.join("externs").exists() && !(embedded && bundled().is_some()) {
         return Ok(sdk.to_path_buf());
     }
     let Some(files) = bundled() else {
@@ -173,9 +175,13 @@ impl Toolchain {
         let ours = String::from_utf8_lossy(&output.stdout);
         if ours.trim() != built_with.trim() {
             let first = |s: &str| s.lines().next().unwrap_or("").to_string();
+            let again = match self.sdk.join("bundled").exists() {
+                true => "build this program again, which embeds it",
+                false => "make it again with `just wasm-sdk`",
+            };
             return Err(Failed::new(format!(
-                "the wasm SDK was built by {} but this rustc is {}: make it again with `just \
-                 wasm-sdk` (and rebuild, if it's embedded), or run the rustc it was built by",
+                "the wasm SDK was built by {} but this rustc is {}: {again}, or run the rustc it \
+                 was built by",
                 first(&built_with),
                 first(&ours)
             )));

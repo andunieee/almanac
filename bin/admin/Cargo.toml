@@ -24,7 +24,7 @@ rigatonn_app = { path = "../app", default-features = false }
 rigatonn_common = { path = "../../lib/common" }
 rigatonn_llm = { path = "../../lib/llm" }
 rigatonn_node = { path = "../../lib/node" }
-# the wasm SDK, which it embeds: building it fails without `just wasm-sdk`
+# the wasm SDK, which it builds and embeds (it needs the wasm32 target)
 rigatonn_write = { path = "../../lib/write", features = ["bundled-sdk"] }
 serde_json = { workspace = true }
 tokio = { workspace = true }

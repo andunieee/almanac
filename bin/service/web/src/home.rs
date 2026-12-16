@@ -23,7 +23,7 @@ pub fn Home(ledger: api::Ledger, reload: RwSignal<u32>) -> impl IntoView {
         let key = key.get_untracked().trim().to_lowercase();
         if key.len() != 64 || !key.chars().all(|c| c.is_ascii_hexdigit()) {
             error.set(Some(
-                "That isn't a peer id: `cli id` prints it, 64 characters.".into(),
+                "That isn't a peer id: `rig id` prints it, 64 characters.".into(),
             ));
             return;
         }
@@ -59,7 +59,7 @@ pub fn Home(ledger: api::Ledger, reload: RwSignal<u32>) -> impl IntoView {
             <p>"Everything the ledger is made of, as a directory: its programs (their sources), "
                 <code>"ledger.toml"</code>" (its name and members), "<code>"rule.cel"</code>
                 " (who may write what) and "<code>"dictation.toml"</code>". Edit them, and push them back with the \
-                Rigatonn CLI, as the leader: "<code>"cli push"</code>"."</p>
+                Rigatonn CLI, as the leader: "<code>"rig push"</code>"."</p>
             <a class="button" href=format!("/app/api/ledgers/{id}/export") download="">"Download its files"</a>
         </section>
         <section class="panel">
@@ -71,7 +71,7 @@ pub fn Home(ledger: api::Ledger, reload: RwSignal<u32>) -> impl IntoView {
                 <p class="muted">"The service doesn't lead this ledger, so it can't hand it over."</p>
             })}
             <ol class="stack">
-                <li>"On that computer, with the Rigatonn CLI, see its id: "<pre class="mono">"cli id"</pre></li>
+                <li>"On that computer, with the Rigatonn CLI, see its id: "<pre class="mono">"rig id"</pre></li>
                 <li>
                     <form class="row" on:submit=offer>
                         <label class="grow">"Its id"
@@ -87,13 +87,13 @@ pub fn Home(ledger: api::Ledger, reload: RwSignal<u32>) -> impl IntoView {
                 </li>
                 <li>"On it, have the ledger, take the lead, and tell the service:"
                     <pre class="mono">{move || format!(
-                        "cli join --peer {t}\ncli --ledger {id} take-over\ncli --ledger {id} sync --peer {t}",
+                        "rig join --peer {t}\nrig --ledger {id} take-over\nrig --ledger {id} sync --peer {t}",
                         t = ticket(),
                         id = ledger.with_value(|l| l.id.clone()),
                     )}</pre>
                 </li>
                 <li>"Once it leads, delete the ledger here, in Settings: it stays on your computer, and on its other \
-                    members' devices. From then on, run "<code>"cli export"</code>" and "<code>"cli push"</code>
+                    members' devices. From then on, run "<code>"rig export"</code>" and "<code>"rig push"</code>
                     " there to change it."</li>
             </ol>
         </section>

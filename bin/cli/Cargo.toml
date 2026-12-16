@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [[bin]]
-name = "cli"
+name = "rig"
 path = "src/main.rs"
 
 [dependencies]
@@ -24,7 +24,10 @@ edit = "0.1"
 tempfile = "3.0"
 mimalloc = "0.1.47"
 rigatonn_node = { path = "../../lib/node" }
-# founds and updates ledgers from directories of their programs
-rigatonn_write = { path = "../../lib/write" }
+# founds and updates ledgers from directories of their programs, compiling them with the wasm
+# SDK it embeds
+rigatonn_write = { path = "../../lib/write", features = ["bundled-sdk"] }
+# where the embedded SDK is written out
+dirs = "6"
 tokio = { workspace = true }
 iroh = "1.3"

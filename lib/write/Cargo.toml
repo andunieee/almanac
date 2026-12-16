@@ -6,8 +6,8 @@ description = "Ledgers' modules written as one file of Rust: compiling them in a
 
 [features]
 default = []
-# embeds the wasm SDK `just wasm-sdk` builds, so a binary that compiles modules needs no copy of
-# it beside it (the build fails without one)
+# embeds a wasm SDK, built with the rest (or the one RIGATONN_WASM_SDK names), so a binary that
+# compiles modules needs no copy of it beside it; building it needs the wasm32 target
 bundled-sdk = []
 
 [dependencies]
@@ -29,6 +29,10 @@ tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 # the sandbox Rust is compiled in
 libc = "0.2"
+
+[build-dependencies]
+# reads what cargo says it built, building the SDK
+serde_json = { workspace = true }
 
 [dev-dependencies]
 rigatonn = { path = "../core" }

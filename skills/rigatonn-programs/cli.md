@@ -1,8 +1,8 @@
 # Working in a ledger's directory, with the CLI
 
-When you're an agent working in a directory that `cli init` made (it has a `ledger.toml`), you
+When you're an agent working in a directory that `rig init` made (it has a `ledger.toml`), you
 don't have the tools [SKILL.md](SKILL.md) lists: you read and write the files with your own, and
-compile, publish and try them with Rigatonn's CLI, `cli`, run in the directory.
+compile, publish and try them with Rigatonn's CLI, `rig`, run in the directory.
 
 ## The directory
 
@@ -16,13 +16,14 @@ compile, publish and try them with Rigatonn's CLI, `cli`, run in the directory.
 
 ## Publishing
 
-`cli push` compiles every program, saying what rustc says of those that don't compile, and makes
+`rig push` compiles every program, saying what rustc says of those that don't compile, and makes
 the ledger what the directory says: it founds it the first time (writing its id in
-`ledger.toml`), and updates it after, as its leader. It compiles with the SDK that
-`RIGATONN_WASM_SDK` names (or `--sdk`): if neither is set up, ask the user where theirs is.
+`ledger.toml`), and updates it after, as its leader. It compiles with the SDK it embeds, which
+the Rust that built `rig` built: if it says rustc changed since, ask the user to install `rig`
+again.
 
 Push only when the user wants what you wrote in effect: members get it as soon as they sync. If
-the user is running `cli node` in the directory, ask them to stop it before you push, and to
+the user is running `rig node` in the directory, ask them to stop it before you push, and to
 start it again after.
 
 ## Trying
@@ -30,24 +31,24 @@ start it again after.
 Try what you write on a copy, as entries added to the ledger itself are there for good:
 
 ```sh
-cli init /tmp/try                      # a ledger of its own, to throw away
+rig init /tmp/try                      # a ledger of its own, to throw away
 cp *.rs rule.cel /tmp/try/
-cli --dir /tmp/try/data push /tmp/try  # compiles, and founds it
+rig --dir /tmp/try/data push /tmp/try  # compiles, and founds it
 ```
 
 Then, with `--dir /tmp/try/data` on every command:
 
-- `cli entry -k expense -d amount=1250 -d 'note="lunch"'`: adds an entry; values are JSON, so
+- `rig entry -k expense -d amount=1250 -d 'note="lunch"'`: adds an entry; values are JSON, so
   strings need quotes. `--when <unix seconds>` for one that happened before. It says why if the
   state module skips it.
-- `cli state` / `cli state months.2026-12`: the state, or what's under a path, as JSON.
-- `cli entries --last 20 --format json`: the entries.
-- `cli view main`: prints the view's elements, then reads commands from stdin: `set <id> <json>`
+- `rig state` / `rig state months.2026-12`: the state, or what's under a path, as JSON.
+- `rig entries --last 20 --format json`: the entries.
+- `rig view main`: prints the view's elements, then reads commands from stdin: `set <id> <json>`
   (writes a control's value), `press <id>`, `submit <id>`, `dismiss <id>`, `show`, `quit`. Pipe
-  them in: `printf 'set item "plums"\npress count\nquit\n' | cli --dir /tmp/try/data view main`.
-- `cli report main month=2026-12 --out /tmp/try`: makes the report's file; without parameters it
+  them in: `printf 'set item "plums"\npress count\nquit\n' | rig --dir /tmp/try/data view main`.
+- `rig report main month=2026-12 --out /tmp/try`: makes the report's file; without parameters it
   says which it takes.
-- `cli replay`: runs every entry through the state module again, after you change it and push.
+- `rig replay`: runs every entry through the state module again, after you change it and push.
 
 Change the files in the ledger's directory, copy them over and push the copy again to try them
 again. Do as the other files of this skill say with what you'd do with `try_view` and

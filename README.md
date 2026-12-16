@@ -55,22 +55,20 @@ computer or your phone.
 
 ### 1. Install the CLI
 
-It needs Rust and [`just`](https://github.com/casey/just). From a clone of this repository:
+It needs Rust. From a clone of this repository:
 
 ```sh
 rustup target add wasm32-unknown-unknown
-cargo install --path bin/cli               # installs `cli`
-just wasm-sdk                              # what the programs are compiled with, in target/wasm-sdk
-export RIGATONN_WASM_SDK=$PWD/target/wasm-sdk
+cargo install --path bin/cli               # installs `rig`
 ```
 
-The SDK is built by the Rust you have: build it again (`just wasm-sdk`) when you update Rust.
-Keep `RIGATONN_WASM_SDK` set where you'll use the CLI (in your shell's profile, say).
+`rig` embeds the SDK the programs are compiled with, which it builds with the Rust you have:
+install it again when you update Rust.
 
 ### 2. Make a ledger in a directory
 
 ```sh
-cli init groceries
+rig init groceries
 cd groceries
 ```
 
@@ -99,7 +97,7 @@ what you want.
 ### 4. Found the ledger
 
 ```sh
-cli push
+rig push
 ```
 
 It compiles the programs and founds the ledger, writing its id in `ledger.toml`; this peer (its
@@ -120,8 +118,8 @@ members = [{ key = "<the app's node id>", name = "phone" }]
 and push, then run this peer's node:
 
 ```sh
-cli push
-cli node            # says its node id: "peer <its node id>"; Ctrl-C stops it
+rig push
+rig node            # says its node id: "peer <its node id>"; Ctrl-C stops it
 ```
 
 In the app's **Peers**, add the node by its node id (*Ticket or node id*, then *Add*): it says
@@ -212,7 +210,7 @@ The module is at `target/wasm32-unknown-unknown/release/state_tally.wasm`.
 Giving `--filename` to a peer with no ledgers founds one, whatever the command:
 
 ```sh
-target/debug/cli --dir tmp/tally --filename target/wasm32-unknown-unknown/release/state_tally.wasm config
+target/debug/rig --dir tmp/tally --filename target/wasm32-unknown-unknown/release/state_tally.wasm config
 ```
 
 ```
@@ -255,14 +253,14 @@ With one ledger, later commands don't need `--ledger`.
 Values are JSON, so strings need quotes:
 
 ```sh
-target/debug/cli --dir tmp/tally entry -k count -d 'item="apples"' -d n=3
-target/debug/cli --dir tmp/tally entry -k count -d 'item="pears"'
-target/debug/cli --dir tmp/tally entry -k count -d n=2     # Error: rejected: which item?
+target/debug/rig --dir tmp/tally entry -k count -d 'item="apples"' -d n=3
+target/debug/rig --dir tmp/tally entry -k count -d 'item="pears"'
+target/debug/rig --dir tmp/tally entry -k count -d n=2     # Error: rejected: which item?
 
-target/debug/cli --dir tmp/tally state                     # {"items": {"apples": 3, "pears": 1}, "total": 4}
-target/debug/cli --dir tmp/tally state items.apples        # 3
-target/debug/cli --dir tmp/tally entries                   # --format json|toml, --last N, --since T
-target/debug/cli --dir tmp/tally history <entry id>        # every version of an entry
+target/debug/rig --dir tmp/tally state                     # {"items": {"apples": 3, "pears": 1}, "total": 4}
+target/debug/rig --dir tmp/tally state items.apples        # 3
+target/debug/rig --dir tmp/tally entries                   # --format json|toml, --last N, --since T
+target/debug/rig --dir tmp/tally history <entry id>        # every version of an entry
 ```
 
 **Inside:**
@@ -281,14 +279,14 @@ The state is stored as rows keyed by path, so a state module touches only what i
 
 ```sh
 # yesterday at 9:00
-target/debug/cli --dir tmp/tally entry -k count -d 'item="figs"' --when $(date -d 'yesterday 09:00' +%s)
+target/debug/rig --dir tmp/tally entry -k count -d 'item="figs"' --when $(date -d 'yesterday 09:00' +%s)
 # sometime between 9:00 and 10:00 ("around 9h" in the app)
-target/debug/cli --dir tmp/tally entry -k count -d 'item="figs"' \
+target/debug/rig --dir tmp/tally entry -k count -d 'item="figs"' \
     --when $(date -d 'yesterday 09:00' +%s) --until $(date -d 'yesterday 10:00' +%s)
 # edit entries in $EDITOR; ones removed from the list are deleted
-target/debug/cli --dir tmp/tally entries --edit
+target/debug/rig --dir tmp/tally entries --edit
 # make an older version (its key from `history`) the entry again
-target/debug/cli --dir tmp/tally revert <entry id> <version key>
+target/debug/rig --dir tmp/tally revert <entry id> <version key>
 ```
 
 **Inside:** state modules see entries in the order their events happened. An entry that goes before
@@ -373,8 +371,8 @@ Build it, name it the ledger's view `Tally`, and run it:
 
 ```sh
 cargo build --release -p view_tally --target wasm32-unknown-unknown
-target/debug/cli --dir tmp/tally set-view Tally target/wasm32-unknown-unknown/release/view_tally.wasm
-target/debug/cli --dir tmp/tally view
+target/debug/rig --dir tmp/tally set-view Tally target/wasm32-unknown-unknown/release/view_tally.wasm
+target/debug/rig --dir tmp/tally view
 ```
 
 ```
@@ -412,7 +410,7 @@ that edit entries themselves.
 
 ```sh
 cargo build --release -p state_tally --target wasm32-unknown-unknown
-target/debug/cli --dir tmp/tally --filename target/wasm32-unknown-unknown/release/state_tally.wasm state
+target/debug/rig --dir tmp/tally --filename target/wasm32-unknown-unknown/release/state_tally.wasm state
 ```
 
 ```
@@ -433,7 +431,7 @@ applied 3 entries
 ```
 
 ```sh
-target/debug/cli --dir tmp/tally entry -k count -d 'item="kiwis"'
+target/debug/rig --dir tmp/tally entry -k count -d 'item="kiwis"'
 # Error: the state module is halted at entry 358df00c80002f4f, before it: plums are out of season
 ```
 
@@ -462,10 +460,10 @@ modules to the device with `adb push <file>.wasm /sdcard/Download/` to pick them
 Members keep full copies and sync directly, over iroh. With a second peer in `tmp/tally2`:
 
 ```sh
-target/debug/cli --dir tmp/tally2 id                                # peer <its node id>
-target/debug/cli --dir tmp/tally member <its node id> laptop        # the leader makes it a member
-target/debug/cli --dir tmp/tally id                                 # peer <the leader's node id>
-target/debug/cli --dir tmp/tally2 join --peer <the leader's node id>
+target/debug/rig --dir tmp/tally2 id                                # peer <its node id>
+target/debug/rig --dir tmp/tally member <its node id> laptop        # the leader makes it a member
+target/debug/rig --dir tmp/tally id                                 # peer <the leader's node id>
+target/debug/rig --dir tmp/tally2 join --peer <the leader's node id>
 ```
 
 **Inside:**

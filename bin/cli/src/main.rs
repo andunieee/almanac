@@ -22,8 +22,8 @@ use crate::editable_entry::EditableEntry;
 static GLOBAL: MiMalloc = MiMalloc;
 
 #[derive(Parser)]
-#[command(name = "rigatonn")]
-#[command(about = "cli for rigatonn")]
+#[command(name = "rig")]
+#[command(about = "Rigatonn's command line peer")]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -50,7 +50,7 @@ struct Cli {
 impl Cli {
     fn name(&self) -> String {
         self.name.clone().unwrap_or_else(|| {
-            rigatonn_common::default_name(&gethostname::gethostname().to_string_lossy(), "cli")
+            rigatonn_common::default_name(&gethostname::gethostname().to_string_lossy(), "rig")
         })
     }
 }
@@ -171,8 +171,8 @@ enum Commands {
     Push {
         #[arg(default_value = ".")]
         dir: std::path::PathBuf,
-        /// the wasm SDK to compile the sources with (default: RIGATONN_WASM_SDK, or else
-        /// wasm-sdk in --dir)
+        /// a wasm SDK to compile the sources with instead of the one this embeds (default:
+        /// RIGATONN_WASM_SDK, if it's set)
         #[arg(long)]
         sdk: Option<std::path::PathBuf>,
     },
@@ -502,7 +502,12 @@ fn main() -> anyhow::Result<()> {
         let sdk = sdk
             .clone()
             .or_else(|| std::env::var_os("RIGATONN_WASM_SDK").map(Into::into))
-            .unwrap_or_else(|| cli.dir.join("wasm-sdk"));
+            // where the one this embeds is written out, once for every ledger
+            .unwrap_or_else(|| {
+                dirs::cache_dir()
+                    .unwrap_or_else(std::env::temp_dir)
+                    .join("rigatonn/wasm-sdk")
+            });
         let files = project::read_dir(dir)?;
         let runtime = tokio::runtime::Runtime::new()?;
         let pushed = runtime

@@ -44,16 +44,16 @@ reports:
 run-app:
   cargo run -p rigatonn_app
 
-# Build the admin app, with the wasm SDK it embeds, built first
-build-admin: wasm-sdk
+# Build the admin app, with the wasm SDK it builds and embeds
+build-admin:
   cargo build --release -p rigatonn_admin
 
-# Run the admin app (its data under DATA_DIR, if set), with the wasm SDK it embeds, built first
-run-admin: wasm-sdk
+# Run the admin app (its data under DATA_DIR, if set), with the wasm SDK it builds and embeds
+run-admin:
   cargo run -p rigatonn_admin
 
-# Test the admin app, with the wasm SDK it embeds, built first
-test-admin: wasm-sdk
+# Test the admin app, with the wasm SDK it builds and embeds
+test-admin:
   cargo test -p rigatonn_admin
 
 # ABIs to build the Android library for, comma-separated (x86_64 for emulators)
@@ -143,10 +143,10 @@ server-web:
     -e 's#("", "pkg", "hyperb-web", "hyperb-web_bg")#("/admin", "pkg", "hyperb-web", "hyperb-web_bg")#' "$out/admin/index.html"
   ls -R "$out" | head -20
 
-# Build the SDK modules are compiled with (by the admin app, and by the service, where a model
-# writes them): the wasm32 rlibs of wasm_shared and its dependencies, the proc-macros they use,
-# the crates modules may name, and the rustc that built them. The admin app embeds it, so build
-# this before it.
+# Build the SDK modules are compiled with (by the service, where a model writes them): the wasm32
+# rlibs of wasm_shared and its dependencies, the proc-macros they use, the crates modules may
+# name, and the rustc that built them. The admin app and `rig` build and embed their own (see
+# lib/write/build.rs), or the one RIGATONN_WASM_SDK names.
 wasm-sdk out="target/wasm-sdk":
   #!/usr/bin/env bash
   set -euo pipefail
