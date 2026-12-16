@@ -242,6 +242,95 @@ mod tests {
         assert_eq!(sync(&mut a, &mut b), 1);
     }
 
+    /// Peers whose sets are `shared` plus some keys of their own each converge to their union.
+    fn converge(shared: &[Key], mine: &[Key], theirs: &[Key]) -> usize {
+        let mut a = Peer(shared.iter().chain(mine).cloned().collect());
+        let mut b = Peer(shared.iter().chain(theirs).cloned().collect());
+        let union: BTreeSet<Key> = a.0.union(&b.0).cloned().collect();
+        let rounds = sync(&mut a, &mut b);
+        assert_eq!(a.0, union);
+        assert_eq!(b.0, union);
+        rounds
+    }
+
+    #[test]
+    fn settles_ranges_around_the_threshold() {
+        let sizes = [
+            KEYS_THRESHOLD - 1,
+            KEYS_THRESHOLD,
+            KEYS_THRESHOLD + 1,
+            KEYS_THRESHOLD * SPLIT_BUCKETS,
+            KEYS_THRESHOLD * SPLIT_BUCKETS + 1,
+        ];
+        for n in sizes {
+            let keys: Vec<Key> = (0..n as u64).map(|i| id(i * 2)).collect();
+            // one side has all of them, the other none
+            converge(&[], &keys, &[]);
+            converge(&[], &[], &keys);
+            // they differ by one key, at either end or in the middle
+            for extra in [0, n as u64, 2 * n as u64 + 1] {
+                converge(&keys, &[id(extra * 2 + 1)], &[]);
+                converge(&keys, &[], &[id(extra * 2 + 1)]);
+            }
+            // each has the keys at the threshold's edge the other lacks
+            let (left, right) = keys.split_at(n / 2);
+            converge(&[], left, right);
+        }
+    }
+
+    #[test]
+    fn random_sets_converge() {
+        let mut rng = fastrand::Rng::with_seed(7);
+        for _ in 0..300 {
+            let mut pool: Vec<Key> = (0..rng.usize(0..3000)).map(|_| id(rng.u64(..))).collect();
+            pool.sort();
+            pool.dedup();
+            rng.shuffle(&mut pool);
+            let (mine, rest) = pool.split_at(rng.usize(0..=pool.len().min(200)));
+            let (theirs, shared) = rest.split_at(rng.usize(0..=rest.len().min(200)));
+            let rounds = converge(shared, mine, theirs);
+            // a range is split until it holds at most the threshold's keys: a round trip per level
+            assert!(rounds <= 12, "took {rounds} rounds");
+        }
+    }
+
+    #[test]
+    fn splits_cover_the_range_in_order() {
+        for n in [KEYS_THRESHOLD + 1, 100, 513, 5000] {
+            let keys: Vec<Key> = (0..n as u64).map(|i| id(i * 5 + 3)).collect();
+            let mut out = Vec::new();
+            split(&Key::min(), &Key::max(), keys.clone(), &mut out);
+            assert!(!out.is_empty() && out.len() <= SPLIT_BUCKETS);
+            assert_eq!(out[0].lower, Key::min());
+            assert_eq!(out.last().unwrap().upper, Key::max());
+            let peer = Peer(keys.iter().cloned().collect());
+            let mut covered = Vec::new();
+            for (bucket, next) in out.iter().zip(out.iter().skip(1)) {
+                assert_eq!(bucket.upper, next.lower);
+            }
+            for bucket in &out {
+                assert!(bucket.lower < bucket.upper);
+                let inside = peer.keys(&bucket.lower, &bucket.upper).unwrap();
+                assert!(!inside.is_empty());
+                assert_eq!(bucket.mode, Mode::Fingerprint(fingerprint(&inside)));
+                covered.extend(inside);
+            }
+            assert_eq!(covered, keys);
+        }
+    }
+
+    #[test]
+    fn fingerprints_ignore_order_and_tell_sets_apart() {
+        let keys: Vec<Key> = (0..50).map(id).collect();
+        let mut shuffled = keys.clone();
+        fastrand::Rng::with_seed(1).shuffle(&mut shuffled);
+        assert_eq!(fingerprint(&keys), fingerprint(&shuffled));
+        assert_ne!(fingerprint(&keys), fingerprint(&keys[1..]));
+        assert_ne!(fingerprint(&[]), fingerprint(&[Key::min()]));
+        // the same key twice isn't the key once
+        assert_ne!(fingerprint(&keys[..1]), fingerprint(&[id(0), id(0)]));
+    }
+
     #[test]
     fn empty_peers() {
         let mut a = Peer(BTreeSet::new());

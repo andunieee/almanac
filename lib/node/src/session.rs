@@ -237,4 +237,113 @@ mod tests {
         assert_eq!(authors[2], last.author);
         assert_eq!(all(&a), all(&c));
     }
+
+    /// The other end of a session with `env`, which this side drives by hand: `env` answers
+    /// (it doesn't initiate).
+    fn answering(
+        env: &SharedEnv<MemStore>,
+        from: PeerPrefix,
+    ) -> (
+        tokio::task::JoinHandle<anyhow::Result<SyncStats>>,
+        tokio::io::DuplexStream,
+    ) {
+        let (ours, theirs) = tokio::io::duplex(64 * 1024);
+        let env = env.clone();
+        let session = tokio::spawn(async move {
+            let (r, w) = tokio::io::split(theirs);
+            sync_session(&env, r, w, false, from).await
+        });
+        (session, ours)
+    }
+
+    #[tokio::test]
+    async fn a_peer_that_hangs_up_early_fails_the_session() {
+        let a = env(1);
+        lock(&a).add("a".into(), vec![], Some(10)).unwrap();
+        let (ours, theirs) = tokio::io::duplex(64 * 1024);
+        let (r, w) = tokio::io::split(ours);
+        // the other end reads the opening turn and goes away without answering
+        let peer = tokio::spawn(async move {
+            let (mut r, _w) = tokio::io::split(theirs);
+            read_frame::<Turn>(&mut r).await.unwrap().unwrap()
+        });
+        let result = sync_session(&a, r, w, true, prefix(2)).await;
+        assert!(!peer.await.unwrap().ranges.is_empty());
+        let err = result.unwrap_err().to_string();
+        assert!(err.contains("closed the sync session early"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn asking_for_what_it_lacks_gets_nothing() {
+        let a = env(1);
+        lock(&a).add("a".into(), vec![], Some(10)).unwrap();
+        let (session, mut io) = answering(&a, prefix(2));
+        let unknown = Key(vec![0x42; rigatonn_common::entry::VERSION_KEY_LEN]);
+        let ask = Turn {
+            want: vec![unknown],
+            ..Turn::default()
+        };
+        write_frame(&mut io, &ask).await.unwrap();
+        // it has nothing to send for it, and nothing else to say
+        let reply = read_frame::<Turn>(&mut io).await.unwrap().unwrap();
+        assert!(reply.is_empty());
+        write_frame(&mut io, &Turn::default()).await.unwrap();
+        assert!(read_frame::<Turn>(&mut io).await.unwrap().is_none());
+        assert_eq!(session.await.unwrap().unwrap(), SyncStats::default());
+    }
+
+    #[tokio::test]
+    async fn forged_versions_are_left_out() {
+        let (a, b) = (env(1), env(2));
+        let mut forged = lock(&a).add("a".into(), vec![], Some(10)).unwrap();
+        forged.kind = "bb".into();
+        let (session, mut io) = answering(&b, prefix(1));
+        let push = Turn {
+            entries: vec![forged],
+            ..Turn::default()
+        };
+        write_frame(&mut io, &push).await.unwrap();
+        let reply = read_frame::<Turn>(&mut io).await.unwrap().unwrap();
+        assert!(reply.is_empty());
+        write_frame(&mut io, &Turn::default()).await.unwrap();
+        assert!(read_frame::<Turn>(&mut io).await.unwrap().is_none());
+        assert_eq!(session.await.unwrap().unwrap().received, 0);
+        lock(&b).catch_up().unwrap();
+        assert!(all(&b).is_empty());
+    }
+
+    #[tokio::test]
+    async fn more_than_a_turn_of_entries_travels_in_several() {
+        let (a, b) = (env(1), env(2));
+        let n = MAX_ENTRIES_PER_TURN * 2 + 1;
+        for i in 0..n as u64 {
+            lock(&a).add("a".into(), vec![], Some(1000 + i)).unwrap();
+        }
+        // told that b has nothing, a sends all it has, a turn's worth at a time, as long as b
+        // answers
+        let (session, mut io) = answering(&a, prefix(2));
+        let open = Turn {
+            ranges: vec![sync::Range {
+                lower: Key::min(),
+                upper: Key::max(),
+                mode: sync::Mode::Keys(Vec::new()),
+            }],
+            ..Turn::default()
+        };
+        write_frame(&mut io, &open).await.unwrap();
+        let mut sizes = Vec::new();
+        while let Some(turn) = read_frame::<Turn>(&mut io).await.unwrap() {
+            assert!(turn.ranges.is_empty() && turn.want.is_empty());
+            if turn.entries.is_empty() {
+                break;
+            }
+            sizes.push(turn.entries.len());
+            lock(&b).store_log(turn.entries, prefix(1)).unwrap();
+            write_frame(&mut io, &Turn::default()).await.unwrap();
+        }
+        assert_eq!(sizes, [MAX_ENTRIES_PER_TURN, MAX_ENTRIES_PER_TURN, 1]);
+        assert_eq!(session.await.unwrap().unwrap().sent, n);
+        lock(&b).catch_up().unwrap();
+        assert_eq!(all(&a), all(&b));
+    }
 }
