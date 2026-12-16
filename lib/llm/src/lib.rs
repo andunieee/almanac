@@ -17,7 +17,8 @@ pub use rigatonn_common::ai::{Account, Wire};
 
 /// a model thinking through a long reply with many tools takes a while
 const TIMEOUT: Duration = Duration::from_secs(300);
-/// what Anthropic's API needs to be told; others decide themselves
+/// what Anthropic's API needs to be told, less for models that can't write as much; others decide
+/// themselves
 const MAX_TOKENS: u32 = 16000;
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 /// most of an error body worth showing
@@ -266,6 +267,8 @@ pub struct Reply {
     pub calls: Vec<Call>,
     /// what the request took, as the provider counts it (zero when it doesn't say)
     pub usage: Usage,
+    /// it stopped at the most it may write at once, maybe in the middle of a call
+    pub truncated: bool,
 }
 
 /// The tokens a request read and wrote.
@@ -452,12 +455,21 @@ impl Client {
                 )
             }
             Wire::Anthropic => {
-                let request = request(format!("{}/messages", trimmed(&config.base_url)))
-                    .json(&anthropic::request(&config.model, system, history, tools));
-                anthropic::reply(
-                    self.send(self.authorized(request, config.wire, &config.api_key))
-                        .await?,
-                )
+                let mut most = MAX_TOKENS;
+                loop {
+                    let body = anthropic::request(&config.model, most, system, history, tools);
+                    let request =
+                        request(format!("{}/messages", trimmed(&config.base_url))).json(&body);
+                    match self
+                        .send(self.authorized(request, config.wire, &config.api_key))
+                        .await
+                    {
+                        Err(err) if anthropic::most_tokens(&err).is_some_and(|m| m < most) => {
+                            most = anthropic::most_tokens(&err).unwrap_or(most);
+                        }
+                        answer => return anthropic::reply(answer?),
+                    }
+                }
             }
         }
     }
@@ -571,14 +583,25 @@ mod openai {
             input: body["usage"]["prompt_tokens"].as_u64().unwrap_or(0),
             output: body["usage"]["completion_tokens"].as_u64().unwrap_or(0),
         };
-        Ok(Reply { text, calls, usage })
+        Ok(Reply {
+            text,
+            calls,
+            usage,
+            truncated: body["choices"][0]["finish_reason"] == "length",
+        })
     }
 }
 
 mod anthropic {
     use super::*;
 
-    pub fn request(model: &str, system: &str, history: &[Turn], tools: &[Tool]) -> Value {
+    pub fn request(
+        model: &str,
+        max_tokens: u32,
+        system: &str,
+        history: &[Turn],
+        tools: &[Tool],
+    ) -> Value {
         let mut messages: Vec<Value> = Vec::new();
         let mut push = |role: &str, content: Vec<Value>| {
             // consecutive turns of one role are one message, as the API wants them to alternate
@@ -654,7 +677,7 @@ mod anthropic {
         }
         json!({
             "model": model,
-            "max_tokens": MAX_TOKENS,
+            "max_tokens": max_tokens,
             "system": [{ "type": "text", "text": system, "cache_control": { "type": "ephemeral" } }],
             "messages": messages,
             "tools": tools,
@@ -692,7 +715,23 @@ mod anthropic {
             input,
             output: usage["output_tokens"].as_u64().unwrap_or(0),
         };
-        Ok(Reply { text, calls, usage })
+        Ok(Reply {
+            text,
+            calls,
+            usage,
+            truncated: body["stop_reason"] == "max_tokens",
+        })
+    }
+
+    /// The most the model may write at once, as the API says refusing a request for more (e.g.
+    /// `max_tokens: 16000 > 8192, which is the maximum allowed number of output tokens for …`).
+    pub fn most_tokens(error: &str) -> Option<u32> {
+        let (_, asked) = error.split_once("max_tokens: ")?;
+        let (_, most) = asked.split_once("> ")?;
+        most.split(|c: char| !c.is_ascii_digit())
+            .next()?
+            .parse()
+            .ok()
     }
 }
 
@@ -815,7 +854,7 @@ mod tests {
 
     #[test]
     fn anthropic_alternates() {
-        let request = anthropic::request("m", "sys", &history(), &[]);
+        let request = anthropic::request("m", 16000, "sys", &history(), &[]);
         let messages = request["messages"].as_array().unwrap();
         let roles: Vec<_> = messages.iter().map(|m| m["role"].clone()).collect();
         assert_eq!(roles, vec!["user", "assistant", "user"]);
@@ -839,6 +878,31 @@ mod tests {
                 input: 100,
                 output: 3
             }
+        );
+    }
+
+    #[test]
+    fn truncation_is_told() {
+        let reply = anthropic::reply(json!({
+            "content": [{"type": "tool_use", "id": "t", "name": "write_file", "input": {}}],
+            "stop_reason": "max_tokens",
+        }))
+        .unwrap();
+        assert!(reply.truncated);
+        let reply =
+            openai::reply(json!({"choices":[{"message":{"content":"a"},"finish_reason":"stop"}]}))
+                .unwrap();
+        assert!(!reply.truncated);
+        assert_eq!(
+            anthropic::most_tokens(
+                "the provider answered 400: max_tokens: 16000 > 8192, which is the maximum \
+                 allowed number of output tokens for claude-3-5-haiku-20241022"
+            ),
+            Some(8192)
+        );
+        assert_eq!(
+            anthropic::most_tokens("the provider answered 400: bad"),
+            None
         );
     }
 

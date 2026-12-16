@@ -56,6 +56,15 @@ pub async fn converse(
         if !said.is_empty() {
             events(Event::Said(said.clone()));
         }
+        if reply.truncated {
+            history.push(Turn::Assistant {
+                text: reply.text,
+                calls: Vec::new(),
+            });
+            return Err(
+                "The model's reply was cut off: it reached the most it may write at once.".into(),
+            );
+        }
         if reply.calls.is_empty() {
             history.push(Turn::Assistant {
                 text: reply.text,
