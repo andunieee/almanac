@@ -254,6 +254,7 @@ impl Component for EntryCard {
             .child(Tree {
                 value: entry.values.clone(),
                 name: None,
+                heading: None,
                 at: entry.id.clone(),
                 depth: 1,
                 path: Some(Vec::new()),

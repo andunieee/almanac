@@ -114,10 +114,10 @@ impl Component for StateScreen {
                         Ok(read) => rect()
                             .width(Size::fill())
                             .spacing(8.)
-                            .child(small("Click a key to focus on it.", p.text_muted))
                             .child(Tree {
                                 value: read.value.clone(),
                                 name: None,
+                                heading: (!at.is_empty()).then(|| formal(&parse_path(at))),
                                 at: format!("state/{at}"),
                                 depth: 0,
                                 path: Some(parse_path(at)),
@@ -136,6 +136,8 @@ impl Component for StateScreen {
 pub struct Tree {
     pub value: Value,
     pub name: Option<String>,
+    /// what the root shows instead of a key: where it is in the state
+    pub heading: Option<String>,
     /// where it is, which keys it apart from its siblings
     pub at: String,
     pub depth: usize,
@@ -156,6 +158,13 @@ impl Component for Tree {
         let p = use_palette();
         let depth = self.depth;
         let mut open = use_state(move || depth < 2);
+        let heading = self.heading.as_ref().map(|heading| {
+            label()
+                .color(p.text_muted)
+                .font_family(MONO)
+                .max_lines(1)
+                .text(heading.clone())
+        });
         let key = self.name.as_ref().map(|name| {
             let key = label().color(p.text).max_lines(1).text(format!("{name}:"));
             match (&self.path, &self.on_focus) {
@@ -202,9 +211,10 @@ impl Component for Tree {
                     .width(Size::fill())
                     .spacing(8.)
                     .content(Content::flex())
-                    .maybe(self.name.is_some(), |el| {
+                    .maybe(self.name.is_some() || heading.is_some(), |el| {
                         el.child(rect().width(Size::px(ARROW)))
                     })
+                    .maybe_child(heading)
                     .maybe_child(key)
                     .child(value)
                     .into_element();
@@ -228,6 +238,7 @@ impl Component for Tree {
                             .on_press(move |_| open.toggle())
                             .text(if open() { "▾" } else { "▸" }),
                     )
+                    .maybe_child(heading)
                     .maybe_child(key)
                     // what it holds, unless it's unfolded and shows it below
                     .maybe(!open(), |el| {
@@ -263,6 +274,7 @@ impl Component for Tree {
                                 shown: self.shown.clone(),
                                 value,
                                 name: Some(name),
+                                heading: None,
                                 depth: depth + 1,
                             }
                             .into_element()
@@ -275,6 +287,16 @@ impl Component for Tree {
     fn render_key(&self) -> DiffKey {
         DiffKey::from(&format!("tree/{}", self.at))
     }
+}
+
+/// A path as code writes it: `["months"]["2026-12"][0]`.
+fn formal(path: &[PathKey]) -> String {
+    path.iter()
+        .map(|key| match key {
+            PathKey::Key(key) => format!("[{}]", Value::String(key.clone())),
+            PathKey::Index(i) => format!("[{i}]"),
+        })
+        .collect()
 }
 
 /// About how many characters a folded object or array shows of what it holds.
@@ -324,5 +346,21 @@ fn preview_value(value: &Value) -> String {
         Value::Array(_) => "[…]".into(),
         Value::String(s) => format!("\"{}\"", cut(s.clone()).replace('\n', " ")),
         other => cut(other.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn writes_paths_as_code_does() {
+        let path = vec![
+            PathKey::Key("months".into()),
+            PathKey::Key("say \"hi\"".into()),
+            PathKey::Index(0),
+        ];
+        assert_eq!(formal(&path), r#"["months"]["say \"hi\""][0]"#);
+        assert_eq!(formal(&[]), "");
     }
 }
