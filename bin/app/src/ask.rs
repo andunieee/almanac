@@ -43,7 +43,7 @@ impl Component for AskScreen {
         };
         let (mut on_submit, mut on_press) = (send.clone(), send);
         let can_send = !ask.busy && !said.read().trim().is_empty();
-        let new = model.clone();
+        let (new, stop) = (model.clone(), model.clone());
 
         rect()
             .width(Size::fill())
@@ -101,6 +101,13 @@ impl Component for AskScreen {
                             .enabled(can_send)
                             .on_press(move |()| on_press()),
                     )
+                    .maybe(ask.busy, |row| {
+                        row.child(
+                            Btn::new("Stop")
+                                .outline()
+                                .on_press(move |()| stop.stop_ask()),
+                        )
+                    })
                     .maybe(!ask.chat.is_empty(), |row| {
                         row.child(
                             Btn::new("New conversation")

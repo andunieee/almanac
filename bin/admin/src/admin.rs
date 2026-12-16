@@ -14,7 +14,7 @@ use rigatonn::{Config, LedgerId, ModuleHash, Modules, RedbStore, Source};
 use rigatonn_common::{ai::Account, entry::to_hex};
 use rigatonn_llm::{
     self as llm, Ai, Client, Turn, Wire,
-    agent::{self, Event},
+    agent::{self, Event, Stop},
 };
 use rigatonn_node::{
     Ledger, Library,
@@ -194,6 +194,7 @@ struct Chat {
     /// told to the provider with every request of the conversation
     id: String,
     busy: bool,
+    stop: Arc<Stop>,
 }
 
 pub struct Admin {
@@ -778,18 +779,19 @@ impl Admin {
             .ok_or("Pick the model the agent works with first.")?;
         let ledger = self.ledger(id)?;
         let work = self.workspace(&ledger);
-        let (mut history, conversation) = {
+        let (mut history, conversation, stop) = {
             let mut chat = lock(&work.chat);
             if chat.busy {
                 return Err("It's still answering.".into());
             }
             chat.busy = true;
+            chat.stop.reset();
             chat.lines.push(ChatLine {
                 kind: LineKind::User,
                 text: said.clone(),
             });
             chat.history.push(Turn::User(said));
-            (chat.history.clone(), chat.id.clone())
+            (chat.history.clone(), chat.id.clone(), chat.stop.clone())
         };
         self.changed();
         let system = programs::system(&ledger.name());
@@ -834,6 +836,7 @@ impl Admin {
                 &mut tools,
                 MAX_TURNS,
                 &heard,
+                &stop,
             )
             .await;
             let mut chat = lock(&work.chat);
@@ -849,6 +852,13 @@ impl Admin {
             admin.changed();
         };
         self.runtime.spawn(job);
+        Ok(())
+    }
+
+    /// Stops the agent answering about a ledger's programs, before it uses another tool.
+    pub fn stop_chat(&self, id: &str) -> Result<(), String> {
+        let ledger = self.ledger(id)?;
+        lock(&self.workspace(&ledger).chat).stop.stop();
         Ok(())
     }
 

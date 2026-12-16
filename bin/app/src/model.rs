@@ -193,6 +193,11 @@ impl Model {
         self.attempt(|a| a.ask(said.into()))
     }
 
+    /// Stops the model answering.
+    pub fn stop_ask(&self) {
+        self.app.stop_ask();
+    }
+
     /// Forgets the conversation with the model, to start another.
     pub fn new_ask(&self) {
         self.app.new_ask();

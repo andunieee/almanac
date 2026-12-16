@@ -11,7 +11,7 @@ use crate::{
 use rigatonn::Store;
 use rigatonn_llm::{
     Call, Client, Provider, Tool, Turn,
-    agent::{Tools, converse},
+    agent::{Stop, Tools, converse},
 };
 use serde_json::{Value, json};
 use std::fmt::Write;
@@ -97,6 +97,7 @@ pub async fn dictate<S: Store + Send + Sync + 'static>(
         &mut form,
         MAX_STEPS,
         &|_| {},
+        &Stop::default(),
     )
     .await
 }

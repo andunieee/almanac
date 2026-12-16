@@ -1223,6 +1223,13 @@ impl RigatonnApp {
         ask.say(&said).map_err(failed)
     }
 
+    /// Stops the model answering about the selected ledger.
+    pub fn stop_ask(&self) {
+        if let Some(ask) = self.asking() {
+            ask.stop();
+        }
+    }
+
     /// Forgets the conversation, to start another.
     pub fn new_ask(&self) {
         *lock(&self.shared.ask) = None;

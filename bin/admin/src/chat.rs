@@ -38,6 +38,10 @@ impl Component for Chat {
                 failed => problem.set(failed),
             }
         };
+        let stop = {
+            let (model, id) = (model.clone(), ledger.id.clone());
+            move |()| problem.set(model.attempt(|a| a.stop_chat(&id)))
+        };
         let forget = {
             let (model, id) = (model.clone(), ledger.id.clone());
             move |()| problem.set(model.attempt(|a| a.forget_chat(&id)))
@@ -113,6 +117,9 @@ impl Component for Chat {
                                     .enabled(!chat.busy && has_model && ledger.leads)
                                     .on_press(send),
                             )
+                            .maybe(chat.busy, |row| {
+                                row.child(Btn::new("Stop").text().on_press(stop))
+                            })
                             .maybe(!chat.lines.is_empty(), |row| {
                                 row.child(
                                     Btn::new("Start over")

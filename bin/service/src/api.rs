@@ -562,6 +562,17 @@ pub async fn ask(
     Ok(Json(json!({})))
 }
 
+pub async fn stop_chat(
+    State(state): S,
+    Path(ledger): Path<String>,
+    method: Method,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let caller = dashboard(&state, &method, &headers)?;
+    programs::stop_chat(&state, &caller, &ledger)?;
+    Ok(Json(json!({})))
+}
+
 pub async fn forget_chat(
     State(state): S,
     Path(ledger): Path<String>,

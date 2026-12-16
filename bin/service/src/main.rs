@@ -160,6 +160,10 @@ fn router(state: Arc<AppState>) -> Router {
             "/app/api/ledgers/{ledger}/programs/chat",
             post(api::ask).delete(api::forget_chat),
         )
+        .route(
+            "/app/api/ledgers/{ledger}/programs/chat/stop",
+            post(api::stop_chat),
+        )
         .route("/app/api/views", get(api::list_views).put(api::put_view))
         .route(
             "/app/api/views/{id}",

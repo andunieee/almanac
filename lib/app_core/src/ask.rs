@@ -12,7 +12,7 @@ use hypereffect::{
 use rigatonn_common::{entry::entry_to_json, report::EntriesQuery};
 use rigatonn_llm::{
     Call, Client, Provider, Tool, Turn,
-    agent::{Event, Tools, converse},
+    agent::{Event, Stop, Tools, converse},
 };
 use serde_json::json;
 use std::{
@@ -61,6 +61,7 @@ pub struct Ask {
     canvas: Mutex<Drawn>,
     chat: Mutex<Vec<Said>>,
     busy: AtomicBool,
+    stop: Stop,
     /// goes up whenever the canvas changed
     revision: AtomicU64,
     listener: Arc<dyn AppListener>,
@@ -98,6 +99,7 @@ impl Ask {
             }),
             chat: Mutex::new(Vec::new()),
             busy: AtomicBool::new(false),
+            stop: Stop::default(),
             revision: AtomicU64::new(number << 32),
             listener,
         })
@@ -126,6 +128,11 @@ impl Ask {
     /// The model drew something.
     pub fn drawn(&self) -> bool {
         !lock(&self.canvas).canvas.children(None).is_empty()
+    }
+
+    /// Stops the model answering, before it uses another tool.
+    pub fn stop(&self) {
+        self.stop.stop();
     }
 
     /// Says `text` to the model, which answers in the background.
@@ -198,6 +205,7 @@ impl Ask {
 
     /// Answers `message` on a thread of its own; `busy` is set already.
     fn answer_in_background(self: &Arc<Self>, message: String) {
+        self.stop.reset();
         self.changed();
         let ask = self.clone();
         let spawned = thread::Builder::new().name("ask".into()).spawn(move || {
@@ -237,6 +245,7 @@ impl Ask {
             &mut Reading(self),
             MAX_REPLIES,
             &heard,
+            &self.stop,
         )
         .await;
         if let Err(err) = result {

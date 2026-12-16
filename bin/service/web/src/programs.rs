@@ -212,6 +212,16 @@ pub fn Programs(ledger: api::Ledger, reload: RwSignal<u32>) -> impl IntoView {
         });
     };
 
+    let stop = move |_| {
+        spawn_local(async move {
+            if let Err(err) =
+                api::post::<Value>(&format!("{}/chat/stop", base.get_value()), &json!({})).await
+            {
+                error.set(Some(err));
+            }
+        });
+    };
+
     let answering = move || programs.with(|p| p.as_ref().is_some_and(|p| p.busy));
     let leads = move || programs.with(|p| p.as_ref().is_some_and(|p| p.leads));
     let files = move || programs.with(|p| p.as_ref().map(|p| p.files.clone()).unwrap_or_default());
@@ -290,6 +300,9 @@ pub fn Programs(ledger: api::Ledger, reload: RwSignal<u32>) -> impl IntoView {
                     prop:value=move || said.get() on:input=move |e| said.set(event_target_value(&e))></textarea>
                 <div class="row">
                     <button disabled=move || busy.get() || answering() || !leads() || !models() on:click=move |_| then("ask")>"Send"</button>
+                    <Show when=answering>
+                        <button class="plain" on:click=stop>"Stop"</button>
+                    </Show>
                     <Show when=move || programs.with(|p| p.as_ref().is_some_and(|p| !p.chat.is_empty()))>
                         <button class="plain" disabled=answering on:click=forget>"Start over"</button>
                     </Show>

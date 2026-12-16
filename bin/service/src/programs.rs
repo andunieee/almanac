@@ -11,7 +11,7 @@ use rigatonn_serve::{
     ledgers::ledger_output,
     llm::{
         Turn,
-        agent::{self, Event},
+        agent::{self, Event, Stop},
     },
     write::programs::{self, Bench, Files, Program},
 };
@@ -49,6 +49,7 @@ struct Chat {
     /// told to the provider with every request of the conversation
     id: String,
     busy: bool,
+    stop: Arc<Stop>,
 }
 
 #[derive(Clone, Serialize)]
@@ -348,18 +349,19 @@ pub fn ask(
         .ok_or_else(|| ApiError::bad_request("this service has no model set up to write with"))?;
     let found = state.peer.ledger(ledger)?;
     let work = workspace(state, caller, ledger)?;
-    let (mut history, conversation) = {
+    let (mut history, conversation, stop) = {
         let mut chat = lock(&work.chat);
         if chat.busy {
             return Err(ApiError::bad_request("it's still answering"));
         }
         chat.busy = true;
+        chat.stop.reset();
         chat.lines.push(Line {
             kind: "user",
             text: said.clone(),
         });
         chat.history.push(Turn::User(said));
-        (chat.history.clone(), chat.id.clone())
+        (chat.history.clone(), chat.id.clone(), chat.stop.clone())
     };
     let system = programs::system(&found.name());
     let changed = {
@@ -421,6 +423,7 @@ pub fn ask(
             &mut tools,
             MAX_TURNS,
             &heard,
+            &stop,
         )
         .await;
         let mut chat = lock(&work.chat);
@@ -433,6 +436,13 @@ pub fn ask(
             });
         }
     });
+    Ok(())
+}
+
+/// Stops the model answering about the ledger's programs, before it uses another tool.
+pub fn stop_chat(state: &AppState, caller: &Caller, ledger: &str) -> Result<(), ApiError> {
+    caller.reaches(state, ledger, true)?;
+    lock(&workspace(state, caller, ledger)?.chat).stop.stop();
     Ok(())
 }
 

@@ -2,9 +2,44 @@
 //! gets what they said, and so on, until it answers without calling any.
 
 use crate::{Call, Client, Outcome, Provider, Tool, Turn, Usage};
+use std::sync::atomic::{AtomicBool, Ordering};
+use tokio::sync::Notify;
 
 /// Most of a tool's answer the model gets back.
 const MAX_RESULT: usize = 12_000;
+
+const STOPPED: &str = "Stopped.";
+
+/// What stops a conversation from elsewhere: before it uses another tool, or while it waits for
+/// the model.
+#[derive(Default)]
+pub struct Stop {
+    stopped: AtomicBool,
+    notify: Notify,
+}
+
+impl Stop {
+    pub fn stop(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        self.notify.notify_waiters();
+    }
+
+    /// Lets the next conversation go on.
+    pub fn reset(&self) {
+        self.stopped.store(false, Ordering::SeqCst);
+    }
+
+    pub fn stopped(&self) -> bool {
+        self.stopped.load(Ordering::SeqCst)
+    }
+
+    async fn wait(&self) {
+        let notified = self.notify.notified();
+        if !self.stopped() {
+            notified.await;
+        }
+    }
+}
 
 /// What the work went through, for whoever asked for it to follow.
 #[derive(Debug, Clone)]
@@ -37,7 +72,8 @@ pub trait Tools {
 /// Goes on with a conversation: the model answers the last of `history` (the user's), using
 /// `tools` as it likes, until it answers without using any, for at most `turns` replies. What it
 /// says and does goes to `history`, for the next message to follow, and to `events` as it
-/// happens. `conversation` is the same for every message of one. Returns its last reply's text.
+/// happens, until `stop` stops it. `conversation` is the same for every message of one. Returns
+/// its last reply's text.
 #[allow(clippy::too_many_arguments)]
 pub async fn converse(
     client: &Client,
@@ -48,12 +84,14 @@ pub async fn converse(
     tools: &mut impl Tools,
     turns: usize,
     events: &impl Fn(Event),
+    stop: &Stop,
 ) -> Result<String, String> {
     let schema = tools.tools();
     for _ in 0..turns {
-        let reply = client
-            .complete(provider, conversation, system, history, &schema)
-            .await?;
+        let reply = tokio::select! {
+            reply = client.complete(provider, conversation, system, history, &schema) => reply?,
+            () = stop.wait() => return Err(STOPPED.into()),
+        };
         events(Event::Used(reply.usage));
         let said = reply.text.trim().to_string();
         if !said.is_empty() {
@@ -77,6 +115,14 @@ pub async fn converse(
         }
         let mut outcomes = Vec::new();
         for call in &reply.calls {
+            if stop.stopped() {
+                outcomes.push(Outcome {
+                    id: call.id.clone(),
+                    content: "Not done: the user stopped the work.".into(),
+                    error: true,
+                });
+                continue;
+            }
             let (content, error) = match tools.call(call).await {
                 Ok(content) => (content, false),
                 Err(err) => (err, true),
@@ -95,6 +141,9 @@ pub async fn converse(
         });
         history.push(Turn::Results(outcomes));
         tools.forget(history);
+        if stop.stopped() {
+            return Err(STOPPED.into());
+        }
     }
     Err(format!("The model didn't finish in {turns} replies."))
 }
