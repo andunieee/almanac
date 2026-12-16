@@ -25,6 +25,7 @@ impl Component for EntriesScreen {
         let to = use_state(String::new);
         let limit = use_state(|| "50".to_string());
         let mut newest_first = use_state(|| true);
+        let mut deleted = use_state(|| false);
         let mut result = use_state(|| None::<Result<Vec<FoundEntry>, String>>);
         let generation = model.read().as_ref().map_or(0, |s| s.generation);
         let find = {
@@ -37,6 +38,7 @@ impl Component for EntriesScreen {
                         &to.peek(),
                         limit,
                         *newest_first.peek(),
+                        *deleted.peek(),
                     ),
                     Err(_) => Err("At most how many? Give a number.".into()),
                 };
@@ -46,7 +48,8 @@ impl Component for EntriesScreen {
         let mut find_again = find.clone();
         use_side_effect_with_deps(&generation, move |_| find_again());
         let mut on_press = find.clone();
-        let mut reorder = find;
+        let mut reorder = find.clone();
+        let mut with_deleted = find;
         if model
             .read()
             .as_ref()
@@ -117,6 +120,18 @@ impl Component for EntriesScreen {
                             newest_first.toggle();
                             reorder();
                         }),
+                    )
+                    .child(
+                        Btn::new(if deleted() {
+                            "Hide deleted"
+                        } else {
+                            "Show deleted"
+                        })
+                        .outline()
+                        .on_press(move |()| {
+                            deleted.toggle();
+                            with_deleted();
+                        }),
                     ),
             );
         rect()
@@ -168,7 +183,15 @@ impl Component for EntryCard {
                     .max_lines(1)
                     .text_overflow(TextOverflow::Ellipsis)
                     .font_weight(FontWeight::SEMI_BOLD)
-                    .text(format!("{} · {}", entry.kind, entry.when_text)),
+                    .text(format!(
+                        "{} · {}{}",
+                        entry.kind,
+                        entry.when_text,
+                        if entry.deleted { " · deleted" } else { "" }
+                    ))
+                    .maybe(entry.deleted, |el| {
+                        el.text_decoration(TextDecoration::LineThrough)
+                    }),
             )
             .child(
                 label()
@@ -200,17 +223,20 @@ impl Component for EntryCard {
             let (model, id) = (model.clone(), entry.id.clone());
             let current_kind = entry.kind.clone();
             let current_values = format!("{:#}", entry.values);
+            // a deleted entry comes back by reverting to a version from before
             button_row()
-                .child(Btn::new("Edit").text().on_press(move |()| {
-                    kind.set(current_kind.clone());
-                    values.set(current_values.clone());
-                    editing.set(true);
-                }))
-                .child(
-                    Btn::new("Delete")
-                        .text()
-                        .on_press(move |()| problem.set(model.delete_entry(&id))),
-                )
+                .maybe(!entry.deleted, |el| {
+                    el.child(Btn::new("Edit").text().on_press(move |()| {
+                        kind.set(current_kind.clone());
+                        values.set(current_values.clone());
+                        editing.set(true);
+                    }))
+                    .child(
+                        Btn::new("Delete")
+                            .text()
+                            .on_press(move |()| problem.set(model.delete_entry(&id))),
+                    )
+                })
                 .child(
                     Btn::new(if show_history() {
                         "Hide history"

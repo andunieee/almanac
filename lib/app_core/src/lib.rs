@@ -200,6 +200,8 @@ pub struct EntryView {
 #[derive(Clone, Debug, PartialEq)]
 pub struct FoundEntry {
     pub id: String,
+    /// it's deleted: its kind and values are those it had before
+    pub deleted: bool,
     pub kind: String,
     /// when it happened, as people say it in local time (see [`time::label`])
     pub when_text: String,
@@ -1122,7 +1124,8 @@ impl RigatonnApp {
 
     /// Its live entries of `kinds` (separated by commas; any, if there's none) that happened
     /// from the day `from` through the day `to` (`yyyy-mm-dd`, local; either may be empty): the
-    /// newest `limit` of them, newest first, or the oldest, oldest first.
+    /// newest `limit` of them, newest first, or the oldest, oldest first. `deleted` ones too, as
+    /// they were before.
     pub fn find_entries(
         &self,
         kinds: String,
@@ -1130,6 +1133,7 @@ impl RigatonnApp {
         to: String,
         limit: u32,
         newest_first: bool,
+        deleted: bool,
     ) -> Result<Vec<FoundEntry>, AppError> {
         let ledger = self.shared.current_ledger()?;
         let day = |date: &str| -> Result<Option<u64>, AppError> {
@@ -1153,18 +1157,44 @@ impl RigatonnApp {
                 .map(String::from)
                 .collect(),
         };
-        let mut entries = rigatonn_node::reports::entries(&ledger, &query)?;
-        if newest_first {
-            entries.reverse();
+        let mut found: Vec<(rigatonn_common::entry::Entry, bool)> =
+            rigatonn_node::reports::entries(&ledger, &query)?
+                .into_iter()
+                .map(|entry| (entry, false))
+                .collect();
+        if deleted {
+            let env = ledger.env();
+            let raw = env.raw_entries(Query::ByTime {
+                since: query.since,
+                until: query.until,
+                limit: None,
+            })?;
+            for raw in raw.into_iter().filter(|raw| raw.current.entry.void) {
+                let before = env
+                    .history(raw.current.entry.id)?
+                    .into_iter()
+                    .rev()
+                    .map(|version| version.entry)
+                    .find(|entry| !entry.void)
+                    .filter(|entry| query.kinds.is_empty() || query.kinds.contains(&entry.kind));
+                found.extend(before.map(|entry| (entry, true)));
+            }
+            found.sort_by_key(|(entry, _)| entry.id);
         }
-        entries.truncate(limit.clamp(1, 1000) as usize);
+        if newest_first {
+            found.reverse();
+        }
+        found.truncate(limit.clamp(1, 1000) as usize);
+        let (entries, deleted): (Vec<_>, Vec<_>) = found.into_iter().unzip();
         let mut shown = entries_shown(&self.shared, &ledger, &entries).into_iter();
         Ok(entries
             .into_iter()
-            .map(|entry| {
+            .zip(deleted)
+            .map(|(entry, deleted)| {
                 let name = self.shared.name_of_prefix(&entry.author);
                 FoundEntry {
                     id: entry.id.to_string(),
+                    deleted,
                     when_text: time::label(entry.when(), entry.until),
                     author: if entry.author == self.shared.me {
                         "this device".into()

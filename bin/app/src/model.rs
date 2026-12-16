@@ -222,9 +222,17 @@ impl Model {
         to: &str,
         limit: u32,
         newest_first: bool,
+        deleted: bool,
     ) -> Result<Vec<FoundEntry>, String> {
         self.app
-            .find_entries(kinds.into(), from.into(), to.into(), limit, newest_first)
+            .find_entries(
+                kinds.into(),
+                from.into(),
+                to.into(),
+                limit,
+                newest_first,
+                deleted,
+            )
             .map_err(|e| e.to_string())
     }
 

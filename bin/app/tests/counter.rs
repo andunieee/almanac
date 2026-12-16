@@ -148,6 +148,20 @@ fn counts_through_rust() {
     wait_for(&mut test, "v1: increase (current)", false);
     snapshot(&mut test, "history");
 
+    // a deleted entry shows again, as it was, when the filters ask for deleted ones
+    click(&mut test, "Delete");
+    let start = Instant::now();
+    while shows(&test, "amount: 10") {
+        assert!(start.elapsed() < WAIT, "the deleted entry still shows");
+        test.poll(Duration::from_millis(10), Duration::from_millis(50));
+    }
+    click(&mut test, "▸ Filters");
+    click(&mut test, "Show deleted");
+    wait_for(&mut test, "amount: 10", false);
+    wait_for(&mut test, " · deleted", true);
+    click(&mut test, "Hide deleted");
+    click(&mut test, "▾ Filters");
+
     // the peers, where the leader invites devices
     click(&mut test, "Peers");
     wait_for(&mut test, "Desk", false);
