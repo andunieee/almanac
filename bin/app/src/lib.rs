@@ -146,6 +146,7 @@ impl Nav {
     /// Shows the selected ledger's state module, leaving the settings.
     pub fn show_view(mut self) {
         self.settings.set(false);
+        self.joining.set(false);
         self.section.set(Section::Views);
     }
 
@@ -174,6 +175,11 @@ impl Component for Shell {
             joining,
         });
         let no_ledgers = self.0.read().as_ref().is_some_and(|s| s.ledgers.is_empty());
+        let joining_one = self
+            .0
+            .read()
+            .as_ref()
+            .is_some_and(|s| !s.joining.is_empty());
         let on_key = move |e: Event<KeyboardEventData>| {
             if platform::is_back(&e.key) {
                 if joining() {
@@ -210,6 +216,12 @@ impl Component for Shell {
                 titled(Some(back), "Join a ledger").into(),
                 None,
                 JoinScreen.into(),
+            )
+        } else if joining_one {
+            (
+                titled(None, "Joining a ledger").into(),
+                None,
+                JoiningScreen.into(),
             )
         } else if !settings() && no_ledgers {
             let header = titled(None, "Join a ledger")
@@ -329,6 +341,35 @@ impl Component for SettingsScreen {
                 ),
             )
             .child(LedgersScreen)
+    }
+}
+
+/// While a ledger is joined, until its entries first came: it shows once they did.
+#[derive(PartialEq)]
+struct JoiningScreen;
+
+impl Component for JoiningScreen {
+    fn render(&self) -> impl IntoElement {
+        let p = use_palette();
+        let model = use_model();
+        let status = model
+            .read()
+            .as_ref()
+            .map(|s| s.view.status.clone())
+            .unwrap_or_default();
+        rect()
+            .width(Size::fill())
+            .spacing(16.)
+            .cross_align(Alignment::center())
+            .child(CircularLoader::new())
+            .child(small(
+                if status.is_empty() {
+                    "Joining…".to_string()
+                } else {
+                    status
+                },
+                p.text_muted,
+            ))
     }
 }
 

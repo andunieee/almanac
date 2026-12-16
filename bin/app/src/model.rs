@@ -1,9 +1,9 @@
 //! What the UI shows, as Rust last gave it, fetched again whenever it changes.
 
-use std::sync::Arc;
+use std::{cell::Cell, rc::Rc, sync::Arc};
 
 use freya::prelude::*;
-use futures_channel::mpsc;
+use futures_channel::{mpsc, oneshot};
 use futures_util::StreamExt;
 use rigatonn_app_core::{
     AppError, AppView, AskView, DictateMode, FoundEntry, LedgerView, PeersView, RigatonnApp, Role,
@@ -17,6 +17,8 @@ pub struct Snapshot {
     pub ledgers: Vec<LedgerView>,
     pub peers: PeersView,
     pub ask: AskView,
+    /// the ids of the ledgers being joined, until they first synced
+    pub joining: Vec<String>,
     /// bumped on every refresh, so what's fetched on demand (queries) is fetched again
     pub generation: u64,
 }
@@ -26,6 +28,15 @@ pub struct Snapshot {
 pub struct Model {
     pub app: Arc<RigatonnApp>,
     snapshot: State<Option<Snapshot>>,
+    refreshing: Rc<Cell<Refreshing>>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Refreshing {
+    Idle,
+    Running,
+    /// something changed while it ran: it runs again after
+    Again,
 }
 
 impl PartialEq for Model {
@@ -55,7 +66,11 @@ pub fn open(
 
 impl Model {
     pub fn new(app: Arc<RigatonnApp>, snapshot: State<Option<Snapshot>>) -> Self {
-        let model = Model { app, snapshot };
+        let model = Model {
+            app,
+            snapshot,
+            refreshing: Rc::new(Cell::new(Refreshing::Idle)),
+        };
         model.refresh();
         model
     }
@@ -69,22 +84,46 @@ impl Model {
         }
     }
 
+    /// Fetches the views on a thread of their own: a ledger being synced may keep them waiting,
+    /// and the UI mustn't.
     pub fn refresh(&self) {
-        let app = &self.app;
-        let generation = self
-            .snapshot
-            .peek()
-            .as_ref()
-            .map_or(0, |s| s.generation + 1);
-        let snapshot = Snapshot {
-            view: app.view(),
-            ledgers: app.ledgers(),
-            peers: app.peers(),
-            ask: app.ask_view(),
-            generation,
-        };
-        let mut state = self.snapshot;
-        state.set(Some(snapshot));
+        if self.refreshing.get() != Refreshing::Idle {
+            self.refreshing.set(Refreshing::Again);
+            return;
+        }
+        self.refreshing.set(Refreshing::Running);
+        let model = self.clone();
+        spawn_global(async move {
+            loop {
+                let (tx, rx) = oneshot::channel();
+                let app = model.app.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(Snapshot {
+                        view: app.view(),
+                        ledgers: app.ledgers(),
+                        peers: app.peers(),
+                        ask: app.ask_view(),
+                        joining: app.joining(),
+                        generation: 0,
+                    });
+                });
+                if let Ok(mut snapshot) = rx.await {
+                    snapshot.generation = model
+                        .snapshot
+                        .peek()
+                        .as_ref()
+                        .map_or(0, |s| s.generation + 1);
+                    let mut state = model.snapshot;
+                    state.set(Some(snapshot));
+                }
+                if model.refreshing.get() == Refreshing::Again {
+                    model.refreshing.set(Refreshing::Running);
+                } else {
+                    model.refreshing.set(Refreshing::Idle);
+                    break;
+                }
+            }
+        });
     }
 
     /// The views, subscribing to them.

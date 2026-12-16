@@ -384,7 +384,7 @@ struct Shared {
     current: Mutex<Option<Current>>,
     status: Mutex<String>,
     /// the ledgers being joined, so each is asked for once
-    joining: Mutex<HashSet<LedgerId>>,
+    joining: Mutex<HashMap<LedgerId, PublicKey>>,
     /// asks the models dictation and questions use
     llm: Arc<rigatonn_llm::Client>,
     /// the conversation with a model about a ledger, if one started
@@ -815,6 +815,14 @@ impl RigatonnApp {
         })
     }
 
+    /// The ledgers being joined, until they first synced: their ids.
+    pub fn joining(&self) -> Vec<String> {
+        lock(&self.shared.joining)
+            .keys()
+            .map(|id| id.to_hex())
+            .collect()
+    }
+
     /// Becomes a member of the ledger an invite is to, and joins it.
     pub fn join(&self, code: String) -> Result<(), AppError> {
         let invite: rigatonn_node::Invite = code.parse()?;
@@ -825,7 +833,7 @@ impl RigatonnApp {
             return Err(failed("That ledger is here already."));
         }
         lock(&self.shared.book).add(invite.leader, invite.ledger)?;
-        lock(&self.shared.joining).insert(invite.ledger);
+        lock(&self.shared.joining).insert(invite.ledger, invite.leader);
         self.shared.set_status("Joining…");
         self.shared.cmd(net::Cmd::Join { invite })
     }
@@ -1586,6 +1594,9 @@ fn handle_node_events(events: mpsc::Receiver<net::Event>, shared: &Arc<Shared>) 
                     ));
                 }
                 drop(book);
+                if lock(&shared.joining).remove(&ledger).is_some() {
+                    shared.select(shared.library.get(&ledger), None);
+                }
                 if received > 0 {
                     shared.changed_entries(&ledger, false);
                 }
@@ -1599,15 +1610,17 @@ fn handle_node_events(events: mpsc::Receiver<net::Event>, shared: &Arc<Shared>) 
             }
             net::Event::PeerDisconnected(peer) => {
                 book().catalogs.remove(&peer);
+                lock(&shared.joining).retain(|_, from| *from != peer);
             }
             net::Event::Unreachable { peer, error } => {
                 book().problems.insert(peer, error);
+                lock(&shared.joining).retain(|_, from| *from != peer);
             }
             net::Event::Catalog { peer, catalog } => {
                 // only an invite makes this device a member, so what it's offered is joined
                 for ledger in &catalog.ledgers {
                     if !shared.library.contains(&ledger.id)
-                        && lock(&shared.joining).insert(ledger.id)
+                        && lock(&shared.joining).insert(ledger.id, peer).is_none()
                     {
                         let ledger = ledger.id;
                         if let Err(err) = shared.cmd(net::Cmd::Fetch { peer, ledger }) {
@@ -1673,15 +1686,12 @@ fn handle_node_events(events: mpsc::Receiver<net::Event>, shared: &Arc<Shared>) 
                     .and_then(|c| c.iter().find(|l| l.id == ledger))
                     .map(|l| l.name.clone())
                     .unwrap_or_else(|| ledger.short());
-                lock(&shared.joining).remove(&ledger);
                 match result {
-                    Ok(()) => {
-                        if shared.current().is_none() {
-                            shared.select(shared.library.get(&ledger), None);
-                        }
-                        shared.set_status(format!("Got {name}."));
+                    Ok(()) => shared.set_status(format!("Getting {name}'s entries…")),
+                    Err(err) => {
+                        lock(&shared.joining).remove(&ledger);
+                        shared.set_status(format!("Couldn't get {name}: {err}"))
                     }
-                    Err(err) => shared.set_status(format!("Couldn't get {name}: {err}")),
                 }
             }
             net::Event::Error(msg) => book().note(msg),

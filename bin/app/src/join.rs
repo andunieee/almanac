@@ -3,7 +3,7 @@
 
 use freya::prelude::*;
 
-use crate::{model::use_model, platform, scan::Scanner, theme::use_palette, widgets::*};
+use crate::{model::use_model, platform, scan::Scanner, theme::use_palette, use_nav, widgets::*};
 
 #[derive(PartialEq)]
 pub struct JoinScreen;
@@ -12,17 +12,17 @@ impl Component for JoinScreen {
     fn render(&self) -> impl IntoElement {
         let p = use_palette();
         let model = use_model();
+        let nav = use_nav();
         let mut invite = use_state(String::new);
         let mut scanning = use_state(platform::can_scan);
         let mut problem = use_state(|| None::<String>);
-        let mut joining = use_state(|| false);
         let join = {
             let model = model.clone();
             move |code: String| {
                 let failed = model.join(code.trim());
-                joining.set(failed.is_none());
-                if failed.is_some() {
-                    invite.set(code.trim().to_string());
+                match failed {
+                    None => nav.show_view(),
+                    Some(_) => invite.set(code.trim().to_string()),
                 }
                 problem.set(failed);
             }
@@ -69,7 +69,7 @@ impl Component for JoinScreen {
                 el.child(Field::new(invite).label("Invite".to_string()))
             })
             .maybe_child(failure(&p, problem.read().clone()))
-            .maybe(joining() && !status.is_empty(), |el| {
+            .maybe(!status.is_empty(), |el| {
                 el.child(small(status.clone(), p.text_muted))
             })
             .child(if scanning() {
