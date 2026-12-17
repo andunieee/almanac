@@ -1,11 +1,11 @@
-# rigatonn service
+# almanac service
 
-A hosted [Rigatonn](../../README.md) peer: it holds ledgers for many users and syncs them with their
+A hosted [Almanac](../../README.md) peer: it holds ledgers for many users and syncs them with their
 members over iroh, like any peer. Users sign up in a web dashboard, make ledgers (from a
 template, a copy of another of their ledgers' state module, or Rust they write), write their
 programs (state module, schema, views and reports) as the admin app does, with a model in a
 conversation beside the files, add entries, read states, publish views, and reach their ledgers
-with the Rigatonn server's HTTP API using API keys they scope. They pay for what they use, by the month.
+with the Almanac server's HTTP API using API keys they scope. They pay for what they use, by the month.
 
 | path          | what it is                                                                     |
 | ---           | ---                                                                            |
@@ -13,7 +13,7 @@ with the Rigatonn server's HTTP API using API keys they scope. They pay for what
 | `web`         | the landing page and dashboard (Leptos, client-side), embedded in the server   |
 | `templates`   | the state modules to start from, as plain Rust, compiled on demand                  |
 
-The parts it shares with `rigatonn_server` live in `lib/serve` (`rigatonn_serve`).
+The parts it shares with `almanac_server` live in `lib/serve` (`almanac_serve`).
 
 ## Running it
 
@@ -25,15 +25,15 @@ just service-web   # the pages, into bin/service/site, which the binary embeds
 just run-service   # on http://127.0.0.1:7400, with its data in ./data
 ```
 
-It's set up with environment variables (see `src/config.rs`): `RIGATONN_SERVICE_HOST`, `_PORT`,
+It's set up with environment variables (see `src/config.rs`): `ALMANAC_SERVICE_HOST`, `_PORT`,
 `_DATA_DIR`, `_PUBLIC_URL`, `_SDK`, `_OPEN_SIGNUP` and `_INVITES`. A model writes ledgers' programs
-with their users once one is set up: `RIGATONN_SERVICE_LLM_PROVIDER` (`anthropic`, `openai`…), `_LLM_API_KEY`
-and `_LLM_MODEL`. It reads how to from the skill in `skills/rigatonn-programs`, on GitHub, and
-it may read only that on the web, with GET, besides the addresses `RIGATONN_SERVICE_FETCH_ALLOW`
+with their users once one is set up: `ALMANAC_SERVICE_LLM_PROVIDER` (`anthropic`, `openai`…), `_LLM_API_KEY`
+and `_LLM_MODEL`. It reads how to from the skill in `skills/almanac-programs`, on GitHub, and
+it may read only that on the web, with GET, besides the addresses `ALMANAC_SERVICE_FETCH_ALLOW`
 names (comma-separated, each with what's under it: `https://docs.example.com/api/`).
 
 An account is a secret, which its user signs in with and which only its hash is kept of. They
-may sign in with Google too, once `RIGATONN_SERVICE_GOOGLE_CLIENT_ID` and
+may sign in with Google too, once `ALMANAC_SERVICE_GOOGLE_CLIENT_ID` and
 `_GOOGLE_CLIENT_SECRET` name an OAuth client (a web application in a Google Cloud project, whose
 redirect URI is `<public url>/app/auth/google/callback`): the first time makes an account, and a
 signed-in user may link one to theirs.
@@ -43,12 +43,12 @@ signed-in user may link one to theirs.
 The service is where ledgers start, not where they have to stay. A ledger's **Take it home**
 tab:
 
-- downloads its files, as `rigatonn_write::project` lays them out (`ledger.toml`, `rule.cel`,
-  `dictation.toml`, and its programs, as sources or built): the CLI pushes them (`rig push`) to
+- downloads its files, as `almanac_write::project` lays them out (`ledger.toml`, `rule.cel`,
+  `dictation.toml`, and its programs, as sources or built): the CLI pushes them (`alm push`) to
   found a ledger of the user's own elsewhere, or to change this one as its leader;
 - hands it over to a peer of the user's (a computer at home): it joins with an invite the
-  service makes (`rig join <invite>`), is offered the lead, and takes over with the CLI
-  (`rig take-over`, `rig sync`). It keeps the
+  service makes (`alm join <invite>`), is offered the lead, and takes over with the CLI
+  (`alm take-over`, `alm sync`). It keeps the
   same ledger, with all its entries, and its members follow it; the user deletes it from the
   service then, and stops paying for it.
 
@@ -62,12 +62,12 @@ all at once, for any client.
 
 ## What users pay for
 
-Prices are `RIGATONN_SERVICE_PRICE_<NAME>`, in US dollars (see `src/billing.rs`):
+Prices are `ALMANAC_SERVICE_PRICE_<NAME>`, in US dollars (see `src/billing.rs`):
 
 - `COMPUTE`: per billion fuel burned by their state modules (on every entry, however it arrived,
   replays included) and views;
 - `STATE` and `LOG`: per GB-month of states and of entries kept, measured every
-  `RIGATONN_SERVICE_METER_STORAGE_EVERY` seconds;
+  `ALMANAC_SERVICE_METER_STORAGE_EVERY` seconds;
 - `COMPILE`: per program compiled, by them, a model, or publishing;
 - `LLM_INPUT` and `LLM_OUTPUT`: per million tokens models read and write for them;
 - `FREE`: a credit off every month; `DEFAULT_LIMIT`: a new user's monthly limit.
@@ -78,7 +78,7 @@ Reading their ledgers stays free.
 ## Testing
 
 ```sh
-cargo test -p rigatonn_service
+cargo test -p almanac_service
 ```
 
 The template tests and the end-to-end test (`src/tests.rs`) need the SDK, and skip without it.

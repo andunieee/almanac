@@ -1,4 +1,4 @@
-//! A report's side (see [`rigatonn_common::report`] for the whole picture): the parameters it
+//! A report's side (see [`almanac_common::report`] for the whole picture): the parameters it
 //! takes, and a file made from their values, exported with [`report_app!`](crate::report_app):
 //!
 //! ```ignore
@@ -16,16 +16,16 @@
 //!     }
 //! }
 //!
-//! rigatonn_wasm_shared::report_app!(Totals);
+//! almanac_wasm_shared::report_app!(Totals);
 //! ```
 //!
 //! It reads the ledger's state through [`state_get`](crate::state_get), as state modules do, and
 //! entries through [`entries`].
 
-pub use rigatonn_common::report::{
+pub use almanac_common::report::{
     Choice, EntriesQuery, Param, ParamKind, Params, ReportFile, escape_html,
 };
-use rigatonn_common::{ROW_COUNT_BYTES, entry::Entry};
+use almanac_common::{ROW_COUNT_BYTES, entry::Entry};
 use serde::Serialize;
 use std::alloc::{Layout, dealloc};
 
@@ -107,7 +107,7 @@ pub unsafe fn run<R: Report>(ptr: *mut u8, len: usize) {
 #[macro_export]
 macro_rules! report_app {
     ($report:ty) => {
-        mod __rigatonn_report {
+        mod __almanac_report {
             use super::*;
 
             static LOGGER: $crate::logger::Logger = $crate::logger::Logger;

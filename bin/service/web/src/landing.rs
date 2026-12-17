@@ -12,7 +12,7 @@ pub fn Landing() -> impl IntoView {
     let info = move || info.get().and_then(Result::ok);
     view! {
         <header class="topbar">
-            <a class="brand" href="/">"rigatonn"<span>" hosted"</span></a>
+            <a class="brand" href="/">"almanac"<span>" hosted"</span></a>
             <nav>
                 <a href="#uses">"Use cases"</a>
                 <a href="#how">"How it works"</a>

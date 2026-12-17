@@ -1,5 +1,5 @@
 [package]
-name = "rigatonn"
+name = "almanac"
 version.workspace = true
 edition.workspace = true
 
@@ -13,7 +13,7 @@ wasmtime = "35.0.0"
 libmdbx = { version = "0.6", optional = true }
 redb = { version = "2", optional = true }
 anyhow = { workspace = true }
-rigatonn_common = { path = "../common", features = ["ids"] }
+almanac_common = { path = "../common", features = ["ids"] }
 rmp-serde = { workspace = true }
 rmpv = { workspace = true }
 thiserror = { workspace = true }

@@ -3,7 +3,7 @@
 //! unless the ledger's leader named it otherwise.
 
 use freya::prelude::*;
-use rigatonn_app_core::{NearbyView, PeerView, PeersView};
+use almanac_app_core::{NearbyView, PeerView, PeersView};
 
 use crate::{model::use_model, platform, theme::use_palette, widgets::*};
 
@@ -37,7 +37,7 @@ impl Component for PeersScreen {
             .maybe(vpn(), |el| {
                 el.child(small(
                     "A VPN carries this device's traffic, so peers on the local network can't \
-                     find it, nor it them. Let Rigatonn bypass the VPN (e.g. exclude it in the \
+                     find it, nor it them. Let Almanac bypass the VPN (e.g. exclude it in the \
                      VPN app) to find them; peers are still reached over the internet.",
                     p.text_muted,
                 ))
@@ -137,7 +137,7 @@ impl Component for Invite {
     fn render(&self) -> impl IntoElement {
         let p = use_palette();
         let model = use_model();
-        let mut invite = use_state(|| None::<rigatonn_app_core::InviteView>);
+        let mut invite = use_state(|| None::<almanac_app_core::InviteView>);
         let mut problem = use_state(|| None::<String>);
         let make = move |()| match model.invite() {
             Ok(made) => {

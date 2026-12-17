@@ -4,10 +4,10 @@ use crate::ledger::{self, Config, InvalidConfig, Lineage, Rule, SignedConfig};
 use crate::store::{ReadTxn, Row, Store, Table, WriteTxn};
 use crate::sync::{Key, KeySource};
 use log::{trace, warn};
-use rigatonn_common::entry::{Entry, EntryId, Hlc, PeerPrefix, StoredEntry, VERSION_KEY_LEN};
-use rigatonn_common::key::{self, KeyPart};
-use rigatonn_common::state::State;
-use rigatonn_common::{Opcode, rmp_json, value};
+use almanac_common::entry::{Entry, EntryId, Hlc, PeerPrefix, StoredEntry, VERSION_KEY_LEN};
+use almanac_common::key::{self, KeyPart};
+use almanac_common::state::State;
+use almanac_common::{Opcode, rmp_json, value};
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::io::Cursor;
 use std::ops::ControlFlow;
@@ -48,8 +48,6 @@ const META_FAILED: &[u8] = b"failed:";
 const META_HALTED: &[u8] = b"halted";
 /// the newest id made or seen here, which the clock that makes ids starts from
 const META_CLOCK: &[u8] = b"clock";
-/// the ledger's configs, as they were kept before lineages: big-endian version => a config
-const META_CONFIG: &[u8] = b"config:";
 /// the ledger's [`Lineage`], messagepack: its config, and the handovers that prove it's its
 /// leader's
 const META_LINEAGE: &[u8] = b"lineage";
@@ -648,7 +646,7 @@ fn compile_config(
 /// ends after it starts.
 fn check_time(id: EntryId, until: Option<u64>) -> Result<(), RunError> {
     match until {
-        Some(until) if !rigatonn_common::entry::valid_until(id.secs(), Some(until)) => {
+        Some(until) if !almanac_common::entry::valid_until(id.secs(), Some(until)) => {
             Err(RunError::EndsBeforeItStarts {
                 when: id.secs(),
                 until,
@@ -755,20 +753,13 @@ fn lower_dirty(dirty: &mut Option<Vec<u8>>, key: Vec<u8>) {
     }
 }
 
-/// The lineage stored, if there's a ledger. A ledger kept as every config it had, as before
-/// lineages, has none.
+/// The lineage stored, if there's a ledger.
 fn stored_lineage(db: &impl Store) -> Result<Option<Lineage>, RunError> {
     let txn = db.read()?;
-    if let Some(bytes) = txn.get(Table::Meta, META_LINEAGE)? {
-        return Ok(Some(rmp_serde::from_slice(&bytes)?));
+    match txn.get(Table::Meta, META_LINEAGE)? {
+        Some(bytes) => Ok(Some(rmp_serde::from_slice(&bytes)?)),
+        None => Ok(None),
     }
-    if !txn.scan(Table::Meta, META_CONFIG)?.is_empty() {
-        return Err(anyhow::anyhow!(
-            "the ledger was made before ledgers kept only their latest config: found it again"
-        )
-        .into());
-    }
-    Ok(None)
 }
 
 /// A version key with its version and id swapped: its key in `Entries` from its key in `Log`,

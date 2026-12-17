@@ -1,11 +1,11 @@
 [package]
-name = "rigatonn_admin"
+name = "almanac_admin"
 version.workspace = true
 edition.workspace = true
 description = "The desktop app that founds ledgers and leads them: their programs, written with a model, their members and leader, and the models their apps take dictation with"
 
 [[bin]]
-name = "rigatonn-admin"
+name = "almanac-admin"
 path = "src/main.rs"
 
 [dependencies]
@@ -18,14 +18,14 @@ futures-channel = "0.3"
 futures-util = "0.3"
 gethostname = "1"
 log = { workspace = true }
-rigatonn = { path = "../../lib/core", default-features = false, features = ["backend-redb"] }
+almanac = { path = "../../lib/core", default-features = false, features = ["backend-redb"] }
 # the app's look: its palette and widgets
-rigatonn_app = { path = "../app", default-features = false }
-rigatonn_common = { path = "../../lib/common" }
-rigatonn_llm = { path = "../../lib/llm" }
-rigatonn_node = { path = "../../lib/node" }
+almanac_app = { path = "../app", default-features = false }
+almanac_common = { path = "../../lib/common" }
+almanac_llm = { path = "../../lib/llm" }
+almanac_node = { path = "../../lib/node" }
 # the wasm SDK, which it builds and embeds (it needs the wasm32 target)
-rigatonn_write = { path = "../../lib/write", features = ["bundled-sdk"] }
+almanac_write = { path = "../../lib/write", features = ["bundled-sdk"] }
 serde_json = { workspace = true }
 tokio = { workspace = true }
 # highlights the programs' Rust in the editor

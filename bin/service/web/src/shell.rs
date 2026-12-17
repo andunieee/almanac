@@ -34,7 +34,7 @@ pub fn Shell(children: Children) -> impl IntoView {
     };
     view! {
         <header class="topbar">
-            <a class="brand" href="/app">"rigatonn"<span>" hosted"</span></a>
+            <a class="brand" href="/app">"almanac"<span>" hosted"</span></a>
             <nav>
                 <a href="/app" class:on=move || here("/app")>"Ledgers"</a>
                 <a href="/app/views" class:on=move || here("/app/views")>"Views"</a>

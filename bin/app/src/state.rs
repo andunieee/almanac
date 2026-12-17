@@ -4,8 +4,8 @@
 use std::{collections::HashMap, rc::Rc};
 
 use freya::prelude::*;
-use rigatonn_app_core::{PathKey, StateRead, hypereffect::Value};
-use rigatonn_common::schema::{dotted, parse_path};
+use almanac_app_core::{PathKey, StateRead, hypereffect::Value};
+use almanac_common::schema::{dotted, parse_path};
 
 use crate::{model::use_model, theme::use_palette, widgets::*};
 

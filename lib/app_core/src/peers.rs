@@ -3,8 +3,8 @@
 //! what's learned about them while running (what they offer, when they last synced) isn't.
 
 use iroh::PublicKey;
-use rigatonn::LedgerId;
-use rigatonn_node::net::{LedgerInfo, Source};
+use almanac::LedgerId;
+use almanac_node::net::{LedgerInfo, Source};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet, VecDeque},

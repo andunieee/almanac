@@ -1,5 +1,5 @@
 //! Reports: wasm modules that make files from what a ledger holds, given some parameters (see
-//! `rigatonn::ReportHost`), served at an address of a server's choosing: the parameters come
+//! `almanac::ReportHost`), served at an address of a server's choosing: the parameters come
 //! from the query string (those its admin set are fixed), a form asks for those that are
 //! required and missing, and the file is the response. Also the built-in query report's JSON.
 //! Who may open a report is the server's business; the helpers below are what it needs to tell:
@@ -7,14 +7,14 @@
 
 use base64::Engine as _;
 use hmac::{Hmac, Mac};
-use rigatonn::{LedgerId, MdbxStore, ReportError, ReportHost, ReportModule};
-use rigatonn_common::{
+use almanac::{LedgerId, MdbxStore, ReportError, ReportHost, ReportModule};
+use almanac_common::{
     entry::entry_to_json,
     report::{EntriesQuery as ReportEntries, Params, ReportFile, form_page},
 };
-use rigatonn_node::reports::LedgerSource;
-pub use rigatonn_node::reports::entries;
-use rigatonn_node::{Ledger, Library};
+use almanac_node::reports::LedgerSource;
+pub use almanac_node::reports::entries;
+use almanac_node::{Ledger, Library};
 use sha2::Sha256;
 use std::{
     collections::{BTreeMap, HashMap},
@@ -57,7 +57,7 @@ impl Reports {
     /// Checks `wasm` is a report, and keeps it. Returns its hash, which reports name it by.
     pub fn add(&self, wasm: &[u8]) -> Result<String, String> {
         let module = self.host.compile(wasm).map_err(|e| e.to_string())?;
-        let hash = rigatonn::ModuleHash::of(wasm).to_hex();
+        let hash = almanac::ModuleHash::of(wasm).to_hex();
         std::fs::write(self.dir.join(format!("{hash}.wasm")), wasm).map_err(|e| e.to_string())?;
         self.compiled.lock().unwrap().insert(hash.clone(), module);
         Ok(hash)
@@ -252,7 +252,7 @@ pub fn with_link(
 /// What a report's link keeps its token in: the report's id must be made of what cookies' names
 /// may have.
 fn link_cookie(report: &str) -> String {
-    format!("rigatonn_link_{report}")
+    format!("almanac_link_{report}")
 }
 
 const LINK_PAGE: &str = r#"<!doctype html>
@@ -295,7 +295,7 @@ type HmacSha256 = Hmac<Sha256>;
 fn mac(payload: &str, secret: &str) -> String {
     let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).expect("any key length works");
     mac.update(payload.as_bytes());
-    rigatonn_common::entry::to_hex(&mac.finalize().into_bytes())
+    almanac_common::entry::to_hex(&mac.finalize().into_bytes())
 }
 
 /// What a cookie keeping `user` signed in until `until` (unix seconds) holds:
@@ -313,7 +313,7 @@ pub fn cookie_user(headers: &HeaderMap, name: &str, secret: &str) -> Option<Stri
         return None;
     }
     let (user, until) = payload.split_once('.')?;
-    if until.parse::<u64>().ok()? < rigatonn::now_secs() {
+    if until.parse::<u64>().ok()? < almanac::now_secs() {
         return None;
     }
     let user = base64::engine::general_purpose::URL_SAFE_NO_PAD
@@ -336,7 +336,7 @@ pub fn basic_auth(headers: &HeaderMap) -> Option<(String, String)> {
 
 /// The pairs of a query string, decoded.
 pub fn url_decode_pairs(query: &str) -> Vec<(String, String)> {
-    rigatonn_common::report::query_pairs(query)
+    almanac_common::report::query_pairs(query)
 }
 
 /// The JSON the built-in query report's page reads, under its address: `api/ledgers` (those
@@ -430,7 +430,7 @@ mod tests {
     #[test]
     fn cookies_are_signed_and_expire() {
         let name = "session";
-        let cookie = sign_cookie("ana", rigatonn::now_secs() + 60, "secret");
+        let cookie = sign_cookie("ana", almanac::now_secs() + 60, "secret");
         let mut headers = HeaderMap::new();
         headers.insert(
             header::COOKIE,
@@ -441,7 +441,7 @@ mod tests {
             Some("ana")
         );
         assert_eq!(cookie_user(&headers, name, "another secret"), None);
-        let stale = sign_cookie("ana", rigatonn::now_secs() - 1, "secret");
+        let stale = sign_cookie("ana", almanac::now_secs() - 1, "secret");
         headers.insert(header::COOKIE, format!("{name}={stale}").parse().unwrap());
         assert_eq!(cookie_user(&headers, name, "secret"), None);
     }
@@ -460,12 +460,12 @@ mod tests {
         assert_eq!(page.status(), StatusCode::UNAUTHORIZED);
         let page = axum::body::to_bytes(page.into_body(), 1 << 20).await;
         let page = String::from_utf8(page.unwrap().to_vec()).unwrap();
-        assert!(page.contains("\"rigatonn_link_sales=\" + token"));
+        assert!(page.contains("\"almanac_link_sales=\" + token"));
         assert!(page.contains("Path=/v/sales; Max-Age=604800"));
 
-        assert!(with("other=1; rigatonn_link_sales=c0ffee").is_ok());
-        assert!(with("rigatonn_link_sales=c0ffef").is_err());
-        assert!(with("rigatonn_link_sales2=c0ffee").is_err());
-        assert!(with("rigatonn_link_salesrigatonn=c0ffee").is_err());
+        assert!(with("other=1; almanac_link_sales=c0ffee").is_ok());
+        assert!(with("almanac_link_sales=c0ffef").is_err());
+        assert!(with("almanac_link_sales2=c0ffee").is_err());
+        assert!(with("almanac_link_salesalmanac=c0ffee").is_err());
     }
 }

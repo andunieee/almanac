@@ -1,5 +1,5 @@
 [package]
-name = "rigatonn_entries"
+name = "almanac_entries"
 version.workspace = true
 edition.workspace = true
 description = "A desktop app to look at, add and edit a ledger's entries, as a node of it"
@@ -15,9 +15,9 @@ dirs = "6"
 iroh = "1.3"
 rmpv = "1.3"
 serde_json = "1"
-rigatonn = { path = "../../lib/core", default-features = false, features = ["backend-redb"] }
-rigatonn_common = { path = "../../lib/common" }
-rigatonn_node = { path = "../../lib/node" }
+almanac = { path = "../../lib/core", default-features = false, features = ["backend-redb"] }
+almanac_common = { path = "../../lib/common" }
+almanac_node = { path = "../../lib/node" }
 
 [dev-dependencies]
 egui_kittest = { version = "0.38", features = ["eframe", "wgpu"] }

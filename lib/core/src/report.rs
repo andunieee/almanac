@@ -1,5 +1,5 @@
 //! Reports: wasm modules that make files from what a ledger holds, given some parameters (see
-//! [`rigatonn_common::report`] for what they export and exchange with the host). They read, and
+//! [`almanac_common::report`] for what they export and exchange with the host). They read, and
 //! never change: the ledger's state, and entries.
 //!
 //! A [`ReportHost`] compiles reports and runs them; what they read comes from a [`ReportSource`],
@@ -8,8 +8,8 @@
 
 use crate::run::{RunError, give_guest, give_rows, guest_bytes};
 use crate::store::Row;
-use rigatonn_common::entry::Entry;
-use rigatonn_common::report::{
+use almanac_common::entry::Entry;
+use almanac_common::report::{
     EntriesQuery, PARAMS_EXPORT, Param, Params, REPORT_EXPORT, ReportFile,
 };
 use serde::de::DeserializeOwned;

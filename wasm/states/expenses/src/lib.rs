@@ -3,10 +3,10 @@
 //! category and by who paid, for numbers that don't need going through them. Its views are the
 //! `expense_report` and `expense_stats` view examples.
 
-use rigatonn_common::{key::KeyPart, key_path, value};
+use almanac_common::{key::KeyPart, key_path, value};
 use rmpv::Value;
 
-use rigatonn_wasm_shared::{
+use almanac_wasm_shared::{
     StateError,
     state::{Entry, Stop},
     state_app, state_get, state_incr, state_push, state_set,

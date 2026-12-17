@@ -1,5 +1,5 @@
 [package]
-name = "rigatonn_node"
+name = "almanac_node"
 version.workspace = true
 edition.workspace = true
 
@@ -18,8 +18,8 @@ iroh-mdns-address-lookup = "0.6"
 iroh-ble-transport = { version = "0.5.1-beta.7", optional = true }
 n0-future = "0.3"
 n0-watcher = "1"
-rigatonn = { path = "../core", default-features = false }
-rigatonn_common = { path = "../common" }
+almanac = { path = "../core", default-features = false }
+almanac_common = { path = "../common" }
 rmp-serde = { workspace = true }
 serde_bytes = "0.11"
 tokio = { workspace = true }
@@ -28,6 +28,6 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]
-rigatonn = { path = "../core", default-features = false, features = ["backend-redb"] }
+almanac = { path = "../core", default-features = false, features = ["backend-redb"] }
 rmpv = { workspace = true }
 tempfile = "3"

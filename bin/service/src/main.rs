@@ -1,7 +1,7 @@
-//! A hosted Rigatonn peer: it holds ledgers for many users, syncing them with their members
+//! A hosted Almanac peer: it holds ledgers for many users, syncing them with their members
 //! over iroh as any peer does. Its users make ledgers in a web dashboard (from templates, copies
 //! of their state modules, or their own source), write their programs there with a model (see
-//! `programs`), publish views of them, and reach them with the Rigatonn server's HTTP API, with
+//! `programs`), publish views of them, and reach them with the Almanac server's HTTP API, with
 //! their own keys. They pay for what their state modules and views burn, what their ledgers keep,
 //! and what models write for them (see `billing`), up to a limit they set.
 
@@ -10,9 +10,9 @@ use axum::{
     extract::DefaultBodyLimit,
     routing::{get, post, put},
 };
-use rigatonn::MdbxStore;
-use rigatonn_node::{Library, net};
-use rigatonn_serve::{ledgers::Peer, llm::Client, reports::Reports as Views, write::fetch::Fetch};
+use almanac::MdbxStore;
+use almanac_node::{Library, net};
+use almanac_serve::{ledgers::Peer, llm::Client, reports::Reports as Views, write::fetch::Fetch};
 use std::{net::SocketAddr, sync::Arc};
 
 mod api;
@@ -42,7 +42,7 @@ async fn main() -> anyhow::Result<()> {
     meter::spawn(state.clone());
     if state.config.provider().is_none() {
         println!(
-            "no model set up (RIGATONN_SERVICE_LLM_PROVIDER): models won't write state modules or views"
+            "no model set up (ALMANAC_SERVICE_LLM_PROVIDER): models won't write state modules or views"
         );
     }
     println!("iroh node id: {}", state.peer.node.node_id);
@@ -83,8 +83,8 @@ fn start(config: config::Config) -> anyhow::Result<Arc<AppState>> {
             name: config.name.clone(),
         },
         views: Arc::new(Views::new(&data_dir.join("views"))?),
-        llm: Arc::new(Client::new("rigatonn-service")),
-        fetch: Fetch::new("rigatonn-service", config.reach()?),
+        llm: Arc::new(Client::new("almanac-service")),
+        fetch: Fetch::new("almanac-service", config.reach()?),
         http: google::http_client(),
         programs: programs::Programs::new(data_dir.join("drafts")),
         modules_dir,

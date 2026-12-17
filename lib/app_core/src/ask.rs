@@ -9,8 +9,8 @@ use hypereffect::{
     Log, RendererMessage, Value,
     client::{Client as Canvas, ResolvedTree},
 };
-use rigatonn_common::{entry::entry_to_json, report::EntriesQuery};
-use rigatonn_llm::{
+use almanac_common::{entry::entry_to_json, report::EntriesQuery};
+use almanac_llm::{
     Call, Client, Provider, Tool, Turn,
     agent::{Event, Stop, Tools, arguments, converse},
 };
@@ -88,7 +88,7 @@ impl Ask {
             .replace("{{NOW}}", &now.to_string());
         let number = ASKS.fetch_add(1, Ordering::Relaxed);
         Arc::new(Ask {
-            id: format!("ask-{}-{number}", rigatonn::now_secs()),
+            id: format!("ask-{}-{number}", almanac::now_secs()),
             ledger,
             provider,
             llm,
@@ -298,7 +298,7 @@ impl Ask {
                     limit: Some(args.limit.unwrap_or(50).min(500) as usize),
                     kinds: args.kinds.unwrap_or_default(),
                 };
-                let entries = rigatonn_node::reports::entries(&self.ledger, &query)
+                let entries = almanac_node::reports::entries(&self.ledger, &query)
                     .map_err(|e| e.to_string())?;
                 let json: Vec<_> = entries.into_iter().map(entry_to_json).collect();
                 Ok(serde_json::to_string_pretty(&json).unwrap_or_default())

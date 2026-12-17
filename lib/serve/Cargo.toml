@@ -1,8 +1,8 @@
 [package]
-name = "rigatonn_serve"
+name = "almanac_serve"
 version.workspace = true
 edition.workspace = true
-description = "What a server peer serves, for servers to share: the HTTP API's ledger operations, views and who may open them, and (from rigatonn_write) models writing modules"
+description = "What a server peer serves, for servers to share: the HTTP API's ledger operations, views and who may open them, and (from almanac_write) models writing modules"
 
 [dependencies]
 anyhow = { workspace = true }
@@ -10,11 +10,11 @@ axum = "0.8"
 base64 = "0.22"
 hmac = "0.12"
 rand = "0.8"
-rigatonn = { path = "../core" }
-rigatonn_common = { path = "../common" }
-rigatonn_llm = { path = "../llm" }
-rigatonn_node = { path = "../node" }
-rigatonn_write = { path = "../write" }
+almanac = { path = "../core" }
+almanac_common = { path = "../common" }
+almanac_llm = { path = "../llm" }
+almanac_node = { path = "../node" }
+almanac_write = { path = "../write" }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 sha2 = "0.10"

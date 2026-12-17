@@ -1,8 +1,8 @@
 //! The counter example's view: the count, and buttons that ask for `increase` and `decrease`
 //! entries by the amount typed.
 
-use rigatonn_common::{key::KeyPart, key_path};
-use rigatonn_wasm_shared::{
+use almanac_common::{key::KeyPart, key_path};
+use almanac_wasm_shared::{
     state_get,
     view::{
         Action, EntryOutcome, EntryRequest, EntryResult, EntryValues, Handler, Map, Outbox, Value,

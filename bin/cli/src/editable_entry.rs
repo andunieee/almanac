@@ -1,4 +1,4 @@
-use rigatonn_common::{entry::Entry, rmp_json};
+use almanac_common::{entry::Entry, rmp_json};
 
 use std::collections::{HashMap, HashSet};
 

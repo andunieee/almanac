@@ -7,6 +7,6 @@ edition.workspace = true
 crate-type = ["cdylib"]
 
 [dependencies]
-rigatonn_common = { path = "../../../lib/common" }
-rigatonn_wasm_shared = { path = "../../sdk" }
+almanac_common = { path = "../../../lib/common" }
+almanac_wasm_shared = { path = "../../sdk" }
 serde = { workspace = true }

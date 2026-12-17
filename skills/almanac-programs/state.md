@@ -4,8 +4,8 @@ It reads every entry, in the order the events happened, and builds the ledger's 
 It must be deterministic: no clock, no randomness, nothing but the entry and the state.
 
 ```rust
-use rigatonn_common::{key::KeyPart, key_path};
-use rigatonn_wasm_shared::{
+use almanac_common::{key::KeyPart, key_path};
+use almanac_wasm_shared::{
     state::{Entry, Stop},
     state_app, state_get, state_incr, state_push, state_set,
 };

@@ -57,7 +57,7 @@ pub struct Fetch {
 }
 
 impl Fetch {
-    /// Fetching as `agent` (e.g. `rigatonn-service`), where `reach` lets it, redirects too.
+    /// Fetching as `agent` (e.g. `almanac-service`), where `reach` lets it, redirects too.
     pub fn new(agent: &str, reach: Reach) -> Fetch {
         let reach = Arc::new(reach);
         let policy = {
@@ -235,21 +235,21 @@ mod tests {
 
     #[test]
     fn reach_under_keeps_to_its_directories() {
-        let base = Url::parse("https://raw.example.com/rigatonn/skills/").unwrap();
+        let base = Url::parse("https://raw.example.com/almanac/skills/").unwrap();
         let reach = Reach::Under(vec![base]);
         let allows = |url: &str| reach.allows(&Url::parse(url).unwrap());
-        assert!(allows("https://raw.example.com/rigatonn/skills/SKILL.md"));
-        assert!(allows("https://raw.example.com/rigatonn/skills/a/b.md"));
+        assert!(allows("https://raw.example.com/almanac/skills/SKILL.md"));
+        assert!(allows("https://raw.example.com/almanac/skills/a/b.md"));
         assert!(!allows(
-            "https://raw.example.com/rigatonn/skills/../secrets"
+            "https://raw.example.com/almanac/skills/../secrets"
         ));
-        assert!(!allows("https://raw.example.com/rigatonn/skillsx"));
-        assert!(!allows("http://raw.example.com/rigatonn/skills/SKILL.md"));
+        assert!(!allows("https://raw.example.com/almanac/skillsx"));
+        assert!(!allows("http://raw.example.com/almanac/skills/SKILL.md"));
         assert!(!allows(
-            "https://raw.example.com.evil/rigatonn/skills/SKILL.md"
+            "https://raw.example.com.evil/almanac/skills/SKILL.md"
         ));
         assert!(!allows(
-            "https://raw.example.com:444/rigatonn/skills/SKILL.md"
+            "https://raw.example.com:444/almanac/skills/SKILL.md"
         ));
         assert!(Reach::Anywhere.allows(&Url::parse("http://localhost:7400/x").unwrap()));
         assert!(!Reach::Anywhere.allows(&Url::parse("file:///etc/passwd").unwrap()));

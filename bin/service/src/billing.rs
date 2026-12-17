@@ -67,7 +67,7 @@ const MEGA: f64 = 1e6;
 /// an average month: 365.25 / 12 days
 pub const MONTH_SECS: f64 = 2_629_800.0;
 
-/// What it charges, in US dollars. Read from `RIGATONN_SERVICE_PRICE_<NAME>`.
+/// What it charges, in US dollars. Read from `ALMANAC_SERVICE_PRICE_<NAME>`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Prices {
     /// per billion units of fuel, of state modules, views and tries alike

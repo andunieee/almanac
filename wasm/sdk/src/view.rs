@@ -17,7 +17,7 @@
 //!     }
 //! }
 //!
-//! rigatonn_wasm_shared::view_app!(CounterView);
+//! almanac_wasm_shared::view_app!(CounterView);
 //! ```
 //!
 //! The handlers can read the state but not change it; to change it, they ask for entries with
@@ -26,7 +26,7 @@
 pub use hypereffect::{
     Action, Element, Handler, Map, Outbox, ServerMessage, Value, cel, json, ui::*,
 };
-pub use rigatonn_common::view::{EntryOutcome, EntryRequest, EntryResult, EntryValues};
+pub use almanac_common::view::{EntryOutcome, EntryRequest, EntryResult, EntryValues};
 
 /// A view, for one session with a renderer. A new one is made (with [`Default`]) for
 /// every hello.
@@ -96,7 +96,7 @@ pub unsafe fn take<T: serde::de::DeserializeOwned>(ptr: *mut u8, len: usize) -> 
 #[macro_export]
 macro_rules! view_app {
     ($view:ty) => {
-        mod __rigatonn_view {
+        mod __almanac_view {
             use super::*;
             use $crate::view::{Outbox, View, flush, take};
 

@@ -18,12 +18,12 @@ use axum::{
     response::{IntoResponse, Redirect, Response},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use rigatonn_common::entry::{from_hex, to_hex};
-use rigatonn_serve::{ApiError, random_hex, reports::cookie, same};
+use almanac_common::entry::{from_hex, to_hex};
+use almanac_serve::{ApiError, random_hex, reports::cookie, same};
 use serde::Deserialize;
 use std::{sync::Arc, time::Duration};
 
-const COOKIE: &str = "rigatonn_service_google";
+const COOKIE: &str = "almanac_service_google";
 const COOKIE_PATH: &str = "/app/auth/google";
 /// how long one has to choose an account at Google, in seconds
 const COOKIE_SECS: u64 = 600;
@@ -218,7 +218,7 @@ pub fn http_client() -> reqwest::Client {
         .with_no_client_auth();
     reqwest::Client::builder()
         .timeout(Duration::from_secs(20))
-        .user_agent(concat!("rigatonn-service/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("almanac-service/", env!("CARGO_PKG_VERSION")))
         .tls_backend_preconfigured(tls)
         .build()
         .expect("the http client builds")
@@ -274,7 +274,7 @@ async fn account(state: &AppState, code: &str) -> Result<Account, ApiError> {
         .json()
         .await
         .map_err(|e| ApiError::internal(format!("Google answered oddly: {e}")))?;
-    claims(&tokens.id_token, client_id, rigatonn::now_secs())
+    claims(&tokens.id_token, client_id, almanac::now_secs())
 }
 
 /// The account an ID token names, if it's for this service, current, and its email checked.

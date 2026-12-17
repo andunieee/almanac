@@ -19,17 +19,17 @@
 //! state module takes them) once the handler returns. A session is one long-lived instance, so the
 //! view can keep view state (a cart, the selected tab) in its memory between calls.
 //!
-//! The ledger's schema (see [`rigatonn_common::schema`], [`crate::Config::schema`]) runs in a
+//! The ledger's schema (see [`almanac_common::schema`], [`crate::Config::schema`]) runs in a
 //! session of its own, from [`RunEnvironment::schema_session`], in the same way.
 
 use crate::run::{Compiled, RunEnvironment, RunError, give_rows, guest_bytes, stored_state};
 use crate::store::Store;
 use hypereffect::{Action, LineBuffer, Map, ServerMessage, Value};
-use rigatonn_common::rmp_json;
-use rigatonn_common::schema::{
+use almanac_common::rmp_json;
+use almanac_common::schema::{
     self, EntrySchema, LabelRequest, StateLabelRequest, SuggestRequest, Suggestion,
 };
-use rigatonn_common::view::{EntryOutcome, EntryRequest, EntryResult, EntryValues};
+use almanac_common::view::{EntryOutcome, EntryRequest, EntryResult, EntryValues};
 use std::sync::Arc;
 use wasmtime::{Caller, Instance, Linker, StoreLimits, StoreLimitsBuilder};
 
@@ -242,14 +242,14 @@ impl<S: Store + 'static> ViewSession<S> {
     }
 
     /// What to call each value, as the schema names them (see
-    /// [`rigatonn_common::schema::LabelRequest`]): none for those it doesn't, or for all if it
+    /// [`almanac_common::schema::LabelRequest`]): none for those it doesn't, or for all if it
     /// names none.
     pub fn labels(&mut self, requests: &[LabelRequest]) -> Result<Vec<Option<String>>, ViewError> {
         self.call_labels(schema::LABEL_EXPORT, requests)
     }
 
     /// What to call each value in the state, as the schema names them (see
-    /// [`rigatonn_common::schema::StateLabelRequest`]), like [`Self::labels`].
+    /// [`almanac_common::schema::StateLabelRequest`]), like [`Self::labels`].
     pub fn state_labels(
         &mut self,
         requests: &[StateLabelRequest],

@@ -1,5 +1,5 @@
 [package]
-name = "rigatonn_llm"
+name = "almanac_llm"
 version.workspace = true
 edition.workspace = true
 description = "The models the server's assistant and the app's dictation use: providers, and one request with tools"
@@ -12,7 +12,7 @@ serde_json = { workspace = true }
 reqwest = { version = "0.13", default-features = false, features = ["json", "multipart", "rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 webpki-roots = "1"
-rigatonn_common = { path = "../common" }
+almanac_common = { path = "../common" }
 getrandom = "0.3"
 tokio = { workspace = true }
 

@@ -1,12 +1,12 @@
 //! Where the state modules of new ledgers (and new builds of state modules) come from, with their
 //! forms when they have some: a template, the state module of one of the user's ledgers, or source
-//! they wrote, compiled here (see `rigatonn_serve::compile`). Compiled modules are kept by the hash
+//! they wrote, compiled here (see `almanac_serve::compile`). Compiled modules are kept by the hash
 //! of their source, so a source is only ever compiled once; the sources are kept by module, for
 //! their user to change them later.
 
 use crate::{auth::Caller, billing::Metric, state::AppState};
-use rigatonn::ModuleHash;
-use rigatonn_serve::{ApiError, compile};
+use almanac::ModuleHash;
+use almanac_serve::{ApiError, compile};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -194,7 +194,7 @@ pub async fn compiled(
     caller: &Caller,
     source: &str,
 ) -> Result<Vec<u8>, ApiError> {
-    let digest = rigatonn_common::entry::to_hex(&Sha256::digest(source.as_bytes()));
+    let digest = almanac_common::entry::to_hex(&Sha256::digest(source.as_bytes()));
     let cached = state.modules_dir.join(format!("{digest}.wasm"));
     let wasm = match std::fs::read(&cached) {
         Ok(wasm) => wasm,
@@ -236,7 +236,7 @@ pub fn keep_source(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rigatonn_serve::states::{TryEntry, try_entries};
+    use almanac_serve::states::{TryEntry, try_entries};
     use serde_json::{Value, json};
 
     #[test]
@@ -291,7 +291,7 @@ mod tests {
                 json!({
                     "balances": {"ana": 366, "bo": -233, "cy": -133},
                     "categories": {"food": 900, "other": 100},
-                    "months": {(crate::billing::month_of(rigatonn::now_secs())): 1000},
+                    "months": {(crate::billing::month_of(almanac::now_secs())): 1000},
                     "paid": {"ana": 900, "bo": 100},
                     "people": ["ana", "bo", "cy"],
                     "total": 1000,

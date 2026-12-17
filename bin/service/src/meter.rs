@@ -10,7 +10,7 @@
 //! Views' fuel and models' tokens are counted where they're spent (see `views` and `programs`).
 
 use crate::{billing::Metric, state::AppState};
-use rigatonn::{LedgerId, MdbxStore, table_sizes};
+use almanac::{LedgerId, MdbxStore, table_sizes};
 use std::{
     collections::HashMap,
     sync::{
@@ -101,7 +101,7 @@ pub fn measure_storage(state: &AppState) {
         let Ok(sizes) = table_sizes(&*db) else {
             continue;
         };
-        let Ok(seconds) = state.db.sampled(&id, rigatonn::now_secs()) else {
+        let Ok(seconds) = state.db.sampled(&id, almanac::now_secs()) else {
             continue;
         };
         let seconds = seconds as i64;

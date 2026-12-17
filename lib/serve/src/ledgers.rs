@@ -4,15 +4,15 @@
 //! their configs changed.
 
 use crate::ApiError;
-use rigatonn::{
+use almanac::{
     ApplyReport, LedgerId, MdbxStore, Member, Modules, Query as EntriesQuery, Role, Rule,
     RunEnvironment, RunError,
 };
-use rigatonn_common::{
+use almanac_common::{
     entry::{EntryId, EntryOutput, entry_to_json, from_hex, to_hex},
     rmp_json,
 };
-use rigatonn_node::{Ledger, Library, net};
+use almanac_node::{Ledger, Library, net};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -270,7 +270,7 @@ impl Peer {
     /// Becomes a member of the ledger an invite is to, and joins it. It's here once the node
     /// says so.
     pub fn join(&self, invite: &str) -> Result<LedgerId, ApiError> {
-        let invite: rigatonn_node::Invite = invite
+        let invite: almanac_node::Invite = invite
             .parse()
             .map_err(|e: anyhow::Error| ApiError::bad_request(e.to_string()))?;
         let ledger = invite.ledger;

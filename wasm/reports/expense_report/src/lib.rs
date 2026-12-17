@@ -8,8 +8,8 @@
 
 mod pdf;
 
-use rigatonn_common::{key::KeyPart, key_path, value};
-use rigatonn_wasm_shared::{
+use almanac_common::{key::KeyPart, key_path, value};
+use almanac_wasm_shared::{
     StateError,
     report::{Param, Params, Report, ReportFile},
     report_app, state_get,

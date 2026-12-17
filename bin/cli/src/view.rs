@@ -4,7 +4,7 @@ use crate::text_view;
 use anyhow::{anyhow, bail};
 use hypereffect::client::Client;
 use hypereffect::{Map, RendererMessage};
-use rigatonn::{RunEnvironment, Store, ViewOutput, ViewSession};
+use almanac::{RunEnvironment, Store, ViewOutput, ViewSession};
 use std::io::{BufRead, Write};
 
 const HELP: &str = "commands:

@@ -1,8 +1,8 @@
 //! Entries as lines of text: `kind / key=value key=value`, values being JSON (strings quoted,
-//! numbers and the rest as they are). Entries keep their values as rigatonn does, as `rmpv`
+//! numbers and the rest as they are). Entries keep their values as almanac does, as `rmpv`
 //! values, and JSON is only how they're written and typed.
 
-use rigatonn_common::rmp_json::{json_value_to_rmp_value as from_json, rmp_value_to_json_value};
+use almanac_common::rmp_json::{json_value_to_rmp_value as from_json, rmp_value_to_json_value};
 use rmpv::Value;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -349,7 +349,7 @@ mod tests {
     }
 
     #[test]
-    fn rigatonn_values() {
+    fn almanac_values() {
         let e = Entry::from_values("k", &[("n".into(), 5.into()), ("s".into(), "x".into())]);
         assert_eq!(e.get("n"), Some(&v(json!(5))));
         assert_eq!(Entry::from_values("k", &e.values()), e);

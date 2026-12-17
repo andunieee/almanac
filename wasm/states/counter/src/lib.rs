@@ -1,8 +1,8 @@
 //! A counter: `increase` and `decrease` entries change it by their `amount`, 1 if they have
 //! none. Its view is the `counter` view example.
 
-use rigatonn_common::{entry::FromValue, key::KeyPart, key_path};
-use rigatonn_wasm_shared::{
+use almanac_common::{entry::FromValue, key::KeyPart, key_path};
+use almanac_wasm_shared::{
     state::{Entry, Stop},
     state_app, state_decr, state_incr,
 };

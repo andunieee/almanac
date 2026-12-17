@@ -7,8 +7,8 @@ use axum::{
     response::{Html, IntoResponse, Redirect, Response},
 };
 use maud::{DOCTYPE, html};
-use rigatonn_common::entry::to_hex;
-use rigatonn_serve::ApiError;
+use almanac_common::entry::to_hex;
+use almanac_serve::ApiError;
 use std::sync::Arc;
 
 pub(crate) async fn index(
@@ -22,11 +22,11 @@ pub(crate) async fn index(
             head {
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
-                title { "rigatonn" }
+                title { "almanac" }
                 style { "body { font-family: monospace; max-width: 72ch; margin: 2em auto; padding: 0 1em; overflow-wrap: anywhere; }" }
             }
             body {
-                h1 { "rigatonn server" }
+                h1 { "almanac server" }
                 p { "node id" br; (state.peer.node.node_id) }
                 p { "ticket" br; (state.peer.node.ticket()) }
                 p { "ledgers" }
@@ -47,8 +47,8 @@ pub(crate) async fn index(
                         li { "none" }
                     }
                 }
-                p { "This server is a peer like the Rigatonn apps: add it in the app by its ticket, and a ledger's leader makes it a member to have it sync the ledger." }
-                p { "Its admins set it up in its dashboard: at " a href="/admin" { "/admin" } " in a web browser, or in any hyperb renderer at " code { "hyperb://<this host>:" (state.admin_port) } ". The reports they publish are at " code { "/v/<report>" } "." }
+                p { "This server is a peer like the Almanac apps: add it in the app by its ticket, and a ledger's leader makes it a member to have it sync the ledger." }
+                p { "Its admins set it up in its dashboard: at " a href="/admin" { "/admin" } " in a web browser, or in any hyperb renderer at " code { "hyperb://<this host>:" (state.admin_port) } ". The reports they publish are at " code { "/r/<report>" } "." }
                 p { "HTTP API, with the header " code { "Authorization: Bearer <an API key>" } " (the dashboard makes them, and " (data_dir) "/server.json keeps them):" }
                 ul {
                     li { code { "GET /api/node" } ": its id and ticket" }

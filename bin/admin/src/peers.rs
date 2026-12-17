@@ -2,7 +2,7 @@
 //! with an invite it made. It finds peers on the local network too.
 
 use freya::prelude::*;
-use rigatonn_app::{theme::use_palette, widgets::*};
+use almanac_app::{theme::use_palette, widgets::*};
 
 use crate::model::use_model;
 

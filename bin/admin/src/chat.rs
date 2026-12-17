@@ -3,7 +3,7 @@
 //! model it works with.
 
 use freya::prelude::*;
-use rigatonn_app::{theme::use_palette, widgets::*};
+use almanac_app::{theme::use_palette, widgets::*};
 
 use crate::{
     admin::{AiView, LedgerView, LineKind},

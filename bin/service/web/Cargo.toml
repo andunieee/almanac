@@ -1,5 +1,5 @@
 [package]
-name = "rigatonn_service_web"
+name = "almanac_service_web"
 version = "0.1.0"
 edition = "2024"
 description = "The service's pages: its landing page and the dashboard, a leptos app built to wasm by `just service-web`"

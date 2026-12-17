@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use freya::prelude::*;
 use freya_testing::{TestingNode, TestingRunner};
-use rigatonn_app::Options;
-use rigatonn_app_core::testing;
+use almanac_app::Options;
+use almanac_app_core::testing;
 
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -90,7 +90,7 @@ fn counts_through_rust() {
         name: Some("Desk".into()),
     };
     let (mut test, _) = TestingRunner::new(
-        rigatonn_app::app,
+        almanac_app::app,
         (720., 1400.).into(),
         move |runner| runner.provide_root_context(move || options.clone()),
         1.,

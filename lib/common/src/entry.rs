@@ -278,7 +278,7 @@ impl Entry {
     /// which keeps it from being copied into another.
     pub fn signed_bytes(&self, ledger: &[u8; 32]) -> Vec<u8> {
         rmp_serde::to_vec(&(
-            "rigatonn version",
+            "almanac version",
             serde_bytes::Bytes::new(ledger),
             self.id,
             self.until,

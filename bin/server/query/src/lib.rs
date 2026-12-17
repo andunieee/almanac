@@ -1,6 +1,6 @@
-//! The server's built-in query view: pick a ledger, then read its state at a path, or
-//! the entries, filtered by kind and time. It reads the JSON the server serves under the view's
-//! own address (`<view>/api/…`), and shows it as a tree to unfold.
+//! The server's built-in query report: pick a ledger, then read its state at a path, or
+//! the entries, filtered by kind and time. It reads the JSON the server serves under the report's
+//! own address (`<report>/api/…`), and shows it as a tree to unfold.
 
 use gloo_net::http::Request;
 use leptos::prelude::*;
@@ -27,7 +27,7 @@ pub(crate) struct LedgerInfo {
     pub(crate) name: String,
 }
 
-/// Where the view is served, `/v/<id>`, which its API is under.
+/// Where the report is served, `/r/<id>`, which its API is under.
 pub(crate) fn base() -> String {
     let path = web_sys::window()
         .and_then(|w| w.location().pathname().ok())

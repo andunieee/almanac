@@ -21,7 +21,7 @@ use boa_engine::object::ObjectInitializer;
 use boa_engine::{
     Context, JsArgs, JsError, JsResult, JsValue, NativeFunction, Source, js_error, js_string,
 };
-use rigatonn_common::view::EntryOutcome;
+use almanac_common::view::EntryOutcome;
 use serde_json::Value;
 use std::cell::RefCell;
 

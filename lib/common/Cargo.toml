@@ -1,5 +1,5 @@
 [package]
-name = "rigatonn_common"
+name = "almanac_common"
 version.workspace = true
 edition.workspace = true
 

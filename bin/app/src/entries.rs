@@ -3,7 +3,7 @@
 //! versions, which sync like any entry.
 
 use freya::prelude::*;
-use rigatonn_app_core::{FoundEntry, PathKey, VersionView, hypereffect::Value};
+use almanac_app_core::{FoundEntry, PathKey, VersionView, hypereffect::Value};
 
 use crate::{
     model::{Model, use_model},

@@ -9,7 +9,7 @@
 //! The protocol alternates [`Turn`]s and is transport agnostic: a session ends when a peer
 //! receives an empty turn and has nothing left to send.
 
-use rigatonn_common::entry::Entry;
+use almanac_common::entry::Entry;
 use serde::{Deserialize, Serialize};
 
 pub type Fingerprint = [u8; 16];
@@ -32,7 +32,7 @@ impl Key {
 
     /// above every key (they're shorter)
     pub fn max() -> Key {
-        Key(vec![0xff; rigatonn_common::entry::VERSION_KEY_LEN + 1])
+        Key(vec![0xff; almanac_common::entry::VERSION_KEY_LEN + 1])
     }
 
     pub fn of(entry: &Entry) -> Key {
@@ -197,7 +197,7 @@ mod tests {
 
     fn id(n: u64) -> Key {
         let mut key = n.to_be_bytes().to_vec();
-        key.resize(rigatonn_common::entry::VERSION_KEY_LEN, 7);
+        key.resize(almanac_common::entry::VERSION_KEY_LEN, 7);
         Key(key)
     }
 

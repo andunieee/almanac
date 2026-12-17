@@ -6,7 +6,7 @@
 //! conversation take the whole width in turns.
 
 use freya::{code_editor::*, prelude::*};
-use rigatonn_app::{
+use almanac_app::{
     theme::{Palette, use_palette},
     widgets::*,
 };

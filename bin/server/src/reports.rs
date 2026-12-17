@@ -1,9 +1,9 @@
-//! The public side: reports, at `/v/<id>`, which the admins choose and set up in the dashboard.
+//! The public side: reports, at `/r/<id>`, which the admins choose and set up in the dashboard.
 //! Some are built in (they can be turned off, not deleted); the others are wasm modules that make
 //! a file from what a ledger holds, given parameters from the query string (see
-//! `rigatonn_serve::reports`): `/v/<id>?month=2026-12`.
+//! `almanac_serve::reports`): `/r/<id>?month=2026-12`.
 //!
-//! A report is open to anyone, to anyone with its link (`/v/<id>#<token>`), or to some users
+//! A report is open to anyone, to anyone with its link (`/r/<id>#<token>`), or to some users
 //! only: they sign in with HTTP's basic authentication, and get a cookie that keeps them signed
 //! in for as many days as the report says.
 
@@ -17,13 +17,13 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode, Uri, header},
     response::{IntoResponse, Response},
 };
-pub use rigatonn_serve::reports::ledger_of;
-use rigatonn_serve::reports::{self as served, Module, basic_auth, cookie_user, sign_cookie};
+pub use almanac_serve::reports::ledger_of;
+use almanac_serve::reports::{self as served, Module, basic_auth, cookie_user, sign_cookie};
 use std::sync::Arc;
 
-const COOKIE: &str = "rigatonn_session";
+const COOKIE: &str = "almanac_session";
 
-/// `/v/<id>`, without a path under it.
+/// `/r/<id>`, without a path under it.
 pub(crate) async fn root(
     state: AxumState<Arc<AppState>>,
     Path(id): Path<String>,
@@ -33,7 +33,7 @@ pub(crate) async fn root(
     serve(state, id, String::new(), uri, headers).await
 }
 
-/// `/v/<id>/<path>`
+/// `/r/<id>/<path>`
 pub(crate) async fn under(
     state: AxumState<Arc<AppState>>,
     Path((id, path)): Path<(String, String)>,
@@ -64,7 +64,7 @@ async fn serve(
         Ok(signed) => signed,
         Err(response) => return response,
     };
-    let base = format!("/v/{}", report.id);
+    let base = format!("/r/{}", report.id);
     let mut response = match report.kind.clone() {
         ReportKind::Builtin(builtin) => match builtin.as_str() {
             "query" => query_report(&state, &report, &base, &path, uri.query()).await,
@@ -95,7 +95,7 @@ fn signed_in(
     headers: &HeaderMap,
 ) -> Result<(Option<String>, Option<String>), Response> {
     if let Some(link) = &report.link {
-        let base = format!("/v/{}", report.id);
+        let base = format!("/r/{}", report.id);
         return served::with_link(
             &report.id,
             &base,
@@ -129,7 +129,7 @@ fn signed_in(
             && hash.is_some_and(|hash| settings::verify_password(&hash, &password))
         {
             let days = report.session_days.max(1);
-            let until = rigatonn::now_secs() + u64::from(days) * 86_400;
+            let until = almanac::now_secs() + u64::from(days) * 86_400;
             let cookie = format!(
                 "{COOKIE}={}; Path=/; Max-Age={}; HttpOnly; SameSite=Lax",
                 sign_cookie(&name, until, &secret),

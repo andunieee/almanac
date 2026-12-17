@@ -16,9 +16,9 @@
 
 use crate::author::signed_by;
 use crate::ids::{LedgerId, ModuleHash};
-use rigatonn_common::ai::Account;
-use rigatonn_common::entry::{Entry, to_hex};
-use rigatonn_common::rmp_json;
+use almanac_common::ai::Account;
+use almanac_common::entry::{Entry, to_hex};
+use almanac_common::rmp_json;
 use serde::{Deserialize, Serialize};
 
 /// The rule of a new ledger: anyone who has it may write.
@@ -114,7 +114,7 @@ pub struct Config {
     /// parameters (see [`crate::ReportHost`])
     pub reports: Vec<Module>,
     /// what describes the entries the state module takes and suggests values for them, for apps
-    /// that edit entries themselves (see [`rigatonn_common::schema`])
+    /// that edit entries themselves (see [`almanac_common::schema`])
     pub schema: Option<ModuleHash>,
     /// who syncs the ledger, the leader among them, by the names the leader gave them
     pub members: Vec<Member>,
@@ -158,7 +158,7 @@ impl Config {
 
     /// What the leader signs, after a tag that keeps it from passing for anything else.
     pub(crate) fn signed_bytes(&self) -> Vec<u8> {
-        rmp_serde::to_vec(&("rigatonn config", self)).expect("configs always encode")
+        rmp_serde::to_vec(&("almanac config", self)).expect("configs always encode")
     }
 
     /// Whether `key` syncs the ledger: it's the leader or a member.
@@ -284,7 +284,7 @@ impl Handover {
     /// What the member signs to take an offer, after a tag that keeps it from passing for
     /// anything else.
     pub(crate) fn signed_bytes(offer: &SignedConfig) -> Vec<u8> {
-        rmp_serde::to_vec(&("rigatonn handover", offer)).expect("configs always encode")
+        rmp_serde::to_vec(&("almanac handover", offer)).expect("configs always encode")
     }
 }
 
@@ -511,7 +511,7 @@ fn version_json(version: &Entry) -> serde_json::Value {
 mod tests {
     use super::*;
     use crate::Author;
-    use rigatonn_common::entry::EntryId;
+    use almanac_common::entry::EntryId;
 
     fn founded(leader: &Author) -> Lineage {
         let founder = Member {
@@ -632,7 +632,7 @@ mod tests {
             name: "team".into(),
             preset: "ppq".into(),
             base_url: "https://api.ppq.ai/v1".into(),
-            wire: rigatonn_common::ai::Wire::OpenAi,
+            wire: almanac_common::ai::Wire::OpenAi,
             api_key: "secret".into(),
             model: "claude".into(),
         };

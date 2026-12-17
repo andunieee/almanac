@@ -1,16 +1,16 @@
 [package]
-name = "rigatonn_cli"
+name = "almanac_cli"
 version.workspace = true
 edition.workspace = true
 
 [[bin]]
-name = "rig"
+name = "alm"
 path = "src/main.rs"
 
 [dependencies]
 gethostname = "1"
-rigatonn = { path = "../../lib/core" }
-rigatonn_common = { path = "../../lib/common" }
+almanac = { path = "../../lib/core" }
+almanac_common = { path = "../../lib/common" }
 hypereffect = { workspace = true }
 anyhow = { workspace = true }
 clap = { version = "4.0", features = ["derive"] }
@@ -23,10 +23,10 @@ toml = "0.8"
 edit = "0.1"
 tempfile = "3.0"
 mimalloc = "0.1.47"
-rigatonn_node = { path = "../../lib/node" }
+almanac_node = { path = "../../lib/node" }
 # founds and updates ledgers from directories of their programs, compiling them with the wasm
 # SDK it embeds
-rigatonn_write = { path = "../../lib/write", features = ["bundled-sdk"] }
+almanac_write = { path = "../../lib/write", features = ["bundled-sdk"] }
 # where the embedded SDK is written out
 dirs = "6"
 tokio = { workspace = true }

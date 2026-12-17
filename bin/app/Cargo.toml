@@ -1,26 +1,26 @@
 [package]
-name = "rigatonn_app"
+name = "almanac_app"
 version.workspace = true
 edition.workspace = true
-description = "The Rigatonn app (Freya, over app_core): the desktop binary and the Android library"
+description = "The Almanac app (Freya, over app_core): the desktop binary and the Android library"
 
 # Android loads this library (`android.app.lib_name`); the desktop binary links it.
 [lib]
-name = "rigatonn_app"
+name = "almanac_app"
 crate-type = ["cdylib", "rlib"]
 
 [[bin]]
-name = "rigatonn"
+name = "almanac"
 path = "src/main.rs"
 
 [features]
 default = ["ble"]
 # reach peers nearby over Bluetooth Low Energy (AGPL-3.0-or-later dependencies, see the node's)
-ble = ["rigatonn_app_core/ble", "dep:blew"]
+ble = ["almanac_app_core/ble", "dep:blew"]
 
 [dependencies]
-rigatonn_app_core = { path = "../../lib/app_core", default-features = false }
-rigatonn_common = { path = "../../lib/common" }
+almanac_app_core = { path = "../../lib/app_core", default-features = false }
+almanac_common = { path = "../../lib/common" }
 # a version freya-hypereffect works with
 freya = { version = "=0.6.0-alpha.4", features = ["engine"] }
 # draws the ledgers' views

@@ -1,5 +1,5 @@
 //! Embeds what `just server-web` builds into `web/` (the dashboard's web renderer, the query
-//! view's app): `assets::FILES` lists each file by its path under `web/`.
+//! report's app): `assets::FILES` lists each file by its path under `web/`.
 
 use std::{env, fs, path::Path};
 

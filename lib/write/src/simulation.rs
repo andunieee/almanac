@@ -15,17 +15,17 @@ use crate::LedgerStore;
 use hypereffect::client::{Client, ResolvedTree};
 use hypereffect::component::{AttrType, Component};
 use hypereffect::{Map, RendererMessage, Value};
-use rigatonn::{
+use almanac::{
     ApplyReport, Author, Config, LedgerId, Lineage, Member, ModuleHash, Modules, OverlayStore,
     Query, ReportSource, Row, RunEnvironment, ViewOutput, ViewSession,
 };
-use rigatonn_common::{
+use almanac_common::{
     entry::{Entry, EntryId, PeerPrefix},
     report::EntriesQuery,
     rmp_json,
     view::{EntryOutcome, EntryRequest, EntryResult},
 };
-use rigatonn_node::Ledger;
+use almanac_node::Ledger;
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
 use std::rc::Rc;
@@ -102,7 +102,7 @@ fn configured(programs: &Programs) -> (Config, Modules) {
         modules.insert(ModuleHash::of(schema), schema.clone());
     }
     for (name, wasm) in &programs.views {
-        config.views.push(rigatonn::Module {
+        config.views.push(almanac::Module {
             name: name.clone(),
             module: ModuleHash::of(wasm),
         });
@@ -150,7 +150,7 @@ impl Simulation {
         // entries skipped and the one the state module halted at, which adding them one by one
         // doesn't tell apart. Those made up happened a while ago, so none is in the future.
         let entries = &entries[..entries.len().min(MAX_SEEDED)];
-        let mut when = rigatonn::now_secs().saturating_sub(entries.len() as u64 + 1);
+        let mut when = almanac::now_secs().saturating_sub(entries.len() as u64 + 1);
         let mut ids = Vec::new();
         let mut signed = Vec::new();
         for (at, entry) in entries.iter().enumerate() {
@@ -254,7 +254,7 @@ impl Simulation {
     pub fn add_entry(&mut self, entry: &TryEntry) -> Result<EntryOutcome, String> {
         let request = EntryRequest {
             kind: entry.kind.clone(),
-            values: rigatonn_common::view::EntryValues(
+            values: almanac_common::view::EntryValues(
                 entry
                     .values
                     .iter()
@@ -435,7 +435,7 @@ impl ViewSim {
 
     fn call(
         &mut self,
-        f: impl FnOnce(&mut ViewSession<OverlayStore>) -> Result<ViewOutput, rigatonn::ViewError>,
+        f: impl FnOnce(&mut ViewSession<OverlayStore>) -> Result<ViewOutput, almanac::ViewError>,
     ) -> Result<ViewOutput, String> {
         if self.crashed {
             return Err("The view crashed before: open it again.".into());
@@ -443,8 +443,8 @@ impl ViewSim {
         f(&mut self.session).map_err(|e| self.crash(e))
     }
 
-    fn crash(&mut self, err: rigatonn::ViewError) -> String {
-        if matches!(err, rigatonn::ViewError::Crashed(_)) {
+    fn crash(&mut self, err: almanac::ViewError) -> String {
+        if matches!(err, almanac::ViewError::Crashed(_)) {
             self.crashed = true;
         }
         let said = format!("{err:#}");
@@ -458,7 +458,7 @@ impl ViewSim {
     fn play(
         &mut self,
         sim: &mut Simulation,
-        output: Result<ViewOutput, rigatonn::ViewError>,
+        output: Result<ViewOutput, almanac::ViewError>,
     ) -> Result<(), String> {
         let mut output = output.map_err(|e| self.crash(e))?;
         loop {

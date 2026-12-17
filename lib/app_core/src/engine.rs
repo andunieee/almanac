@@ -4,8 +4,8 @@
 use crate::view::{Input, Renderer, ViewTree};
 use hypereffect::client::{PickedFile, ResolvedTree};
 use hypereffect::{Action, Log, Map, ServerMessage, Value};
-use rigatonn::{RunEnvironment, Store, ViewError, ViewOutput, ViewSession};
-use rigatonn_node::SharedEnv;
+use almanac::{RunEnvironment, Store, ViewError, ViewOutput, ViewSession};
+use almanac_node::SharedEnv;
 use std::{
     sync::{
         Arc, Mutex, MutexGuard, Weak,

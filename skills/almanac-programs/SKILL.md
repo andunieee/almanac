@@ -1,11 +1,11 @@
 ---
-name: rigatonn-programs
-description: Writes the programs of a Rigatonn ledger (its state module, schema, views and reports), each a wasm module compiled from one file of Rust. Use it to make, change or fix a ledger's state.rs, schema.rs, view_<name>.rs or report_<name>.rs.
+name: almanac-programs
+description: Writes the programs of a Almanac ledger (its state module, schema, views and reports), each a wasm module compiled from one file of Rust. Use it to make, change or fix a ledger's state.rs, schema.rs, view_<name>.rs or report_<name>.rs.
 ---
 
-# Writing a Rigatonn ledger's programs
+# Writing a Almanac ledger's programs
 
-You help the leader of a Rigatonn ledger write its programs. Rigatonn keeps ledgers: logs of
+You help the leader of a Almanac ledger write its programs. Almanac keeps ledgers: logs of
 entries (each with a kind, values and the time it happened) shared by their members. A ledger runs
 programs, each a wasm module compiled from one file of Rust (edition 2024):
 
@@ -37,7 +37,7 @@ and what it can do.
 ## Your tools
 
 If you're working in a directory of the ledger's files (it has a `ledger.toml`), with tools of
-your own and Rigatonn's CLI, read [cli.md](cli.md): it says how to compile, publish and try them
+your own and Almanac's CLI, read [cli.md](cli.md): it says how to compile, publish and try them
 there, and the rest of this section is about other tools than yours.
 
 In the admin app, or on the service, you work on the files directly, and the leader sees each
@@ -70,8 +70,8 @@ publishes it. Ask when what's wanted isn't clear rather than guessing.
 
 The only crates there are:
 
-- `rigatonn_wasm_shared`: each program's side, in the files about them;
-- `rigatonn_common`: `key_path!`, `key::KeyPart`, `value` (state errors), `entry::Entry`;
+- `almanac_wasm_shared`: each program's side, in the files about them;
+- `almanac_common`: `key_path!`, `key::KeyPart`, `value` (state errors), `entry::Entry`;
 - `serde` (with `derive`), `serde_json`, `rmpv`, `rmp_serde`, `log`.
 
 No other crate (no `anyhow`), no `mod` files, no files or network: everything is in the one

@@ -270,6 +270,313 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
 
 [[package]]
+name = "almanac"
+version = "0.1.0"
+dependencies = [
+ "almanac_common",
+ "anyhow",
+ "blake3",
+ "cel",
+ "ed25519-dalek 3.0.0",
+ "fastrand",
+ "getrandom 0.3.4",
+ "hypereffect 0.8.0",
+ "libmdbx",
+ "log",
+ "redb",
+ "rmp-serde",
+ "rmpv",
+ "serde",
+ "serde_bytes",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "wasmtime",
+]
+
+[[package]]
+name = "almanac_admin"
+version = "0.1.0"
+dependencies = [
+ "almanac",
+ "almanac_app",
+ "almanac_common",
+ "almanac_llm",
+ "almanac_node",
+ "almanac_write",
+ "anyhow",
+ "dirs",
+ "env_logger",
+ "freya",
+ "futures-channel",
+ "futures-util",
+ "gethostname",
+ "log",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tree-sitter-rust",
+]
+
+[[package]]
+name = "almanac_app"
+version = "0.1.0"
+dependencies = [
+ "almanac_app_core",
+ "almanac_common",
+ "android_logger",
+ "blew",
+ "cpal",
+ "env_logger",
+ "freya",
+ "freya-hypereffect",
+ "freya-testing",
+ "freya-winit",
+ "futures-channel",
+ "futures-util",
+ "gethostname",
+ "jni 0.22.4",
+ "log",
+ "qrcode",
+ "rfd 0.15.4",
+ "rqrr",
+ "tempfile",
+ "winit 0.31.0-beta.4",
+]
+
+[[package]]
+name = "almanac_app_core"
+version = "0.1.0"
+dependencies = [
+ "almanac",
+ "almanac_common",
+ "almanac_llm",
+ "almanac_node",
+ "anyhow",
+ "chrono",
+ "dirs",
+ "hypereffect 0.8.0",
+ "iroh",
+ "iroh-tickets",
+ "qrcode",
+ "rmpv",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "almanac_cli"
+version = "0.1.0"
+dependencies = [
+ "almanac",
+ "almanac_common",
+ "almanac_node",
+ "almanac_write",
+ "anyhow",
+ "clap",
+ "dirs",
+ "edit",
+ "gethostname",
+ "hypereffect 0.8.0",
+ "iroh",
+ "mimalloc",
+ "rmp-serde",
+ "rmpv",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "tempfile",
+ "tokio",
+ "toml 0.8.23",
+]
+
+[[package]]
+name = "almanac_common"
+version = "0.1.0"
+dependencies = [
+ "fastrand",
+ "log",
+ "maplit",
+ "num_enum",
+ "rmp-serde",
+ "rmpv",
+ "serde",
+ "serde_bytes",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "almanac_entries"
+version = "0.1.0"
+dependencies = [
+ "almanac",
+ "almanac_common",
+ "almanac_node",
+ "anyhow",
+ "chrono",
+ "dirs",
+ "eframe",
+ "egui_kittest",
+ "fastframe-fonts",
+ "fastframe-text",
+ "fastframe-ui",
+ "iroh",
+ "rmpv",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "almanac_llm"
+version = "0.1.0"
+dependencies = [
+ "almanac_common",
+ "getrandom 0.3.4",
+ "reqwest 0.13.5",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tokio",
+ "webpki-roots",
+]
+
+[[package]]
+name = "almanac_node"
+version = "0.1.0"
+dependencies = [
+ "almanac",
+ "almanac_common",
+ "anyhow",
+ "getrandom 0.3.4",
+ "iroh",
+ "iroh-ble-transport",
+ "iroh-mdns-address-lookup",
+ "iroh-tickets",
+ "log",
+ "n0-future",
+ "n0-watcher",
+ "rmp-serde",
+ "rmpv",
+ "serde",
+ "serde_bytes",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "almanac_serve"
+version = "0.1.0"
+dependencies = [
+ "almanac",
+ "almanac_common",
+ "almanac_llm",
+ "almanac_node",
+ "almanac_write",
+ "anyhow",
+ "axum",
+ "base64 0.22.1",
+ "hmac",
+ "rand 0.8.7",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "almanac_server"
+version = "0.1.0"
+dependencies = [
+ "almanac",
+ "almanac_common",
+ "almanac_node",
+ "almanac_serve",
+ "anyhow",
+ "argon2",
+ "axum",
+ "envy",
+ "futures-util",
+ "gethostname",
+ "hypereffect 0.8.0",
+ "hyperserve",
+ "iroh",
+ "maud",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "almanac_service"
+version = "0.1.0"
+dependencies = [
+ "almanac",
+ "almanac_common",
+ "almanac_node",
+ "almanac_serve",
+ "anyhow",
+ "axum",
+ "base64 0.22.1",
+ "envy",
+ "flate2",
+ "gethostname",
+ "iroh",
+ "rand 0.8.7",
+ "reqwest 0.13.5",
+ "rusqlite",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tar",
+ "tempfile",
+ "tokio",
+ "tower",
+ "webpki-roots",
+]
+
+[[package]]
+name = "almanac_wasm_shared"
+version = "0.1.0"
+dependencies = [
+ "almanac_common",
+ "hypereffect 0.8.0",
+ "log",
+ "rmp-serde",
+ "rmpv",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "almanac_write"
+version = "0.1.0"
+dependencies = [
+ "almanac",
+ "almanac_common",
+ "almanac_llm",
+ "almanac_node",
+ "anyhow",
+ "boa_engine",
+ "hypereffect 0.8.0",
+ "libc",
+ "rand 0.8.7",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "toml 0.8.23",
+]
+
+[[package]]
 name = "alsa"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7918,8 +8225,8 @@ checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 name = "report_expense_report"
 version = "0.1.0"
 dependencies = [
- "rigatonn_common",
- "rigatonn_wasm_shared",
+ "almanac_common",
+ "almanac_wasm_shared",
  "serde",
 ]
 
@@ -8061,313 +8368,6 @@ name = "rgb"
 version = "0.8.53"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47b34b781b31e5d73e9fbc8689c70551fd1ade9a19e3e28cfec8580a79290cc4"
-
-[[package]]
-name = "rigatonn"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "blake3",
- "cel",
- "ed25519-dalek 3.0.0",
- "fastrand",
- "getrandom 0.3.4",
- "hypereffect 0.8.0",
- "libmdbx",
- "log",
- "redb",
- "rigatonn_common",
- "rmp-serde",
- "rmpv",
- "serde",
- "serde_bytes",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "wasmtime",
-]
-
-[[package]]
-name = "rigatonn_admin"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "dirs",
- "env_logger",
- "freya",
- "futures-channel",
- "futures-util",
- "gethostname",
- "log",
- "rigatonn",
- "rigatonn_app",
- "rigatonn_common",
- "rigatonn_llm",
- "rigatonn_node",
- "rigatonn_write",
- "serde_json",
- "tempfile",
- "tokio",
- "tree-sitter-rust",
-]
-
-[[package]]
-name = "rigatonn_app"
-version = "0.1.0"
-dependencies = [
- "android_logger",
- "blew",
- "cpal",
- "env_logger",
- "freya",
- "freya-hypereffect",
- "freya-testing",
- "freya-winit",
- "futures-channel",
- "futures-util",
- "gethostname",
- "jni 0.22.4",
- "log",
- "qrcode",
- "rfd 0.15.4",
- "rigatonn_app_core",
- "rigatonn_common",
- "rqrr",
- "tempfile",
- "winit 0.31.0-beta.4",
-]
-
-[[package]]
-name = "rigatonn_app_core"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "chrono",
- "dirs",
- "hypereffect 0.8.0",
- "iroh",
- "iroh-tickets",
- "qrcode",
- "rigatonn",
- "rigatonn_common",
- "rigatonn_llm",
- "rigatonn_node",
- "rmpv",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
-]
-
-[[package]]
-name = "rigatonn_cli"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "dirs",
- "edit",
- "gethostname",
- "hypereffect 0.8.0",
- "iroh",
- "mimalloc",
- "rigatonn",
- "rigatonn_common",
- "rigatonn_node",
- "rigatonn_write",
- "rmp-serde",
- "rmpv",
- "serde",
- "serde_json",
- "serde_yaml",
- "tempfile",
- "tokio",
- "toml 0.8.23",
-]
-
-[[package]]
-name = "rigatonn_common"
-version = "0.1.0"
-dependencies = [
- "fastrand",
- "log",
- "maplit",
- "num_enum",
- "rmp-serde",
- "rmpv",
- "serde",
- "serde_bytes",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "rigatonn_entries"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "chrono",
- "dirs",
- "eframe",
- "egui_kittest",
- "fastframe-fonts",
- "fastframe-text",
- "fastframe-ui",
- "iroh",
- "rigatonn",
- "rigatonn_common",
- "rigatonn_node",
- "rmpv",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
-name = "rigatonn_llm"
-version = "0.1.0"
-dependencies = [
- "getrandom 0.3.4",
- "reqwest 0.13.5",
- "rigatonn_common",
- "rustls",
- "serde",
- "serde_json",
- "tokio",
- "webpki-roots",
-]
-
-[[package]]
-name = "rigatonn_node"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "getrandom 0.3.4",
- "iroh",
- "iroh-ble-transport",
- "iroh-mdns-address-lookup",
- "iroh-tickets",
- "log",
- "n0-future",
- "n0-watcher",
- "rigatonn",
- "rigatonn_common",
- "rmp-serde",
- "rmpv",
- "serde",
- "serde_bytes",
- "serde_json",
- "tempfile",
- "tokio",
-]
-
-[[package]]
-name = "rigatonn_serve"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "axum",
- "base64 0.22.1",
- "hmac",
- "rand 0.8.7",
- "rigatonn",
- "rigatonn_common",
- "rigatonn_llm",
- "rigatonn_node",
- "rigatonn_write",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "tokio",
-]
-
-[[package]]
-name = "rigatonn_server"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "argon2",
- "axum",
- "envy",
- "futures-util",
- "gethostname",
- "hypereffect 0.8.0",
- "hyperserve",
- "iroh",
- "maud",
- "rigatonn",
- "rigatonn_common",
- "rigatonn_node",
- "rigatonn_serve",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
-]
-
-[[package]]
-name = "rigatonn_service"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "axum",
- "base64 0.22.1",
- "envy",
- "flate2",
- "gethostname",
- "iroh",
- "rand 0.8.7",
- "reqwest 0.13.5",
- "rigatonn",
- "rigatonn_common",
- "rigatonn_node",
- "rigatonn_serve",
- "rusqlite",
- "rustls",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tar",
- "tempfile",
- "tokio",
- "tower",
- "webpki-roots",
-]
-
-[[package]]
-name = "rigatonn_wasm_shared"
-version = "0.1.0"
-dependencies = [
- "hypereffect 0.8.0",
- "log",
- "rigatonn_common",
- "rmp-serde",
- "rmpv",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "rigatonn_write"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "boa_engine",
- "hypereffect 0.8.0",
- "libc",
- "rand 0.8.7",
- "rigatonn",
- "rigatonn_common",
- "rigatonn_llm",
- "rigatonn_node",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "toml 0.8.23",
-]
 
 [[package]]
 name = "ring"
@@ -8624,8 +8624,8 @@ dependencies = [
 name = "schema_shop"
 version = "0.1.0"
 dependencies = [
- "rigatonn_common",
- "rigatonn_wasm_shared",
+ "almanac_common",
+ "almanac_wasm_shared",
  "serde",
 ]
 
@@ -9269,16 +9269,16 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 name = "state_counter"
 version = "0.1.0"
 dependencies = [
- "rigatonn_common",
- "rigatonn_wasm_shared",
+ "almanac_common",
+ "almanac_wasm_shared",
 ]
 
 [[package]]
 name = "state_expenses"
 version = "0.1.0"
 dependencies = [
- "rigatonn_common",
- "rigatonn_wasm_shared",
+ "almanac_common",
+ "almanac_wasm_shared",
  "rmpv",
  "serde",
 ]
@@ -9287,8 +9287,8 @@ dependencies = [
 name = "state_shop"
 version = "0.1.0"
 dependencies = [
- "rigatonn_common",
- "rigatonn_wasm_shared",
+ "almanac_common",
+ "almanac_wasm_shared",
  "rmpv",
  "serde",
 ]
@@ -10368,18 +10368,18 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 name = "view_counter"
 version = "0.1.0"
 dependencies = [
+ "almanac_common",
+ "almanac_wasm_shared",
  "log",
- "rigatonn_common",
- "rigatonn_wasm_shared",
 ]
 
 [[package]]
 name = "view_expense_report"
 version = "0.1.0"
 dependencies = [
+ "almanac_common",
+ "almanac_wasm_shared",
  "log",
- "rigatonn_common",
- "rigatonn_wasm_shared",
  "serde",
  "serde_json",
 ]
@@ -10388,9 +10388,9 @@ dependencies = [
 name = "view_expense_stats"
 version = "0.1.0"
 dependencies = [
+ "almanac_common",
+ "almanac_wasm_shared",
  "log",
- "rigatonn_common",
- "rigatonn_wasm_shared",
  "serde",
  "serde_json",
 ]
@@ -10399,9 +10399,9 @@ dependencies = [
 name = "view_shop"
 version = "0.1.0"
 dependencies = [
+ "almanac_common",
+ "almanac_wasm_shared",
  "log",
- "rigatonn_common",
- "rigatonn_wasm_shared",
  "serde",
  "serde_json",
 ]

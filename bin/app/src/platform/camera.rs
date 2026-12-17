@@ -100,7 +100,7 @@ fn decode_frames(frames: Receiver<Luma>) {
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_rigatonn_android_Native_cameraFrame(
+pub extern "system" fn Java_almanac_android_Native_cameraFrame(
     mut unowned_env: EnvUnowned<'_>,
     _class: JClass<'_>,
     buffer: JByteBuffer<'_>,
@@ -145,7 +145,7 @@ pub extern "system" fn Java_rigatonn_android_Native_cameraFrame(
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_rigatonn_android_Native_cameraError(
+pub extern "system" fn Java_almanac_android_Native_cameraError(
     mut unowned_env: EnvUnowned<'_>,
     _class: JClass<'_>,
     message: JString<'_>,

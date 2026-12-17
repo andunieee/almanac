@@ -1,8 +1,8 @@
 //! The tenant control template's forms: the entries its state module takes, for apps that edit
 //! entries themselves, with buildings, units, tenants and leases suggested and shown by name.
 
-use rigatonn_common::{key::KeyPart, key_path};
-use rigatonn_wasm_shared::{
+use almanac_common::{key::KeyPart, key_path};
+use almanac_wasm_shared::{
     schema::{
         EntrySchema, KeySchema, KindSchema, LabelRequest, PathSchema, Schema, StateLabelRequest,
         SuggestRequest, Suggestion, Value,

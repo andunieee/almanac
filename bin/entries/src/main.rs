@@ -8,15 +8,15 @@ mod ui_tests;
 
 use std::path::PathBuf;
 
-const USAGE: &str = "usage: rigatonn-entries [--dir <data dir>] [--name <peer name>] \
+const USAGE: &str = "usage: almanac-entries [--dir <data dir>] [--name <peer name>] \
                      [--ledger <id prefix>] [--invite <invite>]...";
 
 fn main() -> anyhow::Result<()> {
     let mut dir = dirs::data_dir()
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("rigatonn-entries");
+        .join("almanac-entries");
     let host = std::fs::read_to_string("/etc/hostname").unwrap_or_default();
-    let mut name = rigatonn_common::default_name(&host, "entries");
+    let mut name = almanac_common::default_name(&host, "entries");
     let (mut ledger, mut invites) = (None, Vec::new());
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -52,7 +52,7 @@ fn main() -> anyhow::Result<()> {
         ..Default::default()
     };
     eframe::run_native(
-        "rigatonn entries",
+        "almanac entries",
         options,
         Box::new(|cc| {
             node.set_ctx(cc.egui_ctx.clone());

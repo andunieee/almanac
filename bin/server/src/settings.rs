@@ -31,7 +31,7 @@ pub struct Settings {
     pub users: Vec<User>,
     #[serde(default)]
     pub api_keys: Vec<ApiKey>,
-    #[serde(default, alias = "views")]
+    #[serde(default)]
     pub reports: Vec<Report>,
     /// signs the cookies of users who signed in to reports
     #[serde(default)]
@@ -70,7 +70,7 @@ pub struct ApiKey {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Report {
-    /// where it's served: `/v/<id>`
+    /// where it's served: `/r/<id>`
     pub id: String,
     /// what it is: a built-in report's id, or a wasm module's
     pub kind: ReportKind,
@@ -87,7 +87,7 @@ pub struct Report {
     /// the users who may open it; anyone when missing (and there's no `link`)
     #[serde(default)]
     pub users: Option<Vec<String>>,
-    /// opens it to anyone with its link, `/v/<id>#<link>`, instead of to `users`; a new one
+    /// opens it to anyone with its link, `/r/<id>#<link>`, instead of to `users`; a new one
     /// stops the old one from working
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<String>,
@@ -104,7 +104,7 @@ fn default_session_days() -> u32 {
 #[serde(rename_all = "lowercase")]
 pub enum ReportKind {
     Builtin(String),
-    /// the hash of its module, kept in `<data dir>/views/<hash>.wasm`
+    /// the hash of its module, kept in `<data dir>/reports/<hash>.wasm`
     Wasm(String),
     /// one of the reports its ledger's config names, by its name, which its leader keeps
     Ledger(String),
@@ -137,7 +137,7 @@ pub fn valid_report_id(id: &str) -> bool {
         && !id.starts_with('-')
 }
 
-pub use rigatonn_serve::random_hex;
+pub use almanac_serve::random_hex;
 
 pub fn hash_password(password: &str) -> Result<String, String> {
     let salt = SaltString::generate(&mut PasswordRng);
@@ -165,7 +165,7 @@ pub struct Store {
 
 impl Store {
     /// Reads the settings, making up what's missing: the secret, the built-in reports, and an
-    /// API key (the one in `api.key`, which earlier versions kept, if there is one).
+    /// API key.
     pub fn open(data_dir: &Path) -> anyhow::Result<Self> {
         let path = data_dir.join("server.json");
         let mut settings: Settings = match std::fs::read(&path) {
@@ -177,11 +177,6 @@ impl Store {
         if settings.secret.is_empty() {
             settings.secret = random_hex(32);
         }
-        // built-in reports there are no more of (`ask`) go
-        settings.reports.retain(|v| {
-            v.builtin()
-                .is_none_or(|b| BUILTIN_REPORTS.iter().any(|(id, _)| *id == b))
-        });
         for (at, (id, _)) in BUILTIN_REPORTS.iter().enumerate() {
             if !settings.reports.iter().any(|v| v.builtin() == Some(id)) {
                 // first, in their order
@@ -202,18 +197,14 @@ impl Store {
             }
         }
         if settings.api_keys.is_empty() {
-            let old = std::fs::read_to_string(data_dir.join("api.key"))
-                .map(|key| key.trim().to_string())
-                .ok()
-                .filter(|key| !key.is_empty());
-            let key = old.unwrap_or_else(|| random_hex(32));
+            let key = random_hex(32);
             println!("made an API key, in {}; its key is {key}", path.display());
             settings.api_keys.push(ApiKey {
                 name: "default".into(),
                 key,
                 ledgers: None,
                 write: true,
-                created: rigatonn::now_secs(),
+                created: almanac::now_secs(),
             });
         }
         let store = Store {
@@ -275,10 +266,9 @@ mod tests {
     #[test]
     fn makes_up_what_is_missing_and_keeps_changes() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("api.key"), "abc\n").unwrap();
         let store = Store::open(dir.path()).unwrap();
         let settings = store.get();
-        assert_eq!(settings.api_keys[0].key, "abc");
+        assert_eq!(settings.api_keys[0].key.len(), 64);
         assert_eq!(settings.reports[0].builtin(), Some("query"));
         assert!(!settings.reports[0].enabled && settings.secret.len() == 64);
 

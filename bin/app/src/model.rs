@@ -5,8 +5,8 @@ use std::{cell::Cell, rc::Rc, sync::Arc};
 use freya::prelude::*;
 use futures_channel::{mpsc, oneshot};
 use futures_util::StreamExt;
-use rigatonn_app_core::{
-    AppError, AppView, AskView, DictateMode, FoundEntry, LedgerView, PeersView, RigatonnApp, Role,
+use almanac_app_core::{
+    AppError, AppView, AskView, DictateMode, FoundEntry, LedgerView, PeersView, AlmanacApp, Role,
     StateRead, VersionView,
 };
 
@@ -26,7 +26,7 @@ pub struct Snapshot {
 /// The app, and what it showed last. Provided to the whole UI as context.
 #[derive(Clone)]
 pub struct Model {
-    pub app: Arc<RigatonnApp>,
+    pub app: Arc<AlmanacApp>,
     snapshot: State<Option<Snapshot>>,
     refreshing: Rc<Cell<Refreshing>>,
 }
@@ -54,18 +54,18 @@ pub fn open(
     data_dir: Option<String>,
     device_name: String,
     bluetooth: bool,
-) -> Result<(Arc<RigatonnApp>, Changes), String> {
+) -> Result<(Arc<AlmanacApp>, Changes), String> {
     let (tx, rx) = mpsc::unbounded();
     let listener = move || {
         let _ = tx.unbounded_send(());
     };
-    let app = RigatonnApp::open(data_dir, device_name, bluetooth, Arc::new(listener))
+    let app = AlmanacApp::open(data_dir, device_name, bluetooth, Arc::new(listener))
         .map_err(|e| e.to_string())?;
     Ok((app, rx))
 }
 
 impl Model {
-    pub fn new(app: Arc<RigatonnApp>, snapshot: State<Option<Snapshot>>) -> Self {
+    pub fn new(app: Arc<AlmanacApp>, snapshot: State<Option<Snapshot>>) -> Self {
         let model = Model {
             app,
             snapshot,
@@ -132,7 +132,7 @@ impl Model {
     }
 
     /// None when it went, what went wrong otherwise.
-    fn attempt(&self, f: impl FnOnce(&RigatonnApp) -> Result<(), AppError>) -> Option<String> {
+    fn attempt(&self, f: impl FnOnce(&AlmanacApp) -> Result<(), AppError>) -> Option<String> {
         let result = f(&self.app);
         self.refresh();
         result.err().map(|e| e.to_string())
@@ -176,7 +176,7 @@ impl Model {
         self.attempt(|a| a.fetch_ledger(peer.into(), id.into()))
     }
 
-    pub fn invite(&self) -> Result<rigatonn_app_core::InviteView, String> {
+    pub fn invite(&self) -> Result<almanac_app_core::InviteView, String> {
         let invite = self.app.invite().map_err(|e| e.to_string());
         self.refresh();
         invite
@@ -214,7 +214,7 @@ impl Model {
     }
 
     /// The selected ledger's entries of some kinds, between two days (see
-    /// [`RigatonnApp::find_entries`]).
+    /// [`AlmanacApp::find_entries`]).
     pub fn find_entries(
         &self,
         kinds: &str,

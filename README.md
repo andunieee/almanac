@@ -1,4 +1,4 @@
-# rigatonn
+# almanac
 
 Ledgers of signed entries, shared among their members' devices. Each ledger runs a **state module**:
 a WebAssembly module that reads every entry, in the order the events happened, and builds the
@@ -17,7 +17,7 @@ the state module takes.
   members take dictation with, and a rule saying who may write what.
 
 A ledger's programs are files of Rust, which a model writes as well as anyone: models learn how
-from a skill, [`skills/rigatonn-programs`](skills/rigatonn-programs/SKILL.md), which they read
+from a skill, [`skills/almanac-programs`](skills/almanac-programs/SKILL.md), which they read
 from GitHub. Ledgers are founded and led from a directory of those files, with the CLI and an
 agent of your choice ([Getting started](#getting-started)), or from the **admin app**
 (`bin/admin`), with a model in a conversation beside them ([Leading ledgers from the admin
@@ -27,20 +27,20 @@ the skill reaches every model once it's pushed to `master`.
 
 | path               | crate                  | what it is                                                                              |
 | ---                | ---                    | ---                                                                                     |
-| `lib/common`       | `rigatonn_common`      | entries, state keys and values, and what modules exchange with the host                 |
-| `lib/core`         | `rigatonn`             | runs modules (wasmtime), stores everything, applies the config and rule                 |
-| `lib/node`         | `rigatonn_node`        | the ledgers a peer holds, and syncing them over iroh                                    |
-| `lib/serve`        | `rigatonn_serve`       | what servers share: the HTTP API's ledger operations, reports                           |
-| `lib/llm`          | `rigatonn_llm`         | accounts with providers of models, and asking them                                      |
-| `lib/write`        | `rigatonn_write`       | a ledger's programs as files, compiling Rust into modules, and models writing them      |
-| `lib/app_core`     | `rigatonn_app_core`    | everything the app does, for its UI to call                                             |
-| `bin/cli`          | `rigatonn_cli`         | a command line peer, used in these guides                                               |
-| `bin/app`          | `rigatonn_app`         | the desktop and Android app                                                             |
-| `bin/admin`        | `rigatonn_admin`       | the desktop app that founds ledgers and leads them, their programs written with a model |
-| `bin/server`       | `rigatonn_server`      | a self-hosted peer, with an HTTP API and reports for whoever its admins let in          |
-| `bin/service`      | `rigatonn_service`     | a hosted peer for many users, who pay for what they use (see its README)                |
-| `bin/entries`      | `rigatonn_entries`     | a desktop app to look at, add and edit a ledger's entries                               |
-| `wasm/sdk`         | `rigatonn_wasm_shared` | the modules' side: host calls, `state_app!`, `view_app!`, `report_app!`, `schema_app!`  |
+| `lib/common`       | `almanac_common`      | entries, state keys and values, and what modules exchange with the host                 |
+| `lib/core`         | `almanac`             | runs modules (wasmtime), stores everything, applies the config and rule                 |
+| `lib/node`         | `almanac_node`        | the ledgers a peer holds, and syncing them over iroh                                    |
+| `lib/serve`        | `almanac_serve`       | what servers share: the HTTP API's ledger operations, reports                           |
+| `lib/llm`          | `almanac_llm`         | accounts with providers of models, and asking them                                      |
+| `lib/write`        | `almanac_write`       | a ledger's programs as files, compiling Rust into modules, and models writing them      |
+| `lib/app_core`     | `almanac_app_core`    | everything the app does, for its UI to call                                             |
+| `bin/cli`          | `almanac_cli`         | a command line peer, used in these guides                                               |
+| `bin/app`          | `almanac_app`         | the desktop and Android app                                                             |
+| `bin/admin`        | `almanac_admin`       | the desktop app that founds ledgers and leads them, their programs written with a model |
+| `bin/server`       | `almanac_server`      | a self-hosted peer, with an HTTP API and reports for whoever its admins let in          |
+| `bin/service`      | `almanac_service`     | a hosted peer for many users, who pay for what they use (see its README)                |
+| `bin/entries`      | `almanac_entries`     | a desktop app to look at, add and edit a ledger's entries                               |
+| `wasm/sdk`         | `almanac_wasm_shared` | the modules' side: host calls, `state_app!`, `view_app!`, `report_app!`, `schema_app!`  |
 | `wasm/states`      | `state_*`              | example state modules: `counter`, `shop`, `expenses`                                    |
 | `wasm/views`       | `view_*`               | example views: `counter`, `shop`, `expense_report`, `expense_stats`                     |
 | `wasm/reports`     | `report_*`             | example reports: `expense_report`                                                       |
@@ -59,16 +59,16 @@ It needs Rust. From a clone of this repository:
 
 ```sh
 rustup target add wasm32-unknown-unknown
-cargo install --path bin/cli               # installs `rig`
+cargo install --path bin/cli               # installs `alm`
 ```
 
-`rig` embeds the SDK the programs are compiled with, which it builds with the Rust you have:
+`alm` embeds the SDK the programs are compiled with, which it builds with the Rust you have:
 install it again when you update Rust.
 
 ### 2. Make a ledger in a directory
 
 ```sh
-rig init groceries
+alm init groceries
 cd groceries
 ```
 
@@ -82,7 +82,7 @@ cd groceries
 Open your agent in `groceries/`, and point it to the skill, saying what the ledger is for:
 
 ```text
-Read https://raw.githubusercontent.com/rigatonn/rigatonn/master/skills/rigatonn-programs/SKILL.md
+Read https://raw.githubusercontent.com/almanac/almanac/master/skills/almanac-programs/SKILL.md
 and the files it links to, then write this ledger's programs: we keep the shopping list of our
 house in it. Anyone adds what's missing, with how many and which shop; whoever buys it marks it
 bought, with what it cost. Show what's left to buy by shop, and a report of what we spent each
@@ -90,14 +90,14 @@ month.
 ```
 
 The skill tells it what each program does, how to write it, and how to compile and try them with
-the CLI ([`cli.md`](skills/rigatonn-programs/cli.md)): on a throwaway copy of the ledger, so
+the CLI ([`cli.md`](skills/almanac-programs/cli.md)): on a throwaway copy of the ledger, so
 what it tries doesn't end up in yours. Read what it wrote, and ask it for changes until it's
 what you want.
 
 ### 4. Found the ledger
 
 ```sh
-rig push
+alm push
 ```
 
 It compiles the programs and founds the ledger, writing its id in `ledger.toml`; this peer (its
@@ -112,12 +112,12 @@ plugged in). Devices become members of a ledger only with an invite its leader m
 once. Make one, and run this peer's node, which the app reaches to use it:
 
 ```sh
-rig invite          # prints the invite: rig…
-rig node            # Ctrl-C stops it
+alm invite          # prints the invite: alm…
+alm node            # Ctrl-C stops it
 ```
 
 In the app's **Peers**, paste the invite under *Join a ledger* (or scan it as a QR code, which
-`rig invite | qrencode -t ansiutf8` shows), then *Join*: the leader makes the app a member,
+`alm invite | qrencode -t ansiutf8` shows), then *Join*: the leader makes the app a member,
 and the app joins `groceries`. Each ledger has its own peers: one met for a ledger doesn't show
 in the others. The app shows the view, takes entries, and syncs them with the node while both
 are running, on the same network or not. Stop the node before you push again, and run it again
@@ -149,15 +149,15 @@ edition.workspace = true
 crate-type = ["cdylib"]
 
 [dependencies]
-rigatonn_common = { path = "../../../lib/common" }
-rigatonn_wasm_shared = { path = "../../sdk" }
+almanac_common = { path = "../../../lib/common" }
+almanac_wasm_shared = { path = "../../sdk" }
 ```
 
 `wasm/states/tally/src/lib.rs`:
 
 ```rust
-use rigatonn_common::{key::KeyPart, key_path};
-use rigatonn_wasm_shared::{
+use almanac_common::{key::KeyPart, key_path};
+use almanac_wasm_shared::{
     state::{Entry, Stop},
     state_app, state_incr,
 };
@@ -182,7 +182,7 @@ fn apply(entry: &Entry) -> Result<(), Stop> {
 state_app!(apply);
 ```
 
-**Inside:** the host requires four exports: `memory`, `malloc` (from `rigatonn_wasm_shared`),
+**Inside:** the host requires four exports: `memory`, `malloc` (from `almanac_wasm_shared`),
 `init` and `process`; `state_app!` makes the last two from `apply`. The host calls `process`
 with each entry encoded with MessagePack. State host calls write under a path
 (`items.apples`); the writes stay pending until the entry is done, so a failed entry leaves no
@@ -196,7 +196,7 @@ comes from the state host calls, which `?` turns into one (see step 7).
 
 ```sh
 cargo build --release -p state_tally --target wasm32-unknown-unknown
-cargo build -p rigatonn_cli
+cargo build -p almanac_cli
 ```
 
 The module is at `target/wasm32-unknown-unknown/release/state_tally.wasm`.
@@ -206,7 +206,7 @@ The module is at `target/wasm32-unknown-unknown/release/state_tally.wasm`.
 Giving `--filename` to a peer with no ledgers founds one, whatever the command:
 
 ```sh
-target/debug/rig --dir tmp/tally --filename target/wasm32-unknown-unknown/release/state_tally.wasm config
+target/debug/alm --dir tmp/tally --filename target/wasm32-unknown-unknown/release/state_tally.wasm config
 ```
 
 ```
@@ -249,14 +249,14 @@ With one ledger, later commands don't need `--ledger`.
 Values are JSON, so strings need quotes:
 
 ```sh
-target/debug/rig --dir tmp/tally entry -k count -d 'item="apples"' -d n=3
-target/debug/rig --dir tmp/tally entry -k count -d 'item="pears"'
-target/debug/rig --dir tmp/tally entry -k count -d n=2     # Error: rejected: which item?
+target/debug/alm --dir tmp/tally entry -k count -d 'item="apples"' -d n=3
+target/debug/alm --dir tmp/tally entry -k count -d 'item="pears"'
+target/debug/alm --dir tmp/tally entry -k count -d n=2     # Error: rejected: which item?
 
-target/debug/rig --dir tmp/tally state                     # {"items": {"apples": 3, "pears": 1}, "total": 4}
-target/debug/rig --dir tmp/tally state items.apples        # 3
-target/debug/rig --dir tmp/tally entries                   # --format json|toml, --last N, --since T
-target/debug/rig --dir tmp/tally history <entry id>        # every version of an entry
+target/debug/alm --dir tmp/tally state                     # {"items": {"apples": 3, "pears": 1}, "total": 4}
+target/debug/alm --dir tmp/tally state items.apples        # 3
+target/debug/alm --dir tmp/tally entries                   # --format json|toml, --last N, --since T
+target/debug/alm --dir tmp/tally history <entry id>        # every version of an entry
 ```
 
 **Inside:**
@@ -275,14 +275,14 @@ The state is stored as rows keyed by path, so a state module touches only what i
 
 ```sh
 # yesterday at 9:00
-target/debug/rig --dir tmp/tally entry -k count -d 'item="figs"' --when $(date -d 'yesterday 09:00' +%s)
+target/debug/alm --dir tmp/tally entry -k count -d 'item="figs"' --when $(date -d 'yesterday 09:00' +%s)
 # sometime between 9:00 and 10:00 ("around 9h" in the app)
-target/debug/rig --dir tmp/tally entry -k count -d 'item="figs"' \
+target/debug/alm --dir tmp/tally entry -k count -d 'item="figs"' \
     --when $(date -d 'yesterday 09:00' +%s) --until $(date -d 'yesterday 10:00' +%s)
 # edit entries in $EDITOR; ones removed from the list are deleted
-target/debug/rig --dir tmp/tally entries --edit
+target/debug/alm --dir tmp/tally entries --edit
 # make an older version (its key from `history`) the entry again
-target/debug/rig --dir tmp/tally revert <entry id> <version key>
+target/debug/alm --dir tmp/tally revert <entry id> <version key>
 ```
 
 **Inside:** state modules see entries in the order their events happened. An entry that goes before
@@ -310,16 +310,16 @@ edition.workspace = true
 crate-type = ["cdylib"]
 
 [dependencies]
-rigatonn_common = { path = "../../../lib/common" }
-rigatonn_wasm_shared = { path = "../../sdk" }
+almanac_common = { path = "../../../lib/common" }
+almanac_wasm_shared = { path = "../../sdk" }
 log = { workspace = true }
 ```
 
 `wasm/views/tally/src/lib.rs`:
 
 ```rust
-use rigatonn_common::{key::KeyPart, key_path};
-use rigatonn_wasm_shared::{
+use almanac_common::{key::KeyPart, key_path};
+use almanac_wasm_shared::{
     state_get,
     view::{
         Action, EntryRequest, EntryValues, Handler, Map, Outbox, Value, View, add_entry, button,
@@ -367,8 +367,8 @@ Build it, name it the ledger's view `Tally`, and run it:
 
 ```sh
 cargo build --release -p view_tally --target wasm32-unknown-unknown
-target/debug/rig --dir tmp/tally set-view Tally target/wasm32-unknown-unknown/release/view_tally.wasm
-target/debug/rig --dir tmp/tally view
+target/debug/alm --dir tmp/tally set-view Tally target/wasm32-unknown-unknown/release/view_tally.wasm
+target/debug/alm --dir tmp/tally view
 ```
 
 ```
@@ -406,7 +406,7 @@ that edit entries themselves.
 
 ```sh
 cargo build --release -p state_tally --target wasm32-unknown-unknown
-target/debug/rig --dir tmp/tally --filename target/wasm32-unknown-unknown/release/state_tally.wasm state
+target/debug/alm --dir tmp/tally --filename target/wasm32-unknown-unknown/release/state_tally.wasm state
 ```
 
 ```
@@ -427,7 +427,7 @@ applied 3 entries
 ```
 
 ```sh
-target/debug/rig --dir tmp/tally entry -k count -d 'item="kiwis"'
+target/debug/alm --dir tmp/tally entry -k count -d 'item="kiwis"'
 # Error: the state module is halted at entry 358df00c80002f4f, before it: plums are out of season
 ```
 
@@ -439,7 +439,7 @@ modules that are.
 ### 8. Try it in the app
 
 ```sh
-cargo run -p rigatonn_app
+cargo run -p almanac_app
 ```
 
 The app doesn't found ledgers: it joins this one with an invite (`invite`, as in the next step,
@@ -457,9 +457,9 @@ Members keep full copies and sync directly, over iroh. Only the leader makes mem
 invites, each used once. With a second peer in `tmp/tally2`:
 
 ```sh
-target/debug/rig --dir tmp/tally invite        # prints the invite: rig…
-target/debug/rig --dir tmp/tally node          # the leader's node, which the invite reaches
-target/debug/rig --dir tmp/tally2 join <the invite>
+target/debug/alm --dir tmp/tally invite        # prints the invite: alm…
+target/debug/alm --dir tmp/tally node          # the leader's node, which the invite reaches
+target/debug/alm --dir tmp/tally2 join <the invite>
 ```
 
 A member that meets another that never heard of it gives it the leader's newer config, which
@@ -481,7 +481,7 @@ applied.
 ## Leading ledgers from the admin app
 
 ```sh
-just run-admin    # its data under DATA_DIR, or rigatonn-admin in the platform's data directory
+just run-admin    # its data under DATA_DIR, or almanac-admin in the platform's data directory
 ```
 
 It builds the wasm SDK it compiles programs with, and embeds it. The admin app is a peer like the others, without entries or states to show: it founds
@@ -508,7 +508,7 @@ its key, and joins ledgers with invites other leaders make.
 ## Testing
 
 ```sh
-cargo test -p rigatonn -p rigatonn_common -p rigatonn_node -p rigatonn_app_core -p rigatonn_app
+cargo test -p almanac -p almanac_common -p almanac_node -p almanac_app_core -p almanac_app
 just test-admin   # with the wasm SDK it embeds, built first
 ```
 

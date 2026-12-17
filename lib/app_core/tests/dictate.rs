@@ -2,8 +2,8 @@
 //! the model's calls work the state module's view as the user would, entries come of its presses, and
 //! the model reads the view as it is afterwards.
 
-use rigatonn::{Author, MemStore, Module, ModuleHash, RunEnvironment, testing::ledger_where};
-use rigatonn_app_core::{
+use almanac::{Author, MemStore, Module, ModuleHash, RunEnvironment, testing::ledger_where};
+use almanac_app_core::{
     DictateMode, Engine,
     dictate::dictate,
     llm::{
@@ -34,7 +34,6 @@ fn provider(replies: Vec<Value>) -> (Provider, Arc<Mutex<Vec<Asked>>>) {
         wire: Wire::OpenAi,
         api_key: String::new(),
         model: "scripted".into(),
-        models: Vec::new(),
     };
     (provider, asked)
 }

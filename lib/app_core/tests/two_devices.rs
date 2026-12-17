@@ -3,8 +3,8 @@
 //! member follows the leader's state module; the members a leader invites, by the names it gives
 //! them, reach every member; and they find each other on the local network (`just test-views`).
 
-use rigatonn_app_core::{
-    AppListener, Input, LedgerView, RigatonnApp, Role, Widget,
+use almanac_app_core::{
+    AppListener, Input, LedgerView, AlmanacApp, Role, Widget,
     testing::{self, state, view},
 };
 use std::{
@@ -18,14 +18,14 @@ impl AppListener for Quiet {
     fn changed(&self) {}
 }
 
-fn open(dir: &std::path::Path, name: &str) -> Arc<RigatonnApp> {
+fn open(dir: &std::path::Path, name: &str) -> Arc<AlmanacApp> {
     let dir = Some(dir.to_string_lossy().into());
-    RigatonnApp::open(dir, name.into(), false, Arc::new(Quiet)).unwrap()
+    AlmanacApp::open(dir, name.into(), false, Arc::new(Quiet)).unwrap()
 }
 
 /// Opens an app called `name` in `dir`, which leads a ledger, Score, running the counter example
 /// with its view: founded in its data before it opens, as apps don't found ledgers.
-fn open_leading(dir: &std::path::Path, name: &str) -> (Arc<RigatonnApp>, LedgerView) {
+fn open_leading(dir: &std::path::Path, name: &str) -> (Arc<AlmanacApp>, LedgerView) {
     let views = vec![("Counter", view("counter"))];
     testing::found(dir, "Score", state("counter"), views);
     let app = open(dir, name);
@@ -33,12 +33,12 @@ fn open_leading(dir: &std::path::Path, name: &str) -> (Arc<RigatonnApp>, LedgerV
     (app, counter)
 }
 
-fn ledger(app: &RigatonnApp, id: &str) -> Option<LedgerView> {
+fn ledger(app: &AlmanacApp, id: &str) -> Option<LedgerView> {
     app.ledgers().into_iter().find(|l| l.id == id)
 }
 
 /// Joins the ledger `leader` has selected with an invite it makes, once `app` found it around.
-fn join(leader: &RigatonnApp, app: &RigatonnApp) {
+fn join(leader: &AlmanacApp, app: &AlmanacApp) {
     let id = leader.peers().node_id;
     wait_for("the leader to be around", || {
         app.peers().nearby.iter().any(|n| n.id == id)
@@ -57,7 +57,7 @@ fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
-fn press(app: &RigatonnApp, label: &str) {
+fn press(app: &AlmanacApp, label: &str) {
     let shown = app.view();
     let id = shown
         .tree
@@ -182,7 +182,7 @@ fn two_devices_sync() {
 
     // a runs another build, which rejects every entry: b follows, keeping the entry, and sees
     // it rejected
-    let strict = rigatonn::testing::COUNTER_WAT.replace("(i32.const 100)", "(i32.const 1)");
+    let strict = almanac::testing::COUNTER_WAT.replace("(i32.const 100)", "(i32.const 1)");
     assert!(
         b.update_state(counter.id.clone(), strict.clone().into_bytes())
             .is_err()
@@ -229,7 +229,7 @@ fn members_reach_every_member() {
     let (a, counter) = open_leading(dirs[0].path(), "a");
     let (b, c) = (open(dirs[1].path(), "b"), open(dirs[2].path(), "c"));
     let counter = counter.id;
-    let id = |app: &RigatonnApp| app.peers().node_id;
+    let id = |app: &AlmanacApp| app.peers().node_id;
     join(&a, &b);
     wait_for("b to join", || ledger(&b, &counter).is_some());
 

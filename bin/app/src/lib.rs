@@ -1,4 +1,4 @@
-//! The Rigatonn app (Freya, over app_core): the desktop window and the Android activity's
+//! The Almanac app (Freya, over app_core): the desktop window and the Android activity's
 //! native side. Everything it does happens in app_core; this draws what that says, and reports
 //! what the user does back to it.
 

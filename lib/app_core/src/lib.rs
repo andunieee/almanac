@@ -1,14 +1,14 @@
-//! Everything the Rigatonn app does, behind the interface its UI calls. It holds any number of
+//! Everything the Almanac app does, behind the interface its UI calls. It holds any number of
 //! ledgers (logs their members share, which the state module each one runs builds its state from),
 //! joined from a member, which brings the WASM of the modules it names along: they're founded in
 //! the admin app. It runs one of the selected ledger's views, resolving the hypereffect elements
 //! it sends into widgets for the app to draw, keeps every ledger in sync with its other members,
 //! and changes some of the configs of those this device leads: their names, modules, members
 //! added, and who's offered to lead. The admin app changes the rest. The UI draws [`AppView`]s and the other views, and reports what the user does
-//! with [`RigatonnApp::input`] and the rest. What the user says can be put into the state module's
-//! view by a model, with [`RigatonnApp::dictate`], when the ledger's leader lends one for it, and
-//! that model answers questions about the ledger, with [`RigatonnApp::ask`]. Its state and entries
-//! can be queried too, with [`RigatonnApp::state_at`] and [`RigatonnApp::find_entries`].
+//! with [`AlmanacApp::input`] and the rest. What the user says can be put into the state module's
+//! view by a model, with [`AlmanacApp::dictate`], when the ledger's leader lends one for it, and
+//! that model answers questions about the ledger, with [`AlmanacApp::ask`]. Its state and entries
+//! can be queried too, with [`AlmanacApp::state_at`] and [`AlmanacApp::find_entries`].
 
 pub mod ask;
 pub mod dictate;
@@ -24,30 +24,30 @@ pub use ask::{Said, Speaker};
 pub use dictate::Mode as DictateMode;
 pub use engine::Engine;
 pub use hypereffect;
-pub use rigatonn::Role;
-pub use rigatonn_common::report::{Choice, Param, ParamKind, Params, ReportFile};
-pub use rigatonn_llm as llm;
+pub use almanac::Role;
+pub use almanac_common::report::{Choice, Param, ParamKind, Params, ReportFile};
+pub use almanac_llm as llm;
 pub use view::{Input, ViewTree, Widget};
 
 use iroh::PublicKey;
 use peers::{PeerBook, SourceKind};
-use rigatonn::{
+use almanac::{
     LedgerId, Member, ModuleHash, Modules, Query, RedbStore, RunError, ViewError, ViewSession,
     entry_values, now_secs,
 };
-use rigatonn_common::entry::{EntryId, PeerPrefix, StoredEntry};
-pub use rigatonn_common::schema::PathKey;
-use rigatonn_common::schema::{
+use almanac_common::entry::{EntryId, PeerPrefix, StoredEntry};
+pub use almanac_common::schema::PathKey;
+use almanac_common::schema::{
     EntrySchema, LabelRequest, PathSchema, StateLabelRequest, parse_path,
 };
-use rigatonn_common::{rmp_json, view::EntryValues};
-use rigatonn_node::{
+use almanac_common::{rmp_json, view::EntryValues};
+use almanac_node::{
     library::lock,
     net::{self, Host},
 };
 
-pub type Library = rigatonn_node::Library<RedbStore>;
-pub type Ledger = rigatonn_node::Ledger<RedbStore>;
+pub type Library = almanac_node::Library<RedbStore>;
+pub type Ledger = almanac_node::Ledger<RedbStore>;
 /// The view of a state module the app runs.
 pub type LedgerEngine = Engine<RedbStore>;
 use std::{
@@ -175,7 +175,7 @@ pub struct EntryView {
     /// when the event happened, in seconds since the unix epoch
     pub when: u64,
     /// when it happened by, if it isn't known to the second (see
-    /// [`Entry::until`](rigatonn_common::entry::Entry::until))
+    /// [`Entry::until`](almanac_common::entry::Entry::until))
     pub until: Option<u64>,
     /// the same, as people say it in local time: "2026-01-05, around 14h" (see [`time::label`])
     pub when_text: String,
@@ -388,7 +388,7 @@ struct Shared {
     /// the ledgers being joined, so each is asked for once
     joining: Mutex<HashMap<LedgerId, PublicKey>>,
     /// asks the models dictation and questions use
-    llm: Arc<rigatonn_llm::Client>,
+    llm: Arc<almanac_llm::Client>,
     /// the conversation with a model about a ledger, if one started
     ask: Mutex<Option<Arc<ask::Ask>>>,
     /// the selected ledger's schema, running, once it's been asked something
@@ -521,7 +521,7 @@ impl Shared {
     fn reconfigure(
         self: &Arc<Self>,
         id: &LedgerId,
-        change: impl FnOnce(&mut rigatonn::Config),
+        change: impl FnOnce(&mut almanac::Config),
         modules: Modules,
     ) -> Result<usize, AppError> {
         let report = self.library.reconfigure(id, change, modules)?;
@@ -581,11 +581,11 @@ impl Shared {
     }
 }
 
-pub struct RigatonnApp {
+pub struct AlmanacApp {
     shared: Arc<Shared>,
 }
 
-impl RigatonnApp {
+impl AlmanacApp {
     /// Opens the app's data (under `data_dir`, or the platform's place for it), and starts the
     /// view of the selected ledger's state module and the sync node. The device goes by `device_name`
     /// until it's renamed.
@@ -635,7 +635,7 @@ impl RigatonnApp {
             bluetooth,
             current: Mutex::new(None),
             status: Mutex::new(String::new()),
-            llm: Arc::new(rigatonn_llm::Client::new("rigatonn-app")),
+            llm: Arc::new(almanac_llm::Client::new("almanac-app")),
             ask: Mutex::new(None),
             schema: Mutex::new(None),
             reports: Arc::new(reports::Reports::new(library.clone())?),
@@ -671,7 +671,7 @@ impl RigatonnApp {
                 .spawn(move || handle_node_events(events, &shared))
                 .map_err(anyhow::Error::from)?;
         }
-        Ok(Arc::new(RigatonnApp { shared }))
+        Ok(Arc::new(AlmanacApp { shared }))
     }
 
     pub fn view(&self) -> AppView {
@@ -827,7 +827,7 @@ impl RigatonnApp {
 
     /// Becomes a member of the ledger an invite is to, and joins it.
     pub fn join(&self, code: String) -> Result<(), AppError> {
-        let invite: rigatonn_node::Invite = code.parse()?;
+        let invite: almanac_node::Invite = code.parse()?;
         if invite.leader == self.shared.node.node_id {
             return Err(failed("That's this device's own invite."));
         }
@@ -950,7 +950,7 @@ impl RigatonnApp {
             self.shared.select(None, None);
         }
         self.shared.library.remove(&id)?;
-        let others: Vec<rigatonn::Config> = self
+        let others: Vec<almanac::Config> = self
             .shared
             .library
             .list()
@@ -1074,7 +1074,7 @@ impl RigatonnApp {
     /// Makes an older version the entry again (by adding a version with its contents).
     pub fn revert_entry(&self, id: String, version: String) -> Result<(), AppError> {
         let ledger = self.shared.current_ledger()?;
-        let key = rigatonn_common::entry::from_hex(&version)
+        let key = almanac_common::entry::from_hex(&version)
             .ok_or_else(|| failed("That's not a version."))?;
         ledger.env().revert(parse_id(&id)?, &key)?;
         self.shared.changed_entries(&ledger.id, true);
@@ -1145,7 +1145,7 @@ impl RigatonnApp {
                 .map(Some)
                 .ok_or_else(|| failed(format!("{date} isn't a date like 2026-12-31.")))
         };
-        let query = rigatonn_common::report::EntriesQuery {
+        let query = almanac_common::report::EntriesQuery {
             since: day(&from)?,
             // the whole day of `to`
             until: day(&to)?.map(|until| until + 86_400),
@@ -1157,8 +1157,8 @@ impl RigatonnApp {
                 .map(String::from)
                 .collect(),
         };
-        let mut found: Vec<(rigatonn_common::entry::Entry, bool)> =
-            rigatonn_node::reports::entries(&ledger, &query)?
+        let mut found: Vec<(almanac_common::entry::Entry, bool)> =
+            almanac_node::reports::entries(&ledger, &query)?
                 .into_iter()
                 .map(|entry| (entry, false))
                 .collect();
@@ -1251,7 +1251,7 @@ impl RigatonnApp {
                 let provider = ledger
                     .config()
                     .dictation
-                    .map(|d| rigatonn_llm::pool::provider(&d.chat, &d.chat.model))
+                    .map(|d| almanac_llm::pool::provider(&d.chat, &d.chat.model))
                     .ok_or_else(|| failed("This ledger's leader lends no model to ask."))?;
                 let ask = ask::Ask::start(
                     ledger,
@@ -1300,7 +1300,7 @@ impl RigatonnApp {
             let provider = ledger
                 .config()
                 .dictation
-                .map(|d| rigatonn_llm::pool::provider(&d.chat, &d.chat.model))
+                .map(|d| almanac_llm::pool::provider(&d.chat, &d.chat.model))
                 .ok_or_else(|| failed("This ledger's leader lends no model for dictation."))?;
             Ok((said, provider, engine, ledger.name()))
         })();
@@ -1330,7 +1330,7 @@ impl RigatonnApp {
         let provider = shared
             .current()
             .and_then(|(ledger, _)| ledger.config().dictation?.speech)
-            .map(|speech| rigatonn_llm::pool::provider(&speech, &speech.model))
+            .map(|speech| almanac_llm::pool::provider(&speech, &speech.model))
             .ok_or_else(|| failed("This ledger's leader lends no model for speech."));
         async move {
             let provider = provider?;
@@ -1496,7 +1496,7 @@ impl RigatonnApp {
     }
 }
 
-impl RigatonnApp {
+impl AlmanacApp {
     fn ledger(&self, id: &str) -> Result<Arc<Ledger>, AppError> {
         self.shared
             .library
@@ -1512,7 +1512,7 @@ impl RigatonnApp {
             .env()
             .entries(Query::ALL)
             .map_or(0, |e| e.len() as u64);
-        let names = |modules: &[rigatonn::Module]| modules.iter().map(|m| m.name.clone()).collect();
+        let names = |modules: &[almanac::Module]| modules.iter().map(|m| m.name.clone()).collect();
         let me = self.shared.node.node_id;
         // the leader, even where the config doesn't list it as a member too
         let leader_too = config.name_of(&config.leader).is_none().then(|| Member {
@@ -1583,7 +1583,7 @@ impl RigatonnApp {
             stored_at,
         } = stored;
         VersionView {
-            key: rigatonn_common::entry::to_hex(&entry.version_key()),
+            key: almanac_common::entry::to_hex(&entry.version_key()),
             number,
             published_text: local_time(entry.version.secs()),
             values: values_json(&entry.values),
@@ -1766,7 +1766,7 @@ where
 }
 
 /// The selected ledger's reports (see [`reports`]).
-impl RigatonnApp {
+impl AlmanacApp {
     /// The names of the selected ledger's reports.
     pub fn reports(&self) -> Vec<String> {
         self.shared
@@ -1826,7 +1826,7 @@ fn name_of(shared: &Shared, ledger: &LedgerId) -> String {
 }
 
 /// What a ledger is called, or a few characters of its id if it has no name.
-fn ledger_name(config: &rigatonn::Config) -> String {
+fn ledger_name(config: &almanac::Config) -> String {
     if config.name.trim().is_empty() {
         config.ledger.short()
     } else {
@@ -1856,7 +1856,7 @@ fn values_json(values: &[(String, rmpv::Value)]) -> String {
 fn entries_shown(
     shared: &Shared,
     ledger: &Ledger,
-    entries: &[rigatonn_common::entry::Entry],
+    entries: &[almanac_common::entry::Entry],
 ) -> Vec<HashMap<Vec<PathKey>, String>> {
     let none = || vec![HashMap::new(); entries.len()];
     shared
@@ -1869,7 +1869,7 @@ fn entries_shown(
 fn entries_shown_by(
     schema: &EntrySchema,
     session: &mut ViewSession<RedbStore>,
-    entries: &[rigatonn_common::entry::Entry],
+    entries: &[almanac_common::entry::Entry],
 ) -> Result<Vec<HashMap<Vec<PathKey>, String>>, ViewError> {
     let mut shown = vec![HashMap::new(); entries.len()];
     let mut requests = Vec::new();
@@ -1990,5 +1990,5 @@ fn default_data_dir() -> PathBuf {
     dirs::data_local_dir()
         .or_else(dirs::home_dir)
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("rigatonn")
+        .join("almanac")
 }

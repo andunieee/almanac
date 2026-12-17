@@ -16,12 +16,12 @@ pub mod script;
 pub mod simulation;
 pub mod states;
 
-pub use rigatonn_llm as llm;
+pub use almanac_llm as llm;
 
 use llm::{Call, Tool, agent::arguments};
-use rigatonn::Store;
-use rigatonn_common::report::EntriesQuery;
-use rigatonn_node::Ledger;
+use almanac::Store;
+use almanac_common::report::EntriesQuery;
+use almanac_node::Ledger;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{path::Path, sync::Arc};
@@ -43,7 +43,7 @@ pub async fn blocking<T: Send + 'static>(
 pub fn random_hex(bytes: usize) -> String {
     let mut buf = vec![0u8; bytes];
     rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut buf);
-    rigatonn_common::entry::to_hex(&buf)
+    almanac_common::entry::to_hex(&buf)
 }
 
 /// The line of what rustc said that says what's wrong.
@@ -129,10 +129,10 @@ pub(crate) async fn read<S: LedgerStore>(
             };
             blocking(move || {
                 let entries =
-                    rigatonn_node::reports::entries(&ledger, &query).map_err(|e| e.to_string())?;
+                    almanac_node::reports::entries(&ledger, &query).map_err(|e| e.to_string())?;
                 let json: Vec<_> = entries
                     .into_iter()
-                    .map(rigatonn_common::entry::entry_to_json)
+                    .map(almanac_common::entry::entry_to_json)
                     .collect();
                 Ok(serde_json::to_string_pretty(&json).unwrap_or_default())
             })

@@ -2,8 +2,8 @@
 //! cart is view state: it only lives in this view session's memory until it's checked out as a
 //! sale. Lists have one element per row, which the view adds, replaces and removes as they change.
 
-use rigatonn_common::{key::KeyPart, key_path, value};
-use rigatonn_wasm_shared::{
+use almanac_common::{key::KeyPart, key_path, value};
+use almanac_wasm_shared::{
     StateError, state_get,
     view::{
         Action, EntryOutcome, EntryRequest, EntryResult, EntryValues, Handler, Map, Outbox, View,

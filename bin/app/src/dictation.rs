@@ -4,7 +4,7 @@
 //! speech, or else by the system's speech recognition, if it has one.
 
 use freya::prelude::*;
-use rigatonn_app_core::DictateMode;
+use almanac_app_core::DictateMode;
 
 use crate::{model::use_model, platform, theme::use_palette, widgets::*};
 

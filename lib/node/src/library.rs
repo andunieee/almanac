@@ -9,7 +9,7 @@
 
 use crate::net::LedgerInfo;
 use crate::session::SharedEnv;
-use rigatonn::{
+use almanac::{
     ApplyReport, Author, Config, LedgerId, Lineage, Member, ModuleHash, Modules, Role,
     RunEnvironment, Store,
 };
@@ -227,7 +227,7 @@ impl<S: Store + Send + 'static> Library<S> {
 
     /// Adds a ledger from a member that has it: its lineage, and what its config names.
     pub fn join(&self, lineage: Lineage, modules: Modules) -> anyhow::Result<Arc<Ledger<S>>> {
-        let config = rigatonn::verify_lineage(&lineage)?;
+        let config = almanac::verify_lineage(&lineage)?;
         let id = config.ledger;
         anyhow::ensure!(!self.contains(&id), "the ledger is here already");
         let modules = keep_named(modules, config);
@@ -410,7 +410,7 @@ fn write_file(dir: &Path, bytes: &[u8]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rigatonn::{RedbStore, testing::COUNTER_WAT};
+    use almanac::{RedbStore, testing::COUNTER_WAT};
 
     fn author(n: u8) -> Author {
         Author::from_secret([n; 32])

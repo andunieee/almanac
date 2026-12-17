@@ -3,8 +3,8 @@
 //! with [`ModelPick`].
 
 use freya::prelude::*;
-use rigatonn_app::{theme::use_palette, widgets::*};
-use rigatonn_llm as llm;
+use almanac_app::{theme::use_palette, widgets::*};
+use almanac_llm as llm;
 
 use crate::{admin::AccountView, model::use_model};
 

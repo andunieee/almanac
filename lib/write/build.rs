@@ -1,6 +1,6 @@
 //! Embeds a wasm SDK when the `bundled-sdk` feature is on, for the binaries that ship without one
 //! beside them: `sdk.rs` lists each file of the SDK, by its name in it. The SDK is the one
-//! `RIGATONN_WASM_SDK` names, if it's set, or else one built here, as `just wasm-sdk` builds it:
+//! `ALMANAC_WASM_SDK` names, if it's set, or else one built here, as `just wasm-sdk` builds it:
 //! so `cargo install` makes a binary that compiles modules, given the wasm32 target.
 
 use std::{
@@ -15,8 +15,8 @@ use std::{
 const WASM_TARGET: &str = "wasm32-unknown-unknown";
 /// The crates a module may use, by their names in its source.
 const WANTED: &[&str] = &[
-    "rigatonn_wasm_shared",
-    "rigatonn_common",
+    "almanac_wasm_shared",
+    "almanac_common",
     "serde",
     "serde_json",
     "rmpv",
@@ -25,18 +25,18 @@ const WANTED: &[&str] = &[
 ];
 
 fn main() {
-    println!("cargo:rerun-if-env-changed=RIGATONN_WASM_SDK");
+    println!("cargo:rerun-if-env-changed=ALMANAC_WASM_SDK");
     if env::var_os("CARGO_FEATURE_BUNDLED_SDK").is_none() {
         return;
     }
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
-    let sdk = match env::var_os("RIGATONN_WASM_SDK") {
+    let sdk = match env::var_os("ALMANAC_WASM_SDK") {
         Some(sdk) => {
             let sdk = PathBuf::from(sdk);
             println!("cargo:rerun-if-changed={}", sdk.display());
             if !sdk.join("externs").is_file() {
                 panic!(
-                    "RIGATONN_WASM_SDK says to embed the wasm SDK in {}, but there's none there",
+                    "ALMANAC_WASM_SDK says to embed the wasm SDK in {}, but there's none there",
                     sdk.display()
                 );
             }
@@ -76,7 +76,7 @@ fn main() {
     fs::write(out.join("sdk.rs"), code).unwrap();
 }
 
-/// Builds the SDK into `sdk`, as `just wasm-sdk` does: the wasm32 rlibs of `rigatonn_wasm_shared`
+/// Builds the SDK into `sdk`, as `just wasm-sdk` does: the wasm32 rlibs of `almanac_wasm_shared`
 /// and its dependencies, the proc-macros they use, the static libraries their build scripts
 /// link, `externs` (which file each crate a module may use is), and `rustc-version`.
 fn build(sdk: &Path) -> PathBuf {
@@ -113,7 +113,7 @@ fn build(sdk: &Path) -> PathBuf {
             "--target",
             WASM_TARGET,
         ])
-        .args(["-p", "rigatonn_wasm_shared"])
+        .args(["-p", "almanac_wasm_shared"])
         .arg("--manifest-path")
         .arg(root.join("Cargo.toml"))
         .arg("--target-dir")

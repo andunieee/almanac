@@ -1,8 +1,8 @@
 //! The whole loop with the counter example (`just test-views`): its view sends its elements, buttons
 //! fire actions that become entries, and the view redraws for the state they changed.
 
-use rigatonn::{Author, MemStore, Module, ModuleHash, RunEnvironment, testing::ledger_where};
-use rigatonn_app_core::{
+use almanac::{Author, MemStore, Module, ModuleHash, RunEnvironment, testing::ledger_where};
+use almanac_app_core::{
     Engine, Input, Widget,
     testing::{state, view},
 };

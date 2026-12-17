@@ -1,6 +1,6 @@
 import java.util.Properties
 
-// The Android app: NativeActivity around librigatonn_app (the Freya UI and app_core, built by
+// The Android app: NativeActivity around libalmanac_app (the Freya UI and app_core, built by
 // build-native.sh with cargo-ndk), with the launcher icon from the repo's `icons`.
 
 plugins {
@@ -36,7 +36,7 @@ kotlin {
 }
 
 android {
-    namespace = "com.rigatonn.app"
+    namespace = "com.almanac.app"
 
     signingConfigs {
         create("shared") {
@@ -50,7 +50,7 @@ android {
     ndkVersion = "27.2.12479018"
 
     defaultConfig {
-        applicationId = "com.rigatonn.app"
+        applicationId = "com.almanac.app"
         // Freya's skia is built against API 26 (see build-native.sh)
         minSdk = 26
         targetSdk = 35

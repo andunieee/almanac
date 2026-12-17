@@ -1,4 +1,4 @@
-use rigatonn_common::entry::{from_hex, to_hex};
+use almanac_common::entry::{from_hex, to_hex};
 use serde::{Deserialize, Serialize};
 
 /// Identifies a ledger: a log of entries, which its members share, and the config its leader
@@ -10,7 +10,7 @@ pub struct LedgerId(pub [u8; 32]);
 impl LedgerId {
     pub fn founded(founder: &[u8; 32], seed: &[u8; 16]) -> LedgerId {
         LedgerId(blake3::derive_key(
-            "rigatonn ledger id",
+            "almanac ledger id",
             &[&founder[..], &seed[..]].concat(),
         ))
     }

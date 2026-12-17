@@ -4,7 +4,7 @@
 
 use iroh::{EndpointAddr, PublicKey, RelayUrl};
 use iroh_tickets::{ParseError, Ticket};
-use rigatonn::LedgerId;
+use almanac::LedgerId;
 use serde::{Deserialize, Serialize};
 use std::{fmt, str::FromStr};
 
@@ -27,7 +27,7 @@ impl Invite {
 }
 
 impl Ticket for Invite {
-    const KIND: &'static str = "rig";
+    const KIND: &'static str = "alm";
 
     fn encode_bytes(&self) -> Vec<u8> {
         rmp_serde::to_vec(self).expect("an invite always encodes")
@@ -65,9 +65,9 @@ mod tests {
             relay: Some("https://relay.example.com".parse().unwrap()),
         };
         let text = invite.to_string();
-        assert!(text.starts_with("rig"));
+        assert!(text.starts_with("alm"));
         assert_eq!(text.parse::<Invite>().unwrap(), invite);
-        assert!("rigxyz".parse::<Invite>().is_err());
+        assert!("almxyz".parse::<Invite>().is_err());
         assert!(invite.leader_addr().relay_urls().next().is_some());
     }
 }

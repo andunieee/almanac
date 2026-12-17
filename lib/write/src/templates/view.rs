@@ -1,8 +1,8 @@
 //! The view {{NAME}}: what the members' apps show of the ledger's state, and the entries they
 //! ask for.
 
-use rigatonn_common::{key::KeyPart, key_path};
-use rigatonn_wasm_shared::{
+use almanac_common::{key::KeyPart, key_path};
+use almanac_wasm_shared::{
     state_get,
     view::{Action, Map, Outbox, Value, View, cel, column, json, text},
     view_app,

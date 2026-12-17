@@ -5,29 +5,29 @@ wasm_profile := "release"
 target_dir := `cargo metadata --format-version 1 --no-deps | sed -E 's/.*"target_directory":"([^"]*)".*/\1/'`
 wasm_path := target_dir / wasm_target / wasm_profile / "state_" + example + ".wasm"
 view_path := target_dir / wasm_target / wasm_profile / "view_" + example + ".wasm"
-data_dir := "./tmp/rigatonn-test"
+data_dir := "./tmp/almanac-test"
 
 # Build the example's state module and its view
 build:
   cargo build --release -p state_{{example}} -p view_{{example}} --target {{wasm_target}}
 
 build-cli:
-  cargo build --release -p rigatonn_cli
+  cargo build --release -p almanac_cli
 
 run kind="increase" data="amount=1":
   mkdir -p {{data_dir}}
-  cargo run -p rigatonn_cli -- --dir {{data_dir}} --filename {{wasm_path}} entry --kind {{kind}} --data {{data}}
+  cargo run -p almanac_cli -- --dir {{data_dir}} --filename {{wasm_path}} entry --kind {{kind}} --data {{data}}
 
 # Run the example's view in the terminal: prints its elements, reads commands from stdin
 view: build
   mkdir -p {{data_dir}}
-  cargo run -p rigatonn_cli -- --dir {{data_dir}} --filename {{wasm_path}} set-view {{example}} {{view_path}}
-  cargo run -p rigatonn_cli -- --dir {{data_dir}} view {{example}}
+  cargo run -p almanac_cli -- --dir {{data_dir}} --filename {{wasm_path}} set-view {{example}} {{view_path}}
+  cargo run -p almanac_cli -- --dir {{data_dir}} view {{example}}
 
 # Test the view host, and the app headlessly with the counter example, which the tests build
 test-views:
-  cargo test -p rigatonn -p rigatonn_common -p rigatonn_node
-  cargo test -p rigatonn_app_core -p rigatonn_app
+  cargo test -p almanac -p almanac_common -p almanac_node
+  cargo test -p almanac_app_core -p almanac_app
 
 # Build every example state module, to found ledgers with, and their views and schemas, to add to
 # them
@@ -42,19 +42,19 @@ reports:
 
 # Run the desktop app (its data under DATA_DIR, if set)
 run-app:
-  cargo run -p rigatonn_app
+  cargo run -p almanac_app
 
 # Build the admin app, with the wasm SDK it builds and embeds
 build-admin:
-  cargo build --release -p rigatonn_admin
+  cargo build --release -p almanac_admin
 
 # Run the admin app (its data under DATA_DIR, if set), with the wasm SDK it builds and embeds
 run-admin:
-  cargo run -p rigatonn_admin
+  cargo run -p almanac_admin
 
 # Test the admin app, with the wasm SDK it builds and embeds
 test-admin:
-  cargo test -p rigatonn_admin
+  cargo test -p almanac_admin
 
 # ABIs to build the Android library for, comma-separated (x86_64 for emulators)
 android_abis := "arm64-v8a"
@@ -88,12 +88,12 @@ run-android: build-android
   set -euo pipefail
   for d in $(adb devices | awk 'NR > 1 && $2 == "device" {print $1}'); do
     adb -s "$d" install -r {{apk}}
-    adb -s "$d" shell am start -n com.rigatonn.app/rigatonn.android.RigatonnActivity
+    adb -s "$d" shell am start -n com.almanac.app/almanac.android.AlmanacActivity
   done
 
 # Follow the Android app's log
 android-logs:
-  adb logcat -v color --pid=`adb shell pidof -s com.rigatonn.app`
+  adb logcat -v color --pid=`adb shell pidof -s com.almanac.app`
 
 # where hyperb's sources are, for its web renderer
 hyperb := "../hyperb"
@@ -122,7 +122,7 @@ server-web:
 
   # the query view
   cargo build --release --manifest-path bin/server/query/Cargo.toml --target {{wasm_target}}
-  $(bindgen bin/server/query/Cargo.lock) --target web --no-typescript --out-dir "$out/query/pkg" "$(target_of bin/server/query/Cargo.toml)/{{wasm_target}}/release/rigatonn_query.wasm"
+  $(bindgen bin/server/query/Cargo.lock) --target web --no-typescript --out-dir "$out/query/pkg" "$(target_of bin/server/query/Cargo.toml)/{{wasm_target}}/release/almanac_query.wasm"
   cp bin/server/query/static/index.html "$out/query/"
 
   # hyperb's web renderer, as its GitHub Pages build does: the wasm bundle, then the page its
@@ -145,18 +145,18 @@ server-web:
 
 # Build the SDK modules are compiled with (by the service, where a model writes them): the wasm32
 # rlibs of wasm_shared and its dependencies, the proc-macros they use, the crates modules may
-# name, and the rustc that built them. The admin app and `rig` build and embed their own (see
-# lib/write/build.rs), or the one RIGATONN_WASM_SDK names.
+# name, and the rustc that built them. The admin app and `alm` build and embed their own (see
+# lib/write/build.rs), or the one ALMANAC_WASM_SDK names.
 wasm-sdk out="target/wasm-sdk":
   #!/usr/bin/env bash
   set -euo pipefail
   rm -rf "{{out}}" && mkdir -p "{{out}}"
-  cargo build --release --target {{wasm_target}} -p rigatonn_wasm_shared --message-format=json-render-diagnostics |
+  cargo build --release --target {{wasm_target}} -p almanac_wasm_shared --message-format=json-render-diagnostics |
   python3 -I -c '
   import json, os, shutil, sys
   out = sys.argv[1]
   # the crates a module may use, by their names in its source
-  wanted = {"rigatonn_wasm_shared", "rigatonn_common", "serde", "serde_json", "rmpv", "rmp_serde", "log"}
+  wanted = {"almanac_wasm_shared", "almanac_common", "serde", "serde_json", "rmpv", "rmp_serde", "log"}
   externs = {}
   for line in sys.stdin:
       msg = json.loads(line)
@@ -208,19 +208,19 @@ service-web:
 
   web=bin/service/web
   cargo build --release --manifest-path "$web/Cargo.toml" --target {{wasm_target}}
-  $(bindgen "$web/Cargo.lock") --target web --no-typescript --out-dir "$out/app/pkg" "$(target_of "$web/Cargo.toml")/{{wasm_target}}/release/rigatonn_service_web.wasm"
+  $(bindgen "$web/Cargo.lock") --target web --no-typescript --out-dir "$out/app/pkg" "$(target_of "$web/Cargo.toml")/{{wasm_target}}/release/almanac_service_web.wasm"
   cp "$web/index.html" "$out/app/"
 
   query=bin/server/query
   cargo build --release --manifest-path "$query/Cargo.toml" --target {{wasm_target}}
-  $(bindgen "$query/Cargo.lock") --target web --no-typescript --out-dir "$out/query/pkg" "$(target_of "$query/Cargo.toml")/{{wasm_target}}/release/rigatonn_query.wasm"
+  $(bindgen "$query/Cargo.lock") --target web --no-typescript --out-dir "$out/query/pkg" "$(target_of "$query/Cargo.toml")/{{wasm_target}}/release/almanac_query.wasm"
   cp "$query/static/index.html" "$out/query/"
   ls -R "$out" | head -20
 
 # Run the service, with its data in ./data
 run-service: service-web
-  cargo run -p rigatonn_service
+  cargo run -p almanac_service
 
 # Run the entries editor
 run-entries:
-  cargo run -p rigatonn_entries
+  cargo run -p almanac_entries

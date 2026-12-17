@@ -69,7 +69,7 @@ impl Service {
             As::Session(cookie) => {
                 request = request
                     .header(header::COOKIE, cookie)
-                    .header("x-rigatonn", "1")
+                    .header("x-almanac", "1")
             }
             As::Key(key) => {
                 request = request.header(header::AUTHORIZATION, format!("Bearer {key}"))
@@ -339,7 +339,7 @@ async fn users_make_ledgers_reach_them_and_pay_for_them() {
     meter::measure_storage(&service.state);
     let (_, me) = service.call(&ana, "GET", "/app/api/me", None).await;
     let ana_id = me["id"].as_i64().unwrap();
-    let month = crate::billing::month_of(rigatonn::now_secs());
+    let month = crate::billing::month_of(almanac::now_secs());
     let usage = service.state.db.usage(ana_id, &month).unwrap();
     let of = |metric| {
         usage
@@ -411,7 +411,7 @@ async fn users_sign_in_with_their_secret_or_google() {
                         "test-client",
                         &format!("g-{who}"),
                         &format!("{who}@example.com"),
-                        rigatonn::now_secs() + 3600,
+                        almanac::now_secs() + 3600,
                     )
                 }))
             },

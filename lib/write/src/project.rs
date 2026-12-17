@@ -4,7 +4,7 @@
 //! - `ledger.toml`: its name, its members (by their keys, in hex: devices become members with
 //!   invites, so it only names, or leaves out, those that are), and once it's founded (or
 //!   exported), its `id`;
-//! - `rule.cel`: the CEL expression that says who may write what (see [`rigatonn::Rule`]);
+//! - `rule.cel`: the CEL expression that says who may write what (see [`almanac::Rule`]);
 //! - `dictation.toml`: the models of providers the apps take dictation with, if they do;
 //! - its programs, by file name (see [`Program`]): `state`, `schema`, `view_<name>` and
 //!   `report_<name>`, each either `.rs`, its source, compiled when it's pushed, or `.wasm`, built
@@ -17,14 +17,14 @@ use crate::{
     LedgerStore,
     programs::{self, Files, Program},
 };
-use rigatonn::{
+use almanac::{
     ApplyReport, Config, DEFAULT_RULE, Dictation, LedgerId, Member, ModuleHash, Modules, Rule,
 };
-use rigatonn_common::{
+use almanac_common::{
     ai::{Account, Wire},
     entry::{from_hex, to_hex},
 };
-use rigatonn_node::{Ledger, Library};
+use almanac_node::{Ledger, Library};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::Path};
 
@@ -36,9 +36,9 @@ pub const RULE_FILE: &str = "rule.cel";
 pub const DICTATION_FILE: &str = "dictation.toml";
 
 const LEDGER_HEADER: &str = "\
-# The ledger this directory is of. `rig push` founds it the first time, and writes its id here;
+# The ledger this directory is of. `alm push` founds it the first time, and writes its id here;
 # from then on it updates it, as its leader. Members are by their keys (node ids), in hex: devices
-# become members with invites (`rig invite`), and here they're renamed or taken out.
+# become members with invites (`alm invite`), and here they're renamed or taken out.
 ";
 
 const DICTATION_TEMPLATE: &str = "\
@@ -318,7 +318,7 @@ fn members(meta: &Meta, config: &Config) -> Result<Vec<Member>, String> {
         if !config.is_member(&key) {
             return Err(format!(
                 "{LEDGER_FILE} names {}, which isn't a member: devices become members with \
-                 invites (`rig invite`)",
+                 invites (`alm invite`)",
                 member.key
             ));
         }

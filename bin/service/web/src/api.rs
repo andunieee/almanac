@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 async fn send(method: Method, url: &str, body: Option<&Value>) -> Result<Response, String> {
     let builder = RequestBuilder::new(url)
         .method(method)
-        .header("x-rigatonn", "1");
+        .header("x-almanac", "1");
     let request = match body {
         Some(body) => builder.json(body).map_err(|e| e.to_string())?,
         None => builder.build().map_err(|e| e.to_string())?,

@@ -36,8 +36,8 @@ pub fn label_in<Tz: TimeZone>(tz: &Tz, when: u64, until: Option<u64>) -> String 
 
 /// A value that's a time (seconds since the unix epoch), as a schema says to show it: its
 /// local day, or to the minute (or the second, if it has some).
-pub fn shown(secs: u64, how: rigatonn_common::schema::TimeShown) -> String {
-    use rigatonn_common::schema::TimeShown;
+pub fn shown(secs: u64, how: almanac_common::schema::TimeShown) -> String {
+    use almanac_common::schema::TimeShown;
     let Some(at) = chrono::Local.timestamp_opt(secs as i64, 0).earliest() else {
         return secs.to_string();
     };

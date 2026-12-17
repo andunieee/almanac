@@ -5,8 +5,8 @@
 //! The state keeps `tasks.<id>` (`{title, due, done, added}`, `added` in unix seconds), and how
 //! many are `open` and `done`.
 
-use rigatonn_common::{key::KeyPart, key_path};
-use rigatonn_wasm_shared::{
+use almanac_common::{key::KeyPart, key_path};
+use almanac_wasm_shared::{
     state::{Entry, Stop},
     state_app, state_delete, state_get, state_incr, state_set,
 };

@@ -1,27 +1,27 @@
 //! What the admin app does, behind its UI: it's a peer like the others (it holds ledgers and syncs
 //! them with their members over iroh), which founds ledgers and leads them. For each it keeps the
-//! files of its programs as they're being written (see [`rigatonn_write::programs`]), which a
+//! files of its programs as they're being written (see [`almanac_write::programs`]), which a
 //! agent edits too, in a conversation, until they're published: compiled, and named in a new
 //! config with their sources. Its own accounts with providers of models are in `ai.json`, and a
 //! ledger's leader lends its members one of them for dictation, in the ledger's config.
 //!
-//! Its data is under `DATA_DIR`, or `rigatonn-admin` in the platform's data directory:
+//! Its data is under `DATA_DIR`, or `almanac-admin` in the platform's data directory:
 //! `ledgers/`, `iroh.key`, `ai.json`, and `drafts/<ledger>/`, the files of each ledger's programs
 //! as they're being written.
 
 use futures_channel::oneshot;
-use rigatonn::{Config, LedgerId, ModuleHash, Modules, RedbStore, Source};
-use rigatonn_common::{ai::Account, entry::to_hex};
-use rigatonn_llm::{
+use almanac::{Config, LedgerId, ModuleHash, Modules, RedbStore, Source};
+use almanac_common::{ai::Account, entry::to_hex};
+use almanac_llm::{
     self as llm, Ai, Client, Turn, Wire,
     agent::{self, Event, Stop},
 };
-use rigatonn_node::{
+use almanac_node::{
     Ledger, Library,
     library::lock,
     net::{self, Handle},
 };
-use rigatonn_write::{
+use almanac_write::{
     fetch::{Fetch, Reach},
     programs::{self, Bench, Files, LANGUAGE, Program, write_draft},
 };
@@ -225,13 +225,13 @@ impl Admin {
     pub fn open(data_dir: PathBuf, name: String, listener: Listener) -> Result<Arc<Admin>, String> {
         let fail = |e: anyhow::Error| format!("{e:#}");
         std::fs::create_dir_all(&data_dir).map_err(|e| e.to_string())?;
-        let sdk = std::env::var_os("RIGATONN_WASM_SDK")
+        let sdk = std::env::var_os("ALMANAC_WASM_SDK")
             .map(PathBuf::from)
             .unwrap_or_else(|| data_dir.join("wasm-sdk"));
-        if !rigatonn_write::compile::available(&sdk) {
+        if !almanac_write::compile::available(&sdk) {
             return Err(format!(
                 "There's no wasm SDK to compile programs with in {}: build one with `just \
-                 wasm-sdk`, or say where it is in RIGATONN_WASM_SDK.",
+                 wasm-sdk`, or say where it is in ALMANAC_WASM_SDK.",
                 sdk.display()
             ));
         }
@@ -260,7 +260,7 @@ impl Admin {
             name,
             sdk,
             ai: Mutex::new(ai),
-            llm: Arc::new(Client::new("rigatonn-admin")),
+            llm: Arc::new(Client::new("almanac-admin")),
             workspaces: Mutex::default(),
             names: Mutex::default(),
             note: Mutex::new(problems.join("\n")),
@@ -356,7 +356,7 @@ impl Admin {
         id: &str,
         change: impl FnOnce(&mut Config),
         modules: Modules,
-    ) -> Result<rigatonn::ApplyReport, String> {
+    ) -> Result<almanac::ApplyReport, String> {
         let ledger = self.led(id)?;
         let report = self
             .library
@@ -624,7 +624,7 @@ impl Admin {
             account => ai.lent(account, model).map(Some),
         };
         let dictation = match (lend(chat)?, lend(speech)?) {
-            (Some(chat), speech) => Some(rigatonn::Dictation { chat, speech }),
+            (Some(chat), speech) => Some(almanac::Dictation { chat, speech }),
             (None, None) => None,
             (None, Some(_)) => return Err("Speech is only for dictation: pick its model.".into()),
         };
@@ -656,7 +656,7 @@ impl Admin {
             files: Arc::new(Mutex::new(files)),
             revisions: Mutex::default(),
             chat: Mutex::new(Chat {
-                id: rigatonn_write::random_hex(8),
+                id: almanac_write::random_hex(8),
                 ..Chat::default()
             }),
             publishing: Mutex::default(),
@@ -809,7 +809,7 @@ impl Admin {
         };
         // it's the user's own computer: the model reaches anything they could
         let mut tools = Bench::new(work.files.clone(), Some(ledger), self.sdk.clone(), changed)
-            .fetching(Fetch::new("rigatonn-admin", Reach::Anywhere));
+            .fetching(Fetch::new("almanac-admin", Reach::Anywhere));
         let (admin, llm) = (self.clone(), self.llm.clone());
         let job = async move {
             let heard = |event: Event| {
@@ -871,7 +871,7 @@ impl Admin {
             return Err("It's still answering.".into());
         }
         *chat = Chat {
-            id: rigatonn_write::random_hex(8),
+            id: almanac_write::random_hex(8),
             ..Chat::default()
         };
         drop(chat);
@@ -1060,7 +1060,7 @@ impl Admin {
 
     /// Becomes a member of the ledger an invite is to, and joins it.
     pub fn join(&self, code: &str) -> Result<(), String> {
-        let invite: rigatonn_node::Invite = code.parse().map_err(|e| format!("{e}"))?;
+        let invite: almanac_node::Invite = code.parse().map_err(|e| format!("{e}"))?;
         if self.library.contains(&invite.ledger) {
             return Err("That ledger is here already.".into());
         }

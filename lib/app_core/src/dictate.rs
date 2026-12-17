@@ -8,8 +8,8 @@ use crate::{
     engine::Engine,
     view::{Input, ViewTree, Widget},
 };
-use rigatonn::Store;
-use rigatonn_llm::{
+use almanac::Store;
+use almanac_llm::{
     Call, Client, Provider, Tool, Turn,
     agent::{Stop, Tools, converse},
 };
@@ -82,7 +82,7 @@ pub async fn dictate<S: Store + Send + Sync + 'static>(
         "The ledger is {ledger}. It's {now}.\n\nIts view:\n{}\nThe user said: {said}",
         describe(&engine.view().0)
     ))];
-    let conversation = format!("dictate-{}", rigatonn::now_secs());
+    let conversation = format!("dictate-{}", almanac::now_secs());
     let mut form = Form {
         engine,
         mode,

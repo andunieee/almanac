@@ -2,7 +2,7 @@
 //! of their API keys (`Authorization: Bearer <key>`). Either only reaches the user's own ledgers,
 //! and a key maybe only some of them, and maybe only to read.
 //!
-//! The dashboard's requests that change things carry the header `x-rigatonn: 1` too, which pages of
+//! The dashboard's requests that change things carry the header `x-almanac: 1` too, which pages of
 //! other sites can't send without asking first: a cookie alone doesn't change anything.
 
 use crate::{
@@ -16,14 +16,14 @@ use axum::{
     http::{HeaderMap, HeaderValue, Method, header},
     response::{IntoResponse, Redirect, Response},
 };
-use rigatonn_serve::{ApiError, random_hex, reports::cookie};
+use almanac_serve::{ApiError, random_hex, reports::cookie};
 use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;
 
-pub const COOKIE: &str = "rigatonn_service_session";
+pub const COOKIE: &str = "almanac_service_session";
 /// what the dashboard's requests that change things carry
-pub const CSRF_HEADER: &str = "x-rigatonn";
+pub const CSRF_HEADER: &str = "x-almanac";
 const SESSION_DAYS: u64 = 30;
 
 /// Who's asking.
@@ -88,7 +88,7 @@ impl Caller {
 
 /// Checks `user` may still spend this month: what they owe for it is under their limit.
 pub fn may_spend(state: &AppState, user: &User) -> Result<(), ApiError> {
-    let month = month_of(rigatonn::now_secs());
+    let month = month_of(almanac::now_secs());
     let usage = state
         .db
         .usage(user.id, &month)
@@ -173,7 +173,7 @@ pub fn may_sign_up(state: &AppState, invite: &str) -> Result<(), ApiError> {
 /// A new session for `user`, as the cookie that carries it.
 pub fn session_cookie(state: &AppState, user: &User) -> Result<HeaderValue, ApiError> {
     let token = random_hex(32);
-    let expires = rigatonn::now_secs() + SESSION_DAYS * 86_400;
+    let expires = almanac::now_secs() + SESSION_DAYS * 86_400;
     state
         .db
         .add_session(&token, user.id, expires)
@@ -291,7 +291,7 @@ pub async fn sign_out(
     let mut response = Json(serde_json::json!({})).into_response();
     response.headers_mut().insert(
         header::SET_COOKIE,
-        HeaderValue::from_static("rigatonn_service_session=; Path=/; Max-Age=0; HttpOnly"),
+        HeaderValue::from_static("almanac_service_session=; Path=/; Max-Age=0; HttpOnly"),
     );
     Ok(response)
 }

@@ -1,4 +1,4 @@
-//! Drives the app headlessly over a ledger running rigatonn's shop example, which it builds
+//! Drives the app headlessly over a ledger running almanac's shop example, which it builds
 //! for WASM first. Set SHOT_DIR to also save a screenshot at some steps.
 
 use std::path::PathBuf;
@@ -31,7 +31,7 @@ fn found_shop(library: &Library, me: &str) -> std::sync::Arc<crate::book::Ledger
     library
         .set_module(
             &ledger.id,
-            &rigatonn::Role::Schema,
+            &almanac::Role::Schema,
             Some(shop_forms().to_vec()),
         )
         .unwrap();
@@ -73,7 +73,7 @@ fn build(package: &str) -> Vec<u8> {
 }
 
 fn harness(dir: &std::path::Path) -> Harness<'static, App> {
-    let author = rigatonn::Author::from_secret([7; 32]);
+    let author = almanac::Author::from_secret([7; 32]);
     let (library, _) = Library::open(dir, author).unwrap();
     let ledger = found_shop(&library, "me");
     let book = Book::open(ledger);
@@ -340,7 +340,7 @@ fn eventually(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
-/// A ledger made elsewhere (a rigatonn app, which runs the same node) is joined once its
+/// A ledger made elsewhere (a almanac app, which runs the same node) is joined once its
 /// leader makes this peer a member, and they sync.
 #[test]
 fn joins_a_ledger_and_syncs() {
@@ -351,7 +351,7 @@ fn joins_a_ledger_and_syncs() {
     let leader = crate::node::Node::open(a.path(), "leader").unwrap();
     let member = crate::node::Node::open(b.path(), "member").unwrap();
     let ledger = found_shop(&leader.library, "leader");
-    let invite = rigatonn_node::Invite {
+    let invite = almanac_node::Invite {
         ledger: ledger.id,
         nonce: leader.library.invite(&ledger.id).unwrap(),
         leader: leader.id(),

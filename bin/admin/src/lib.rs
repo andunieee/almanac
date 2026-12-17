@@ -20,20 +20,20 @@ mod peers;
 mod programs;
 
 use freya::prelude::*;
-use rigatonn_app::{
+use almanac_app::{
     theme::{Base, Palette, use_init_palette_with, use_palette},
     widgets::*,
 };
 
 use crate::model::{Model, Snapshot, use_model};
 
-/// Where the admin keeps its data: `DATA_DIR`, or `rigatonn-admin` in the platform's data
+/// Where the admin keeps its data: `DATA_DIR`, or `almanac-admin` in the platform's data
 /// directory.
 fn data_dir() -> std::path::PathBuf {
     std::env::var_os("DATA_DIR")
         .map(Into::into)
-        .or_else(|| dirs::data_dir().map(|d| d.join("rigatonn-admin")))
-        .unwrap_or_else(|| "rigatonn-admin".into())
+        .or_else(|| dirs::data_dir().map(|d| d.join("almanac-admin")))
+        .unwrap_or_else(|| "almanac-admin".into())
 }
 
 /// The admin's look: slate greys around amber, with square corners, unlike the apps' green.
@@ -64,7 +64,7 @@ pub fn app() -> impl IntoElement {
     let mut failed = use_state(|| None::<String>);
     use_hook(move || {
         spawn(async move {
-            let name = rigatonn_common::default_name(
+            let name = almanac_common::default_name(
                 &gethostname::gethostname().to_string_lossy(),
                 "admin",
             );
@@ -146,7 +146,7 @@ impl Component for Shell {
                 label()
                     .font_size(11.)
                     .font_weight(FontWeight::BOLD)
-                    .text("RIGATONN"),
+                    .text("ALMANAC"),
             )
             .child(
                 label()

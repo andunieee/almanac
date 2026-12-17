@@ -22,8 +22,8 @@
 //! - `owed`: what all leases owe;
 //! - `names.<buildings, units, tenants or leases>.<id>`: what each is called.
 
-use rigatonn_common::{key::KeyPart, key_path};
-use rigatonn_wasm_shared::{
+use almanac_common::{key::KeyPart, key_path};
+use almanac_wasm_shared::{
     state::{Entry, Stop},
     state_app, state_get, state_incr, state_set,
 };

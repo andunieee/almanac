@@ -6,7 +6,7 @@
 //! takes members out and changes rules.
 
 use freya::prelude::*;
-use rigatonn_app_core::{LedgerView, Role};
+use almanac_app_core::{LedgerView, Role};
 
 use crate::{model::use_model, platform, theme::use_palette, use_nav, widgets::*};
 

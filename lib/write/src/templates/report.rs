@@ -1,8 +1,8 @@
 //! The report {{NAME}}: a page made from the ledger's state, which the apps open or share and
 //! servers publish.
 
-use rigatonn_common::{key::KeyPart, key_path};
-use rigatonn_wasm_shared::{
+use almanac_common::{key::KeyPart, key_path};
+use almanac_wasm_shared::{
     report::{Param, Params, Report, ReportFile, escape_html},
     report_app, state_get,
 };

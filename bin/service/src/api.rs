@@ -1,4 +1,4 @@
-//! The HTTP API. Under `/api`, what the Rigatonn server's API does, on the caller's own
+//! The HTTP API. Under `/api`, what the Almanac server's API does, on the caller's own
 //! ledgers only, with their API key (`Authorization: Bearer <key>`) or signed in; under
 //! `/app/api`, what the dashboard does besides: accounts, ledgers from templates and models,
 //! sources, views, keys and usage.
@@ -21,12 +21,12 @@ use axum::{
     http::{HeaderMap, Method, header},
     response::{IntoResponse, Response},
 };
-use rigatonn::Role;
-use rigatonn_common::{
+use almanac::Role;
+use almanac_common::{
     entry::EntryOutput,
     schema::{EntrySchema, LabelRequest, StateLabelRequest},
 };
-use rigatonn_serve::{
+use almanac_serve::{
     ApiError,
     ledgers::{
         ConfigRequest, ConfigResponse, EntriesParams, EntryRequest, EntryResponse, LedgerOutput,
@@ -43,7 +43,7 @@ fn internal(err: anyhow::Error) -> ApiError {
     ApiError::internal(format!("{err:#}"))
 }
 
-// the ledger API, as the Rigatonn server has it
+// the ledger API, as the Almanac server has it
 
 pub async fn node(
     State(state): S,
@@ -104,7 +104,7 @@ pub async fn join(
     let caller = caller(&state, &method, &headers)?;
     caller.may_add()?;
     caller.may_spend(&state)?;
-    let invite: rigatonn_node::Invite = request
+    let invite: almanac_node::Invite = request
         .invite
         .parse()
         .map_err(|e: anyhow::Error| ApiError::bad_request(e.to_string()))?;
@@ -206,7 +206,7 @@ pub async fn form(
         .with_env(&ledger, move |env| {
             let Some(mut session) = env
                 .schema_session()
-                .map_err(rigatonn_serve::ledgers::run_error)?
+                .map_err(almanac_serve::ledgers::run_error)?
             else {
                 return Ok(None);
             };
@@ -246,7 +246,7 @@ pub async fn labels(
         .with_env(&ledger, move |env| {
             let session = env
                 .schema_session()
-                .map_err(rigatonn_serve::ledgers::run_error)?;
+                .map_err(almanac_serve::ledgers::run_error)?;
             let Some(mut session) = session else {
                 return Ok(None);
             };
@@ -262,7 +262,7 @@ pub async fn labels(
     })))
 }
 
-/// The ledger as the files of its directory (see `rigatonn_write::project`), packed in a
+/// The ledger as the files of its directory (see `almanac_write::project`), packed in a
 /// `.tar.gz`: to edit and push with the CLI, here or to a ledger of its own elsewhere.
 pub async fn export(
     State(state): S,
@@ -272,7 +272,7 @@ pub async fn export(
 ) -> Result<Response, ApiError> {
     dashboard(&state, &method, &headers)?.reaches(&state, &ledger, false)?;
     let found = state.peer.ledger(&ledger)?;
-    let (files, _) = rigatonn_serve::write::project::export(&found);
+    let (files, _) = almanac_serve::write::project::export(&found);
     let name: String = (found.name().to_lowercase().chars())
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect();
@@ -300,7 +300,7 @@ fn tar_gz(dir: &str, files: &BTreeMap<String, Vec<u8>>) -> anyhow::Result<Vec<u8
         let mut header = tar::Header::new_gnu();
         header.set_size(contents.len() as u64);
         header.set_mode(0o644);
-        header.set_mtime(rigatonn::now_secs());
+        header.set_mtime(almanac::now_secs());
         tar.append_data(&mut header, format!("{dir}/{name}"), contents.as_slice())?;
     }
     Ok(tar.into_inner()?.finish()?)
@@ -443,7 +443,7 @@ pub async fn ledger_detail(
         .ok()
         .flatten()
         .map(|(entry, why)| (entry.to_string(), why));
-    let month = month_of(rigatonn::now_secs());
+    let month = month_of(almanac::now_secs());
     let usage = state
         .db
         .usage_by_ledger(caller.user.id, &month)
@@ -476,7 +476,7 @@ pub async fn compile(
     let caller = dashboard(&state, &method, &headers)?;
     let wasm = modules::compiled(&state, &caller, &request.source).await?;
     Ok(Json(json!({
-        "module": rigatonn::ModuleHash::of(&wasm).to_hex(),
+        "module": almanac::ModuleHash::of(&wasm).to_hex(),
         "size": wasm.len(),
     })))
 }
@@ -658,7 +658,7 @@ pub async fn put_view(
             access: Access::Private,
             link: None,
             enabled: true,
-            created: rigatonn::now_secs(),
+            created: almanac::now_secs(),
         },
         None => {
             return Err(ApiError::bad_request(
@@ -674,7 +674,7 @@ pub async fn put_view(
     view.access = request.access;
     view.enabled = request.enabled;
     if view.access == Access::Link && view.link.is_none() {
-        view.link = Some(rigatonn_serve::random_hex(16));
+        view.link = Some(almanac_serve::random_hex(16));
     }
     state.db.put_view(&view).map_err(internal)?;
     Ok(Json(view))
@@ -694,7 +694,7 @@ pub async fn new_link(
         .map_err(internal)?
         .filter(|v| v.user == caller.user.id)
         .ok_or_else(|| ApiError::not_found("no such view"))?;
-    view.link = Some(rigatonn_serve::random_hex(16));
+    view.link = Some(almanac_serve::random_hex(16));
     state.db.put_view(&view).map_err(internal)?;
     Ok(Json(view))
 }
@@ -751,7 +751,7 @@ pub async fn new_key(
             caller.reaches(&state, ledger, false)?;
         }
     }
-    let key = format!("rs_{}", rigatonn_serve::random_hex(24));
+    let key = format!("rs_{}", almanac_serve::random_hex(24));
     let made = state
         .db
         .add_api_key(
@@ -801,7 +801,7 @@ pub async fn usage(
     let user = caller.user.id;
     let month = query
         .month
-        .unwrap_or_else(|| month_of(rigatonn::now_secs()));
+        .unwrap_or_else(|| month_of(almanac::now_secs()));
     let usage = state.db.usage(user, &month).map_err(internal)?;
     let invoice = state.config.prices.invoice(&month, &usage);
     let by_ledger: BTreeMap<String, Value> = state

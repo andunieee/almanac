@@ -3,13 +3,13 @@
 
 use std::sync::Arc;
 
-use rigatonn::{Impact, Query, RedbStore, RunError, ViewSession};
-use rigatonn_common::entry::EntryId;
-use rigatonn_common::schema::{EntrySchema, LabelRequest, SuggestRequest, Suggestion};
+use almanac::{Impact, Query, RedbStore, RunError, ViewSession};
+use almanac_common::entry::EntryId;
+use almanac_common::schema::{EntrySchema, LabelRequest, SuggestRequest, Suggestion};
 
 use crate::model::Entry;
 
-pub type Ledger = rigatonn_node::Ledger<RedbStore>;
+pub type Ledger = almanac_node::Ledger<RedbStore>;
 
 /// A live entry.
 #[derive(Clone, Debug, PartialEq)]

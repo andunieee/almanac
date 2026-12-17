@@ -1,8 +1,8 @@
 [package]
-name = "rigatonn_query"
+name = "almanac_query"
 version = "0.1.0"
 edition = "2024"
-description = "The server's built-in query view: a page to browse the ledgers' states and entries, built to wasm by `just server-web`"
+description = "The server's built-in query report: a page to browse the ledgers' states and entries, built to wasm by `just server-web`"
 
 [lib]
 crate-type = ["cdylib"]

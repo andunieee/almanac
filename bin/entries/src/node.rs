@@ -1,5 +1,5 @@
-//! This app as a rigatonn peer: the ledgers it holds, kept in sync with their other members
-//! over iroh. It's only ever a member: ledgers are founded and led in the rigatonn apps, so it
+//! This app as a almanac peer: the ledgers it holds, kept in sync with their other members
+//! over iroh. It's only ever a member: ledgers are founded and led in the almanac apps, so it
 //! never changes a config, nor takes over a ledger it's offered to lead.
 
 use std::collections::{HashSet, VecDeque};
@@ -8,10 +8,10 @@ use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 
 use eframe::egui;
 use iroh::PublicKey;
-use rigatonn::{LedgerId, RedbStore};
-use rigatonn_node::net;
+use almanac::{LedgerId, RedbStore};
+use almanac_node::net;
 
-pub type Library = rigatonn_node::Library<RedbStore>;
+pub type Library = almanac_node::Library<RedbStore>;
 
 const LOG_LINES: usize = 50;
 
@@ -111,7 +111,7 @@ impl Node {
 
     /// Becomes a member of the ledger an invite is to, and joins it.
     pub fn join(&self, invite: &str) -> anyhow::Result<()> {
-        let invite: rigatonn_node::Invite = invite.parse()?;
+        let invite: almanac_node::Invite = invite.parse()?;
         anyhow::ensure!(
             !self.library.contains(&invite.ledger),
             "that ledger is here already"

@@ -3,8 +3,8 @@
 //! `last` being the last day kept, in days since 1970 (UTC), and the streak the days kept in
 //! a row up to it.
 
-use rigatonn_common::{key::KeyPart, key_path};
-use rigatonn_wasm_shared::{
+use almanac_common::{key::KeyPart, key_path};
+use almanac_wasm_shared::{
     state::{Entry, Stop},
     state_app, state_get, state_set,
 };

@@ -87,7 +87,7 @@ pub enum Access {
 
 /// The hash a secret is kept as.
 pub fn hash_secret(secret: &str) -> String {
-    rigatonn_common::entry::to_hex(&Sha256::digest(secret.as_bytes()))
+    almanac_common::entry::to_hex(&Sha256::digest(secret.as_bytes()))
 }
 
 impl Db {
@@ -167,7 +167,7 @@ impl Db {
         google: Option<(&str, &str)>,
         limit: f64,
     ) -> anyhow::Result<User> {
-        let created = rigatonn::now_secs();
+        let created = almanac::now_secs();
         let conn = self.conn();
         conn.execute(
             "INSERT INTO users (secret, google_sub, google_email, limit_usd, created)
@@ -271,7 +271,7 @@ impl Db {
             .conn()
             .query_row(
                 "SELECT user_id FROM sessions WHERE token = ? AND expires > ?",
-                params![hash_secret(token), rigatonn::now_secs() as i64],
+                params![hash_secret(token), almanac::now_secs() as i64],
                 |row| row.get(0),
             )
             .optional()?)
@@ -302,7 +302,7 @@ impl Db {
         ledgers: Option<&[String]>,
         write: bool,
     ) -> anyhow::Result<ApiKey> {
-        let created = rigatonn::now_secs();
+        let created = almanac::now_secs();
         let prefix: String = key.chars().take(8).collect();
         let ledgers_json = ledgers.map(|l| serde_json::to_string(l).unwrap_or_default());
         let conn = self.conn();
@@ -378,7 +378,7 @@ impl Db {
     /// Makes `ledger` the user's, unless it's someone else's. Says whether it's theirs.
     pub fn claim_ledger(&self, user: UserId, ledger: &str) -> anyhow::Result<bool> {
         let conn = self.conn();
-        let now = rigatonn::now_secs() as i64;
+        let now = almanac::now_secs() as i64;
         conn.execute(
             "INSERT OR IGNORE INTO ledgers (id, user_id, created, sampled) VALUES (?, ?, ?, ?)",
             params![ledger, user, now, now],
@@ -550,7 +550,7 @@ impl Db {
         if amount == 0 {
             return Ok(());
         }
-        let month = month_of(rigatonn::now_secs());
+        let month = month_of(almanac::now_secs());
         self.conn().execute(
             "INSERT INTO usage (user_id, month, ledger, metric, amount) VALUES (?, ?, ?, ?, ?)
              ON CONFLICT (user_id, month, ledger, metric) DO UPDATE SET amount = amount + ?5",
@@ -683,14 +683,14 @@ mod tests {
     fn secrets_are_kept_hashed() {
         let (_dir, db) = db();
         let ana = db.add_user("ana's", None, 10.0).unwrap();
-        db.add_session("token", ana.id, rigatonn::now_secs() + 60)
+        db.add_session("token", ana.id, almanac::now_secs() + 60)
             .unwrap();
         assert_eq!(db.session("token").unwrap(), Some(ana.id));
         assert_eq!(db.session("other").unwrap(), None);
-        db.add_session("stale", ana.id, rigatonn::now_secs() - 1)
+        db.add_session("stale", ana.id, almanac::now_secs() - 1)
             .unwrap();
         assert_eq!(db.session("stale").unwrap(), None);
-        db.add_session("elsewhere", ana.id, rigatonn::now_secs() + 60)
+        db.add_session("elsewhere", ana.id, almanac::now_secs() + 60)
             .unwrap();
         db.remove_other_sessions(ana.id, "token").unwrap();
         assert_eq!(db.session("elsewhere").unwrap(), None);
@@ -730,7 +730,7 @@ mod tests {
         db.add_usage(ana.id, "l1", Metric::Fuel, 7).unwrap();
         db.add_usage(ana.id, "l2", Metric::Fuel, 1).unwrap();
         db.add_usage(ana.id, "", Metric::Compiles, 2).unwrap();
-        let month = month_of(rigatonn::now_secs());
+        let month = month_of(almanac::now_secs());
         let mut usage = db.usage(ana.id, &month).unwrap();
         usage.sort_by_key(|(m, _)| m.name());
         assert_eq!(usage, vec![(Metric::Compiles, 2), (Metric::Fuel, 13)]);

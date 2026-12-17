@@ -433,7 +433,7 @@ fn Settings(ledger: api::Ledger, reload: RwSignal<u32>) -> impl IntoView {
                 </label>
                 <fieldset>
                     <legend>"Members"</legend>
-                    <p class="muted small">"Peers that hold the ledger and may write to it: the Rigatonn apps, other servers. Add one by its node id, which the app shows."</p>
+                    <p class="muted small">"Peers that hold the ledger and may write to it: the Almanac apps, other servers. Add one by its node id, which the app shows."</p>
                     {move || members.get().into_iter().enumerate().map(|(n, m)| {
                         let leader = m.key == ledger.leader;
                         view! {

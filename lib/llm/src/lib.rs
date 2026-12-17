@@ -15,7 +15,7 @@ pub mod testing;
 
 pub use pool::{Ai, Listed, Pick};
 pub use reqwest;
-pub use rigatonn_common::ai::{Account, Wire};
+pub use almanac_common::ai::{Account, Wire};
 
 /// a model thinking through a long reply with many tools takes a while
 const TIMEOUT: Duration = Duration::from_secs(300);
@@ -218,10 +218,6 @@ pub struct Provider {
     pub wire: Wire,
     pub api_key: String,
     pub model: String,
-    /// what it listed the last time it was asked, when providers were kept this way (the app's
-    /// one, and the server's)
-    #[serde(default)]
-    pub models: Vec<String>,
 }
 
 impl Provider {
@@ -314,7 +310,7 @@ pub fn http_builder(agent: &str) -> reqwest::ClientBuilder {
 }
 
 impl Client {
-    /// A client that says it's `agent` (e.g. `rigatonn-server`).
+    /// A client that says it's `agent` (e.g. `almanac-server`).
     pub fn new(agent: &str) -> Self {
         let http = http_builder(agent)
             .timeout(TIMEOUT)
@@ -808,7 +804,6 @@ mod tests {
             wire: Wire::OpenAi,
             api_key: "k".into(),
             model: "whisper-1".into(),
-            models: Vec::new(),
         };
         let heard = Client::new("test")
             .transcribe(&provider, b"RIFF".to_vec(), "said.wav")
@@ -836,7 +831,6 @@ mod tests {
             wire: Wire::OpenAi,
             api_key: String::new(),
             model: "m".into(),
-            models: Vec::new(),
         };
         let reply = Client::new("test")
             .complete(&provider, "", "sys", &history(), &[])

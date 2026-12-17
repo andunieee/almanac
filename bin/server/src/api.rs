@@ -9,8 +9,8 @@ use axum::{
     extract::{Path, Query, State as AxumState},
     http::{HeaderMap, header::AUTHORIZATION},
 };
-use rigatonn_common::entry::EntryOutput;
-use rigatonn_serve::{
+use almanac_common::entry::EntryOutput;
+use almanac_serve::{
     ApiError,
     ledgers::{EntriesParams, EntryRequest, EntryResponse, LedgerOutput, Peer, ledger_output},
 };
@@ -20,7 +20,7 @@ use std::{path::PathBuf, sync::Arc};
 pub(crate) struct AppState {
     pub(crate) data_dir: PathBuf,
     pub(crate) settings: Arc<settings::Store>,
-    pub(crate) reports: Arc<rigatonn_serve::reports::Reports>,
+    pub(crate) reports: Arc<almanac_serve::reports::Reports>,
     /// where the dashboard answers over HTTP, on the same host
     pub(crate) admin_port: u16,
     /// the ledgers it holds, and its node
@@ -136,7 +136,7 @@ fn authorize(
         .read()
         .api_keys
         .iter()
-        .find(|k| rigatonn_serve::same(token.as_bytes(), k.key.as_bytes()))
+        .find(|k| almanac_serve::same(token.as_bytes(), k.key.as_bytes()))
         .cloned()
         .ok_or_else(|| ApiError::unauthorized("invalid api key"))?;
     if write && !key.write {

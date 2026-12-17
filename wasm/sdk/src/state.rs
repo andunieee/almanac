@@ -8,14 +8,14 @@
 //!     Ok(())
 //! }
 //!
-//! rigatonn_wasm_shared::state_app!(apply);
+//! almanac_wasm_shared::state_app!(apply);
 //! ```
 //!
 //! The host runs it on every entry of the ledger, in the order the events happened. It changes
 //! the state through [`state_set`](crate::state_set) and the like; those changes only stay if it
 //! returns `Ok`. When it doesn't, the [`Stop`] says what to do instead.
 
-pub use rigatonn_common::entry::Entry;
+pub use almanac_common::entry::Entry;
 
 use crate::StateError;
 
@@ -82,7 +82,7 @@ pub fn process(bytes: &[u8], apply: impl FnOnce(&Entry) -> Result<(), Stop>) {
 #[macro_export]
 macro_rules! state_app {
     ($apply:path) => {
-        mod __rigatonn_state {
+        mod __almanac_state {
             use super::*;
 
             static LOGGER: $crate::logger::Logger = $crate::logger::Logger;

@@ -1,8 +1,8 @@
 //! The cattle ranching template's forms: the entries its state module takes, for apps that edit
 //! entries themselves, with animals suggested and shown by name and tag.
 
-use rigatonn_common::{key::KeyPart, key_path};
-use rigatonn_wasm_shared::{
+use almanac_common::{key::KeyPart, key_path};
+use almanac_wasm_shared::{
     schema::{
         EntrySchema, KeySchema, KindSchema, LabelRequest, PathSchema, Schema, StateLabelRequest,
         SuggestRequest, Suggestion, Value,

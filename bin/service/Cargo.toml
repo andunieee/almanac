@@ -1,8 +1,8 @@
 [package]
-name = "rigatonn_service"
+name = "almanac_service"
 version.workspace = true
 edition.workspace = true
-description = "A hosted Rigatonn peer: it holds ledgers for many users, who make them in a web dashboard and pay for what their state modules and views burn and keep"
+description = "A hosted Almanac peer: it holds ledgers for many users, who make them in a web dashboard and pay for what their state modules and views burn and keep"
 
 [dependencies]
 anyhow = "1"
@@ -16,10 +16,10 @@ iroh = "1.3"
 rand = "0.8"
 # rustls with ring and webpki's roots, as iroh has them: no C toolchain to build them with
 reqwest = { version = "0.13", default-features = false, features = ["form", "json", "rustls-no-provider"] }
-rigatonn = { path = "../../lib/core" }
-rigatonn_common = { path = "../../lib/common" }
-rigatonn_node = { path = "../../lib/node" }
-rigatonn_serve = { path = "../../lib/serve" }
+almanac = { path = "../../lib/core" }
+almanac_common = { path = "../../lib/common" }
+almanac_node = { path = "../../lib/node" }
+almanac_serve = { path = "../../lib/serve" }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }

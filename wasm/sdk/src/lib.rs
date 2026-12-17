@@ -10,7 +10,7 @@ pub mod view;
 pub use hypereffect;
 pub use log;
 
-use rigatonn_common::{
+use almanac_common::{
     Opcode, ROW_COUNT_BYTES,
     key::{self, KeyPart},
     value::{self, SerializedRow, SerializedRowKey, SerializedRowValue, to_rows},

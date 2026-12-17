@@ -1,4 +1,4 @@
-//! A schema's side (see [`rigatonn_common::schema`] for the whole picture): a module of its own,
+//! A schema's side (see [`almanac_common::schema`] for the whole picture): a module of its own,
 //! which a ledger's config names besides its state module. It implements [`Schema`] and exports
 //! it with [`schema_app!`](crate::schema_app):
 //!
@@ -13,12 +13,12 @@
 //!     }
 //! }
 //!
-//! rigatonn_wasm_shared::schema_app!(ShopSchema);
+//! almanac_wasm_shared::schema_app!(ShopSchema);
 //! ```
 //!
 //! Like view handlers, these can read the state but not change it.
 
-pub use rigatonn_common::schema::{
+pub use almanac_common::schema::{
     EntrySchema, KeySchema, KindSchema, LabelRequest, PathKey, PathPattern, PathSchema,
     StateLabelRequest, SuggestRequest, Suggestion, TimeShown,
 };
@@ -85,7 +85,7 @@ pub unsafe fn take<T: serde::de::DeserializeOwned>(ptr: *mut u8, len: usize) -> 
 #[macro_export]
 macro_rules! schema_app {
     ($schema:ty) => {
-        mod __rigatonn_schema {
+        mod __almanac_schema {
             use super::*;
             use $crate::schema::{Schema, reply, take};
 

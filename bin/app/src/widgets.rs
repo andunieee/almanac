@@ -418,7 +418,7 @@ pub fn tab_bar(
 }
 
 /// A QR code `size` pixels wide on white, with its quiet zone.
-pub fn qr_view(qr: &rigatonn_app_core::QrView, size: f32) -> Option<Rect> {
+pub fn qr_view(qr: &almanac_app_core::QrView, size: f32) -> Option<Rect> {
     const QUIET: usize = 4;
     let width = qr.size as usize;
     if width == 0 {

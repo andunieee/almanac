@@ -2,8 +2,8 @@
 //! the ledger's state from them. Every member runs it over the same entries, so it must only
 //! depend on them: no clock, no randomness.
 
-use rigatonn_common::{key::KeyPart, key_path};
-use rigatonn_wasm_shared::{
+use almanac_common::{key::KeyPart, key_path};
+use almanac_wasm_shared::{
     state::{Entry, Stop},
     state_app, state_incr,
 };

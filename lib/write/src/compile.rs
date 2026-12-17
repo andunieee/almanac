@@ -1,7 +1,7 @@
 //! Turns a view or a state module written as a single Rust file into a wasm module, with rustc and
 //! a prebuilt SDK, in a sandbox (from nostr-relay's relayd).
 //!
-//! The SDK (`just wasm-sdk` makes one) holds the wasm32 rlibs of `rigatonn_wasm_shared` and its
+//! The SDK (`just wasm-sdk` makes one) holds the wasm32 rlibs of `almanac_wasm_shared` and its
 //! dependencies, the proc-macros they use built for this machine, `externs` (the crates a module
 //! may name, `<crate>=<file>` a line) and the `rustc -vV` of the compiler that built them: rlibs
 //! only link with the exact rustc that made them, so it must compile modules too.
@@ -293,7 +293,7 @@ fn compile_in(
 /// A fresh directory under `$TMPDIR`.
 fn scratch_dir() -> std::io::Result<PathBuf> {
     let dir = std::env::temp_dir().join(format!(
-        "rigatonn-module-{}-{}",
+        "almanac-module-{}-{}",
         std::process::id(),
         crate::random_hex(6)
     ));
@@ -329,7 +329,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(sdk.join("bundled")).unwrap(), STAMP);
         // and the compiler the SDK was built by can compile with it
         let code = r#"
-            use rigatonn_wasm_shared::{report::{Params, Report, ReportFile}, report_app};
+            use almanac_wasm_shared::{report::{Params, Report, ReportFile}, report_app};
             struct Hello;
             impl Report for Hello {
                 fn report(_: &Params) -> Result<ReportFile, String> {
@@ -339,7 +339,7 @@ mod tests {
             report_app!(Hello);
         "#;
         let wasm = module(code, &toolchain).unwrap();
-        rigatonn::ReportHost::new().unwrap().compile(&wasm).unwrap();
+        almanac::ReportHost::new().unwrap().compile(&wasm).unwrap();
     }
 
     #[test]
@@ -348,7 +348,7 @@ mod tests {
             return;
         };
         let code = r#"
-            use rigatonn_wasm_shared::{report::{Param, Params, Report, ReportFile}, report_app};
+            use almanac_wasm_shared::{report::{Param, Params, Report, ReportFile}, report_app};
             #[derive(serde::Deserialize, Default)]
             struct Tally { total: i64 }
             struct Hello;
@@ -365,7 +365,7 @@ mod tests {
             report_app!(Hello);
         "#;
         let wasm = module(code, &toolchain).unwrap();
-        let host = rigatonn::ReportHost::new().unwrap();
+        let host = almanac::ReportHost::new().unwrap();
         host.compile(&wasm).unwrap();
 
         let failed = module("fn main() { let x: u8 = \"no\"; }", &toolchain).unwrap_err();

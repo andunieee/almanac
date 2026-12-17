@@ -18,7 +18,7 @@ use hypereffect::{
     vtree::{self, Node},
 };
 use hyperserve::{Identity, PublicKey, Session};
-use rigatonn_common::entry::to_hex;
+use almanac_common::entry::to_hex;
 use std::{
     collections::BTreeMap,
     path::Path,
@@ -63,7 +63,7 @@ struct Request {
 impl Pairing {
     /// A code for `key` to show, which an admin sees beside it.
     fn request(&self, key: &str) -> String {
-        let now = rigatonn::now_secs();
+        let now = almanac::now_secs();
         let mut requests = self.requests.lock().unwrap();
         requests.retain(|r| now.saturating_sub(r.at) < PAIRING_TTL);
         if let Some(request) = requests.iter().find(|r| r.key == key) {
@@ -86,7 +86,7 @@ impl Pairing {
     }
 
     fn list(&self) -> Vec<Request> {
-        let now = rigatonn::now_secs();
+        let now = almanac::now_secs();
         let mut requests = self.requests.lock().unwrap();
         requests.retain(|r| now.saturating_sub(r.at) < PAIRING_TTL);
         requests.clone()
@@ -112,7 +112,7 @@ pub fn identity(data_dir: &Path) -> anyhow::Result<Identity> {
 }
 
 pub async fn serve_http(listener: std::net::TcpListener, shared: Arc<Shared>) {
-    let result = hyperserve::http::serve_on("rigatonn dashboard", listener, &Default::default(), {
+    let result = hyperserve::http::serve_on("almanac dashboard", listener, &Default::default(), {
         move |session: Session| {
             let shared = shared.clone();
             async move { run(session, shared).await }
@@ -125,7 +125,7 @@ pub async fn serve_http(listener: std::net::TcpListener, shared: Arc<Shared>) {
 }
 
 pub async fn serve_iroh(identity: Identity, shared: Arc<Shared>) {
-    let result = hyperserve::iroh::serve("rigatonn dashboard", identity, move |session| {
+    let result = hyperserve::iroh::serve("almanac dashboard", identity, move |session| {
         let shared = shared.clone();
         async move { run(session, shared).await }
     })
@@ -302,7 +302,7 @@ impl Dashboard {
         let code = self.shared.pairing.request(&key);
         let setup = self.shared.pairing.setup.lock().unwrap().is_some();
         vtree::column("main").children([
-            vtree::text("title").variant("h1").text("rigatonn server"),
+            vtree::text("title").variant("h1").text("almanac server"),
             vtree::text("pair-about").text(
                 "This device isn't an admin of this server yet. An admin lets it in from the \
                  dashboard's Admins tab, where this code shows:",
@@ -365,7 +365,7 @@ impl Dashboard {
     fn dashboard(&self) -> Node {
         let settings = self.shared.state.settings.get();
         vtree::column("main").children([
-            vtree::text("title").variant("h1").text("rigatonn server"),
+            vtree::text("title").variant("h1").text("almanac server"),
             vtree::text("subtitle").variant("caption").text(format!(
                 "{} · node {}",
                 self.shared.state.peer.name, self.shared.state.peer.node.node_id
@@ -394,7 +394,7 @@ impl Dashboard {
         let state = &self.shared.state;
         let mut nodes = vec![
             vtree::text("server-api").text(format!(
-                "The API is at {}/api, and the reports at {}/v/<report>.",
+                "The API is at {}/api, and the reports at {}/r/<report>.",
                 self.shared.public, self.shared.public
             )),
             vtree::text("server-dashboard").variant("caption").text(match &self.shared.iroh {
@@ -483,7 +483,7 @@ impl Dashboard {
         nodes.push(
             vtree::card("report-new").title("New report").children([
                 vtree::input("report-new-id")
-                    .label("Its address, /v/…")
+                    .label("Its address, /r/…")
                     .placeholder("lowercase letters, digits and dashes")
                     .bind("report_new.id"),
                 vtree::input("report-new-title")
@@ -512,7 +512,7 @@ impl Dashboard {
         let at = format!("reports.{k}");
         let el = |name: &str| format!("report-{}-{name}", report.id);
         let on = |name: &str| Handler::action(name).payload(report.id.as_str());
-        let url = format!("{}/v/{}", self.shared.public, report.id);
+        let url = format!("{}/r/{}", self.shared.public, report.id);
         let (kind, deletable) = match &report.kind {
             ReportKind::Builtin(id) => (
                 BUILTIN_REPORTS
@@ -581,7 +581,7 @@ impl Dashboard {
                 .bind(format!("{at}.access")),
         );
         if let Some(link) = &report.link {
-            let link = format!("{}/v/{}#{link}", self.shared.public, report.id);
+            let link = format!("{}/r/{}#{link}", self.shared.public, report.id);
             let shown = cel(format!("s.{at}.access == 'link'"));
             children.push(
                 vtree::text(el("link-about"))
@@ -674,7 +674,7 @@ impl Dashboard {
         );
         children.push(notice(&el("result"), &format!("{at}.result")));
         vtree::card(el("card"))
-            .title(format!("{} (/v/{})", report.title(), report.id))
+            .title(format!("{} (/r/{})", report.title(), report.id))
             .children(children)
     }
 
@@ -718,7 +718,7 @@ impl Dashboard {
             let title = text(action, "report_new.title");
             self.shared.state.settings.change(|s| {
                 if s.reports.iter().any(|v| v.id == id) {
-                    return Err(format!("There's a report at /v/{id} already."));
+                    return Err(format!("There's a report at /r/{id} already."));
                 }
                 s.reports.push(Report {
                     id: id.clone(),
@@ -737,7 +737,7 @@ impl Dashboard {
         match result {
             Ok(id) => {
                 out.signal(json!({
-                    "report_new": { "id": "", "title": "", "module": [], "ledger_report": "", "result": feedback("success", format!("Added /v/{id}: set it up, then publish it.")) },
+                    "report_new": { "id": "", "title": "", "module": [], "ledger_report": "", "result": feedback("success", format!("Added /r/{id}: set it up, then publish it.")) },
                 }));
                 self.draw(out);
             }
@@ -1143,7 +1143,7 @@ impl Dashboard {
             key: settings::random_hex(32),
             ledgers: (!ledger.is_empty()).then(|| vec![ledger]),
             write: flag(action, "key_new.write"),
-            created: rigatonn::now_secs(),
+            created: almanac::now_secs(),
         };
         let result = self.shared.state.settings.change(|s| {
             s.api_keys.push(key);
@@ -1310,7 +1310,7 @@ fn report_fields(report: &Report, users: &[User]) -> Value {
 impl App for Dashboard {
     fn hello(&mut self, out: &mut Outbox, _hello: &Map<String, Value>) {
         out.metadata(hypereffect::Metadata {
-            name: Some("rigatonn server".into()),
+            name: Some("almanac server".into()),
             ..Default::default()
         });
         out.signal(json!({ "tab": "tab-server", "report_new": {}, "user_new": {}, "key_new": { "ledger": "", "write": false }, "admin_new": {}, "pair": {} }));

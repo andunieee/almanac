@@ -6,7 +6,7 @@
 //! user's.
 
 use crate::{auth::Caller, billing::Metric, db::UserId, state::AppState};
-use rigatonn_serve::{
+use almanac_serve::{
     ApiError,
     ledgers::ledger_output,
     llm::{
@@ -118,7 +118,7 @@ fn known(
     if !published.is_empty() {
         return Ok((published, None));
     }
-    let source = |hash: &rigatonn::ModuleHash| {
+    let source = |hash: &almanac::ModuleHash| {
         state
             .db
             .source(user, &hash.to_hex())
@@ -165,7 +165,7 @@ fn workspace(state: &AppState, caller: &Caller, ledger: &str) -> Result<Arc<Work
     let work = Arc::new(Workspace {
         files: Arc::new(Mutex::new(files)),
         chat: Mutex::new(Chat {
-            id: rigatonn_serve::random_hex(8),
+            id: almanac_serve::random_hex(8),
             ..Chat::default()
         }),
         published: Mutex::default(),
@@ -321,7 +321,7 @@ async fn publish_files(
 }
 
 /// The module `config` runs for the program `file`.
-fn module_of(config: &rigatonn::Config, file: &str) -> Option<rigatonn::ModuleHash> {
+fn module_of(config: &almanac::Config, file: &str) -> Option<almanac::ModuleHash> {
     match Program::of_file(file).ok()? {
         Program::State => Some(config.state),
         Program::Schema => config.schema,
@@ -455,7 +455,7 @@ pub fn forget_chat(state: &AppState, caller: &Caller, ledger: &str) -> Result<()
         return Err(ApiError::bad_request("it's still answering"));
     }
     *chat = Chat {
-        id: rigatonn_serve::random_hex(8),
+        id: almanac_serve::random_hex(8),
         ..Chat::default()
     };
     Ok(())

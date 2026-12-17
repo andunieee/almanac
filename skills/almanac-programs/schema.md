@@ -5,8 +5,8 @@ suggests values for them, for apps that make and edit entries themselves, as for
 text, or a model filling them in from what someone said. A ledger may have none.
 
 ```rust
-use rigatonn_common::{key::KeyPart, key_path};
-use rigatonn_wasm_shared::{
+use almanac_common::{key::KeyPart, key_path};
+use almanac_wasm_shared::{
     schema::{
         EntrySchema, KeySchema, KindSchema, LabelRequest, PathSchema, Schema, StateLabelRequest,
         SuggestRequest, Suggestion,

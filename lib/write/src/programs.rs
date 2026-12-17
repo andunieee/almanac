@@ -1,5 +1,5 @@
 //! A ledger's programs as the files of Rust its config keeps the sources of (see
-//! [`rigatonn::Source`]): `state.rs`, `schema.rs`, `view_<name>.rs` and `report_<name>.rs`. A new
+//! [`almanac::Source`]): `state.rs`, `schema.rs`, `view_<name>.rs` and `report_<name>.rs`. A new
 //! ledger starts from templates of them, and a model edits them all at once, in a conversation
 //! with whoever leads the ledger, with tools to read, write, compile and try them ([`Bench`]). Kept
 //! aside while they're written ([`write_draft`]), they're published as a new config
@@ -16,9 +16,9 @@ use crate::{
     read, read_step, reading_tools,
     simulation::{Programs, ReadBy, Simulation, TryEntry},
 };
-use rigatonn::{Config, ModuleHash, Modules, ReportError, ReportHost, Role, Source};
-use rigatonn_common::report::{Param, Params, ReportFile};
-use rigatonn_node::Ledger;
+use almanac::{Config, ModuleHash, Modules, ReportError, ReportHost, Role, Source};
+use almanac_common::report::{Param, Params, ReportFile};
+use almanac_node::Ledger;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::{
@@ -63,16 +63,16 @@ const TRY_REPORT: &str = "Tries a report out as it is in the files now, on a sim
 /// What the sources are written in, as configs tag them.
 pub const LANGUAGE: &str = "rust";
 
-/// Where the skill that says how to write the programs is (`skills/rigatonn-programs` in the
+/// Where the skill that says how to write the programs is (`skills/almanac-programs` in the
 /// repository), with the files it points to: the model reads it with the `fetch` tool, which
 /// must reach it.
 pub const SKILL: &str =
-    "https://raw.githubusercontent.com/rigatonn/rigatonn/master/skills/rigatonn-programs/";
+    "https://raw.githubusercontent.com/almanac/almanac/master/skills/almanac-programs/";
 
 /// What the model is told in a conversation about the programs of the ledger called `name`.
 pub fn system(name: &str) -> String {
     format!(
-        "You help the leader of a Rigatonn ledger write its programs: its state module, schema, \
+        "You help the leader of a Almanac ledger write its programs: its state module, schema, \
          views and reports, each a wasm module compiled from one file of Rust.\n\n\
          How to write them, and how to work with your tools, is in a skill. Before anything \
          else, read {SKILL}SKILL.md with `fetch`, and follow it. The files it links to are \
@@ -327,11 +327,11 @@ pub async fn publish_with(
         match program {
             Program::State => next.state = *hash,
             Program::Schema => next.schema = Some(*hash),
-            Program::View(name) => next.views.push(rigatonn::Module {
+            Program::View(name) => next.views.push(almanac::Module {
                 name: name.clone(),
                 module: *hash,
             }),
-            Program::Report(name) => next.reports.push(rigatonn::Module {
+            Program::Report(name) => next.reports.push(almanac::Module {
                 name: name.clone(),
                 module: *hash,
             }),

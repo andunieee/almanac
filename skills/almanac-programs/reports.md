@@ -10,8 +10,8 @@ which the apps ask for in a form and servers in the query string, and `report(pa
 it makes from their values. Neither gets a request or answers one: no paths, headers or links.
 
 ```rust
-use rigatonn_common::{key::KeyPart, key_path};
-use rigatonn_wasm_shared::{
+use almanac_common::{key::KeyPart, key_path};
+use almanac_wasm_shared::{
     report::{Param, Params, Report, ReportFile, escape_html},
     report_app, state_get,
 };

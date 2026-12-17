@@ -70,7 +70,7 @@ pub async fn device_name() -> String {
     }
     #[cfg(not(target_os = "android"))]
     {
-        rigatonn_common::default_name(&gethostname::gethostname().to_string_lossy(), "app")
+        almanac_common::default_name(&gethostname::gethostname().to_string_lossy(), "app")
     }
 }
 
@@ -86,7 +86,7 @@ pub async fn vpn() -> bool {
 }
 
 /// Whether to reach peers nearby over Bluetooth: on Android, once the user granted it (and the
-/// system is new enough for blew); elsewhere unless `RIGATONN_BLUETOOTH=0`, e.g. where there's
+/// system is new enough for blew); elsewhere unless `ALMANAC_BLUETOOTH=0`, e.g. where there's
 /// no adapter.
 pub async fn bluetooth() -> bool {
     #[cfg(target_os = "android")]
@@ -100,7 +100,7 @@ pub async fn bluetooth() -> bool {
     }
     #[cfg(not(target_os = "android"))]
     {
-        std::env::var("RIGATONN_BLUETOOTH").as_deref() != Ok("0")
+        std::env::var("ALMANAC_BLUETOOTH").as_deref() != Ok("0")
     }
 }
 
@@ -214,7 +214,7 @@ pub async fn paste() -> Option<String> {
 }
 
 /// Whether the ledgers' reports are served for a browser here to open (see
-/// `rigatonn_app_core::reports`): on the desktop. On Android their files are shared instead.
+/// `almanac_app_core::reports`): on the desktop. On Android their files are shared instead.
 pub fn serves_reports() -> bool {
     !cfg!(target_os = "android")
 }
@@ -246,7 +246,7 @@ pub fn open_address(address: &str) -> Result<(), String> {
 }
 
 /// Shares a report's file through the system's share menu (on Android).
-pub async fn share(file: rigatonn_app_core::ReportFile) -> Result<(), String> {
+pub async fn share(file: almanac_app_core::ReportFile) -> Result<(), String> {
     #[cfg(target_os = "android")]
     {
         // the name and the media type, each after its length (4 bytes, big endian), then the

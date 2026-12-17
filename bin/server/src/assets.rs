@@ -7,5 +7,5 @@ include!(concat!(env!("OUT_DIR"), "/assets.rs"));
 
 /// Serves `path` of the app built into `web/<app>`, which is served at `base`.
 pub fn serve(app: &str, path: &str, base: &str) -> Response {
-    rigatonn_serve::assets::serve(FILES, app, path, base)
+    almanac_serve::assets::serve(FILES, app, path, base)
 }

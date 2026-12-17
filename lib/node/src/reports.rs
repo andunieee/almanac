@@ -1,10 +1,10 @@
-//! A ledger's reports (see [`rigatonn::ReportHost`]): what they read of a ledger here, and running
+//! A ledger's reports (see [`almanac::ReportHost`]): what they read of a ledger here, and running
 //! the ones its config names.
 
 use crate::Ledger;
-use rigatonn::{Query, ReportError, ReportHost, ReportModule, ReportSource, Row, Store};
-use rigatonn_common::entry::Entry;
-use rigatonn_common::report::{EntriesQuery, Param, Params, ReportFile};
+use almanac::{Query, ReportError, ReportHost, ReportModule, ReportSource, Row, Store};
+use almanac_common::entry::Entry;
+use almanac_common::report::{EntriesQuery, Param, Params, ReportFile};
 use std::sync::Arc;
 
 /// What a report of a ledger reads: its state, and its entries.

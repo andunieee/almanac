@@ -1,6 +1,6 @@
 //! A peer's accounts with providers, the models it last used with each, and the model it works
 //! with. The leader of a ledger may lend one with a model to its members for dictation (see
-//! `rigatonn::Dictation`), which they ask through [`provider`].
+//! `almanac::Dictation`), which they ask through [`provider`].
 
 use crate::{Account, Provider, provider_name};
 use serde::{Deserialize, Serialize};
@@ -190,7 +190,6 @@ pub fn provider(account: &Account, model: &str) -> Provider {
         wire: account.wire,
         api_key: account.api_key.clone(),
         model: model.to_string(),
-        models: Vec::new(),
     }
 }
 

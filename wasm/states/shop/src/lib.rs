@@ -2,10 +2,10 @@
 //! sell some of them (`item` values, `{id, quantity}`), for what was `actual_paid`. Its view is the
 //! `shop` view example, and its schema the `shop` schema example.
 
-use rigatonn_common::{key::KeyPart, key_path, value};
+use almanac_common::{key::KeyPart, key_path, value};
 use rmpv::Value;
 
-use rigatonn_wasm_shared::{
+use almanac_wasm_shared::{
     StateError,
     state::{Entry, Stop},
     state_app, state_get, state_incr, state_push, state_set,

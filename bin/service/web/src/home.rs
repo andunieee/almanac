@@ -61,7 +61,7 @@ pub fn Home(ledger: api::Ledger, reload: RwSignal<u32>) -> impl IntoView {
             <p>"Everything the ledger is made of, as a directory: its programs (their sources), "
                 <code>"ledger.toml"</code>" (its name and members), "<code>"rule.cel"</code>
                 " (who may write what) and "<code>"dictation.toml"</code>". Edit them, and push them back with the \
-                Rigatonn CLI, as the leader: "<code>"rig push"</code>"."</p>
+                Almanac CLI, as the leader: "<code>"alm push"</code>"."</p>
             <a class="button" href=format!("/app/api/ledgers/{id}/export") download="">"Download its files"</a>
         </section>
         <section class="panel">
@@ -74,10 +74,10 @@ pub fn Home(ledger: api::Ledger, reload: RwSignal<u32>) -> impl IntoView {
             })}
             <ol class="stack">
                 <li>
-                    "Make an invite, used once, and use it on that computer, with the Rigatonn CLI:"
+                    "Make an invite, used once, and use it on that computer, with the Almanac CLI:"
                     <button type="button" on:click=make_invite disabled=move || busy.get() || !leads>"Make an invite"</button>
                     {move || invite.get().map(|code| view! {
-                        <pre class="mono">{format!("rig join {code}")}</pre>
+                        <pre class="mono">{format!("alm join {code}")}</pre>
                     })}
                 </li>
                 <li>"Once it's a member, offer it the lead:"
@@ -109,13 +109,13 @@ pub fn Home(ledger: api::Ledger, reload: RwSignal<u32>) -> impl IntoView {
                 </li>
                 <li>"On it, take the lead, and tell the service:"
                     <pre class="mono">{move || format!(
-                        "rig --ledger {id} take-over\nrig --ledger {id} sync --peer {t}",
+                        "alm --ledger {id} take-over\nrig --ledger {id} sync --peer {t}",
                         t = ticket(),
                         id = ledger.with_value(|l| l.id.clone()),
                     )}</pre>
                 </li>
                 <li>"Once it leads, delete the ledger here, in Settings: it stays on your computer, and on its other \
-                    members' devices. From then on, run "<code>"rig export"</code>" and "<code>"rig push"</code>
+                    members' devices. From then on, run "<code>"alm export"</code>" and "<code>"alm push"</code>
                     " there to change it."</li>
             </ol>
         </section>

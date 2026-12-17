@@ -3,7 +3,7 @@
 //! The model is the one the ledger's leader lends for dictation.
 
 use freya::prelude::*;
-use rigatonn_app_core::Speaker;
+use almanac_app_core::Speaker;
 
 use crate::{ledger_view::AskCanvas, model::use_model, theme::use_palette, widgets::*};
 

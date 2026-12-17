@@ -3,7 +3,7 @@
 //! changes them; a member offered to lead takes over here.
 
 use freya::prelude::*;
-use rigatonn_app::{theme::use_palette, widgets::*};
+use almanac_app::{theme::use_palette, widgets::*};
 
 use crate::{
     admin::{LedgerView, MemberView},
@@ -139,7 +139,7 @@ impl Component for Members {
             .child(title("Members"))
             .child(small(
                 "Only they sync the ledger. A device becomes a member with an invite, used once, \
-                 which its app, rig or server joins with while this device is running.",
+                 which its app, alm or server joins with while this device is running.",
                 p.text_muted,
             ))
             .children(ledger.members.iter().map(|member| {

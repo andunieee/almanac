@@ -11,8 +11,8 @@ use freya_hypereffect::{
     HyperView, InputProps, NoticeProps, SharedHost, SharedSkin, Skin, Style, TabsProps, TextProps,
     TextVariant,
 };
-use rigatonn_app_core::{
-    RigatonnApp,
+use almanac_app_core::{
+    AlmanacApp,
     hypereffect::{
         Log, Value,
         client::{PickedFile, ResolvedTree},
@@ -30,7 +30,7 @@ use crate::{
 /// The view of whichever state module is selected: asked for again on every call, so switching
 /// state modules switches what's drawn.
 struct LedgerViewHost {
-    app: Arc<RigatonnApp>,
+    app: Arc<AlmanacApp>,
 }
 
 impl HyperHost for LedgerViewHost {
@@ -78,7 +78,7 @@ impl HyperHost for LedgerViewHost {
 /// The canvas of the conversation with a model about the selected ledger: asked for again on
 /// every call, so a new conversation's is drawn.
 struct AskHost {
-    app: Arc<RigatonnApp>,
+    app: Arc<AlmanacApp>,
 }
 
 impl HyperHost for AskHost {

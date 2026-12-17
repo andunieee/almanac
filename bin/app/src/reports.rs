@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use freya::prelude::*;
-use rigatonn_app_core::{Param, ParamKind, Params};
+use almanac_app_core::{Param, ParamKind, Params};
 
 use crate::{model::use_model, platform, theme::use_palette, widgets::*};
 

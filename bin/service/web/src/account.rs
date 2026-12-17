@@ -58,7 +58,7 @@ pub fn SignIn() -> impl IntoView {
     };
     view! {
         <main class="narrow account">
-            <a class="brand" href="/">"rigatonn"<span>" hosted"</span></a>
+            <a class="brand" href="/">"almanac"<span>" hosted"</span></a>
             <h1>"Sign in"</h1>
             <form on:submit=submit>
                 <label>"Your secret"
@@ -101,7 +101,7 @@ pub fn SignUp() -> impl IntoView {
         Signal::derive(move || format!("/app/auth/google?invite={}", crate::encode(&invite.get())));
     view! {
         <main class="narrow account">
-            <a class="brand" href="/">"rigatonn"<span>" hosted"</span></a>
+            <a class="brand" href="/">"almanac"<span>" hosted"</span></a>
             <h1>"Make an account"</h1>
             {move || match made.get() {
                 Some(secret) => view! {

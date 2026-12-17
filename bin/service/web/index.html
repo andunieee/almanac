@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>rigatonn hosted</title>
-<meta name="description" content="Rigatonn ledgers, kept for you: shared logs of signed entries, run through your own state modules, synced with your apps around the clock.">
+<title>almanac hosted</title>
+<meta name="description" content="Almanac ledgers, kept for you: shared logs of signed entries, run through your own state modules, synced with your apps around the clock.">
 <style>
 :root {
   --bg: #f7f5f2; --card: #ffffff; --text: #1d1b19; --muted: #6d6862; --line: #e4dfd8;
@@ -173,13 +173,13 @@ tfoot tr.due td { font-weight: 700; font-size: 1.05rem; border-top: 2px solid va
   .entries td:first-child { white-space: normal; }
 }
 </style>
-<link rel="modulepreload" href="/app/pkg/rigatonn_service_web.js">
-<link rel="preload" href="/app/pkg/rigatonn_service_web_bg.wasm" as="fetch" type="application/wasm" crossorigin>
+<link rel="modulepreload" href="/app/pkg/almanac_service_web.js">
+<link rel="preload" href="/app/pkg/almanac_service_web_bg.wasm" as="fetch" type="application/wasm" crossorigin>
 </head>
 <body>
 <script type="module">
-  import init from "/app/pkg/rigatonn_service_web.js";
-  init({ module_or_path: "/app/pkg/rigatonn_service_web_bg.wasm" });
+  import init from "/app/pkg/almanac_service_web.js";
+  init({ module_or_path: "/app/pkg/almanac_service_web_bg.wasm" });
 </script>
 </body>
 </html>

@@ -1,14 +1,14 @@
 use anyhow::anyhow;
 use clap::{Parser, Subcommand};
 use mimalloc::MiMalloc;
-use rigatonn::{ApplyReport, LedgerId, MdbxStore, ModuleHash, Modules, Query, Role, Rule};
-use rigatonn_common::report::Params;
-use rigatonn_common::{
+use almanac::{ApplyReport, LedgerId, MdbxStore, ModuleHash, Modules, Query, Role, Rule};
+use almanac_common::report::Params;
+use almanac_common::{
     entry::{EntryId, from_hex, to_hex, values_to_json},
     rmp_json,
 };
-use rigatonn_node::{Library, net, reports};
-use rigatonn_write::project;
+use almanac_node::{Library, net, reports};
+use almanac_write::project;
 use std::io::Write;
 
 mod editable_entry;
@@ -20,8 +20,8 @@ use crate::editable_entry::EditableEntry;
 static GLOBAL: MiMalloc = MiMalloc;
 
 #[derive(Parser)]
-#[command(name = "rig")]
-#[command(about = "Rigatonn's command line peer")]
+#[command(name = "alm")]
+#[command(about = "Almanac's command line peer")]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -48,7 +48,7 @@ struct Cli {
 impl Cli {
     fn name(&self) -> String {
         self.name.clone().unwrap_or_else(|| {
-            rigatonn_common::default_name(&gethostname::gethostname().to_string_lossy(), "rig")
+            almanac_common::default_name(&gethostname::gethostname().to_string_lossy(), "alm")
         })
     }
 }
@@ -136,7 +136,7 @@ enum Commands {
     /// as the ledger's leader: change the CEL expression that says who may write what
     Rule { rule: String },
     /// as the ledger's leader: print an invite to it, used once, which makes the device that
-    /// uses it a member (this peer's node must run, `rig node`, for it to be used)
+    /// uses it a member (this peer's node must run, `alm node`, for it to be used)
     Invite,
     /// sync the ledger with a peer (another device, or a server) that's a member of it, over
     /// iroh, once
@@ -167,7 +167,7 @@ enum Commands {
         #[arg(default_value = ".")]
         dir: std::path::PathBuf,
         /// a wasm SDK to compile the sources with instead of the one this embeds (default:
-        /// RIGATONN_WASM_SDK, if it's set)
+        /// ALMANAC_WASM_SDK, if it's set)
         #[arg(long)]
         sdk: Option<std::path::PathBuf>,
     },
@@ -187,7 +187,7 @@ enum Commands {
     },
     /// become a member of a ledger with an invite its leader made, join it, and sync it, once
     Join {
-        invite: rigatonn_node::Invite,
+        invite: almanac_node::Invite,
         /// give up after this many seconds
         #[arg(long, default_value_t = 60)]
         timeout: u64,
@@ -238,7 +238,7 @@ fn load(cli: &Cli) -> anyhow::Result<(std::sync::Arc<Lib>, iroh::SecretKey)> {
 fn pick(
     cli: &Cli,
     library: &Lib,
-) -> anyhow::Result<std::sync::Arc<rigatonn_node::Ledger<MdbxStore>>> {
+) -> anyhow::Result<std::sync::Arc<almanac_node::Ledger<MdbxStore>>> {
     match cli.ledger {
         Some(id) => library
             .get(&id)
@@ -350,7 +350,7 @@ fn join(
     library: std::sync::Arc<Lib>,
     secret: iroh::SecretKey,
     name: String,
-    invite: rigatonn_node::Invite,
+    invite: almanac_node::Invite,
     timeout: u64,
 ) -> anyhow::Result<()> {
     let options = net::Options {
@@ -552,12 +552,12 @@ fn main() -> anyhow::Result<()> {
     if let Commands::Push { dir, sdk } = &cli.command {
         let sdk = sdk
             .clone()
-            .or_else(|| std::env::var_os("RIGATONN_WASM_SDK").map(Into::into))
+            .or_else(|| std::env::var_os("ALMANAC_WASM_SDK").map(Into::into))
             // where the one this embeds is written out, once for every ledger
             .unwrap_or_else(|| {
                 dirs::cache_dir()
                     .unwrap_or_else(std::env::temp_dir)
-                    .join("rigatonn/wasm-sdk")
+                    .join("almanac/wasm-sdk")
             });
         let files = project::read_dir(dir)?;
         let runtime = tokio::runtime::Runtime::new()?;
@@ -633,7 +633,7 @@ fn main() -> anyhow::Result<()> {
             return Ok(());
         }
         Commands::Report { name, params, out } => {
-            let host = rigatonn::ReportHost::new()?;
+            let host = almanac::ReportHost::new()?;
             let wanted = reports::params(&host, ledger.clone(), &name)
                 .ok_or_else(|| anyhow!("the ledger has no report called {name}"))??;
             let mut given = Params::default();

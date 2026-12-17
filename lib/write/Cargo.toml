@@ -1,12 +1,12 @@
 [package]
-name = "rigatonn_write"
+name = "almanac_write"
 version.workspace = true
 edition.workspace = true
 description = "Ledgers' modules written as one file of Rust: compiling them in a sandbox, and models writing them with tools"
 
 [features]
 default = []
-# embeds a wasm SDK, built with the rest (or the one RIGATONN_WASM_SDK names), so a binary that
+# embeds a wasm SDK, built with the rest (or the one ALMANAC_WASM_SDK names), so a binary that
 # compiles modules needs no copy of it beside it; building it needs the wasm32 target
 bundled-sdk = []
 
@@ -16,10 +16,10 @@ anyhow = "1"
 boa_engine = "0.22"
 hypereffect = { workspace = true }
 rand = "0.8"
-rigatonn = { path = "../core", default-features = false }
-rigatonn_common = { path = "../common" }
-rigatonn_llm = { path = "../llm" }
-rigatonn_node = { path = "../node" }
+almanac = { path = "../core", default-features = false }
+almanac_common = { path = "../common" }
+almanac_llm = { path = "../llm" }
+almanac_node = { path = "../node" }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 # the files of a ledger's directory
@@ -35,5 +35,5 @@ libc = "0.2"
 serde_json = { workspace = true }
 
 [dev-dependencies]
-rigatonn = { path = "../core" }
+almanac = { path = "../core" }
 tempfile = "3"

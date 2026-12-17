@@ -1,7 +1,7 @@
 //! A ledger founded in the admin, its programs published as they're written, and its members
 //! and leader changed. It compiles programs with the wasm SDK the admin embeds.
 
-use rigatonn_admin::admin::{Admin, LedgerView, Publishing};
+use almanac_admin::admin::{Admin, LedgerView, Publishing};
 use std::{
     future::Future,
     sync::Arc,
@@ -92,8 +92,8 @@ fn programs_are_published_as_they_are_written() {
 
     // its members, who join with its invites, used once, and the one it offers to lead
     let key = "ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6";
-    let invite: rigatonn_node::Invite = admin.invite(&id).unwrap().parse().unwrap();
-    let bytes: [u8; 32] = rigatonn_common::entry::from_hex(key)
+    let invite: almanac_node::Invite = admin.invite(&id).unwrap().parse().unwrap();
+    let bytes: [u8; 32] = almanac_common::entry::from_hex(key)
         .unwrap()
         .try_into()
         .unwrap();

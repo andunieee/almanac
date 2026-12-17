@@ -1,4 +1,4 @@
-//! The ledgers' reports (see [`rigatonn_common::report`]): the parameters each takes, which the UI
+//! The ledgers' reports (see [`almanac_common::report`]): the parameters each takes, which the UI
 //! asks for in a form, and the file it makes from their values, which the UI shares.
 //!
 //! On the desktop each ledger's reports are served over HTTP too, on this device only
@@ -7,9 +7,9 @@
 //! for the parameters it needs, as servers do, and shows the file. `/` lists the reports.
 
 use crate::{AppError, Ledger, Library, failed};
-use rigatonn::{LedgerId, ReportError, ReportHost, ReportModule};
-use rigatonn_common::report::{Param, Params, ReportFile, escape_html, form_page};
-use rigatonn_node::{library::lock, reports::LedgerSource};
+use almanac::{LedgerId, ReportError, ReportHost, ReportModule};
+use almanac_common::report::{Param, Params, ReportFile, escape_html, form_page};
+use almanac_node::{library::lock, reports::LedgerSource};
 use std::{
     collections::HashMap,
     io::{Read, Write},
@@ -53,7 +53,7 @@ impl Reports {
     }
 
     fn module(&self, ledger: &Ledger, name: &str) -> Result<ReportModule, AppError> {
-        match rigatonn_node::reports::report(&self.host, ledger, name) {
+        match almanac_node::reports::report(&self.host, ledger, name) {
             None => Err(failed(format!("There's no report called {name}."))),
             Some(Err(err)) => Err(failed(err.to_string())),
             Some(Ok(module)) => Ok(module),

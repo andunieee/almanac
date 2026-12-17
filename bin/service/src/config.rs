@@ -1,9 +1,9 @@
-//! What the service is started with: environment variables prefixed with `RIGATONN_SERVICE_`
-//! (`RIGATONN_SERVICE_PORT=8080`), and its prices with `RIGATONN_SERVICE_PRICE_`, each with a
+//! What the service is started with: environment variables prefixed with `ALMANAC_SERVICE_`
+//! (`ALMANAC_SERVICE_PORT=8080`), and its prices with `ALMANAC_SERVICE_PRICE_`, each with a
 //! default.
 
 use crate::billing::Prices;
-use rigatonn_serve::{
+use almanac_serve::{
     llm::{Provider, Wire, preset, reqwest::Url},
     write::{fetch::Reach, programs},
 };
@@ -52,7 +52,7 @@ pub struct Config {
     #[serde(default = "default_storage_every")]
     pub meter_storage_every: u64,
 
-    /// the model that writes state modules and views: a preset of `rigatonn_llm` (`anthropic`,
+    /// the model that writes state modules and views: a preset of `almanac_llm` (`anthropic`,
     /// `openai`…), or `custom` with a base URL and a wire (`openai` or `anthropic`)
     #[serde(default)]
     pub llm_provider: Option<String>,
@@ -69,7 +69,7 @@ pub struct Config {
     #[serde(default)]
     pub fetch_allow: String,
 
-    /// what it charges: `RIGATONN_SERVICE_PRICE_<name>` (see [`Prices`])
+    /// what it charges: `ALMANAC_SERVICE_PRICE_<name>` (see [`Prices`])
     #[serde(skip, default)]
     pub prices: Prices,
 }
@@ -87,7 +87,7 @@ fn default_port() -> u16 {
 }
 
 fn default_name() -> String {
-    rigatonn_common::default_name(&gethostname::gethostname().to_string_lossy(), "service")
+    almanac_common::default_name(&gethostname::gethostname().to_string_lossy(), "service")
 }
 
 fn default_sdk() -> PathBuf {
@@ -116,8 +116,8 @@ fn default_storage_every() -> u64 {
 
 impl Config {
     pub fn from_env() -> anyhow::Result<Config> {
-        let mut config: Config = envy::prefixed("RIGATONN_SERVICE_").from_env()?;
-        config.prices = envy::prefixed("RIGATONN_SERVICE_PRICE_").from_env()?;
+        let mut config: Config = envy::prefixed("ALMANAC_SERVICE_").from_env()?;
+        config.prices = envy::prefixed("ALMANAC_SERVICE_PRICE_").from_env()?;
         Ok(config)
     }
 
@@ -140,7 +140,6 @@ impl Config {
             wire,
             api_key: self.llm_api_key.clone(),
             model: self.llm_model.clone(),
-            models: Vec::new(),
         })
     }
 
@@ -157,7 +156,7 @@ impl Config {
         for given in self.fetch_allow.split(',').map(str::trim) {
             if !given.is_empty() {
                 let url = Url::parse(given)
-                    .map_err(|e| anyhow::anyhow!("RIGATONN_SERVICE_FETCH_ALLOW: {given}: {e}"))?;
+                    .map_err(|e| anyhow::anyhow!("ALMANAC_SERVICE_FETCH_ALLOW: {given}: {e}"))?;
                 bases.push(url);
             }
         }

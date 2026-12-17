@@ -1,4 +1,4 @@
-//! Runs a sync session (see [`rigatonn::sync`]) over any byte stream.
+//! Runs a sync session (see [`almanac::sync`]) over any byte stream.
 //!
 //! Frames are a little-endian `u32` length followed by messagepack. Peers alternate [`Turn`]s,
 //! the initiator first. A peer that receives an empty turn and has nothing left to send ends
@@ -12,9 +12,9 @@
 use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
-use rigatonn::sync::{self, Key, Turn};
-use rigatonn::{RunEnvironment, Store};
-use rigatonn_common::entry::PeerPrefix;
+use almanac::sync::{self, Key, Turn};
+use almanac::{RunEnvironment, Store};
+use almanac_common::entry::PeerPrefix;
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
@@ -156,11 +156,11 @@ pub async fn sync_session<S: Store + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rigatonn::{
+    use almanac::{
         Author, MemStore, Query,
         testing::{COUNTER_WAT, modules},
     };
-    use rigatonn_common::entry::Entry;
+    use almanac_common::entry::Entry;
 
     fn author(peer: u8) -> Author {
         Author::from_secret([peer; 32])
@@ -172,7 +172,7 @@ mod tests {
 
     fn env(peer: u8) -> SharedEnv<MemStore> {
         // all in the same ledger, which peer 1 leads
-        let ledger = rigatonn::testing::ledger(&author(1), COUNTER_WAT.as_bytes());
+        let ledger = almanac::testing::ledger(&author(1), COUNTER_WAT.as_bytes());
         let mut env = RunEnvironment::join(
             std::path::Path::new(""),
             &modules(COUNTER_WAT.as_bytes()),
@@ -311,7 +311,7 @@ mod tests {
         let a = env(1);
         lock(&a).add("a".into(), vec![], Some(10)).unwrap();
         let (session, mut io) = answering(&a, prefix(2));
-        let unknown = Key(vec![0x42; rigatonn_common::entry::VERSION_KEY_LEN]);
+        let unknown = Key(vec![0x42; almanac_common::entry::VERSION_KEY_LEN]);
         let ask = Turn {
             want: vec![unknown],
             ..Turn::default()

@@ -2,8 +2,8 @@
 //! and sales of items by their id, which the suggestions and labels name, in entries and in the
 //! state.
 
-use rigatonn_common::{key::KeyPart, key_path, value};
-use rigatonn_wasm_shared::{
+use almanac_common::{key::KeyPart, key_path, value};
+use almanac_wasm_shared::{
     StateError,
     schema::{
         EntrySchema, KeySchema, KindSchema, LabelRequest, PathSchema, Schema, StateLabelRequest,

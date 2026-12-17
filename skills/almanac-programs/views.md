@@ -5,8 +5,8 @@ What the members' apps show of the state, and the entries they ask for. A view i
 and hears actions. The apps draw it, on phones and desktops.
 
 ```rust
-use rigatonn_common::{key::KeyPart, key_path};
-use rigatonn_wasm_shared::{
+use almanac_common::{key::KeyPart, key_path};
+use almanac_wasm_shared::{
     state_get,
     view::{Action, EntryOutcome, EntryRequest, EntryResult, EntryValues, Handler, Map, Outbox, View,
          Value, add_entry, button, card, cel, column, input, json, list, row, select, text},

@@ -16,7 +16,7 @@ use axum::{
     http::{HeaderMap, StatusCode, Uri},
     response::{IntoResponse, Response},
 };
-use rigatonn_serve::reports::{self as served, Module, ledger_of};
+use almanac_serve::reports::{self as served, Module, ledger_of};
 use std::sync::Arc;
 
 /// Whether `id` can be a view's address: lowercase letters, digits and dashes, 2 to 40 of them,

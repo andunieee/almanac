@@ -1,5 +1,5 @@
 //! The desktop app. Its data is under `DATA_DIR`, or the platform's data directory; Bluetooth is
-//! off with `RIGATONN_BLUETOOTH=0`, e.g. where there's no adapter.
+//! off with `ALMANAC_BLUETOOTH=0`, e.g. where there's no adapter.
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
@@ -11,9 +11,9 @@ fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     launch(
         LaunchConfig::new().with_window(
-            WindowConfig::new(rigatonn_app::app)
-                .with_title("Rigatonn")
-                .with_app_id("com.rigatonn.app")
+            WindowConfig::new(almanac_app::app)
+                .with_title("Almanac")
+                .with_app_id("com.almanac.app")
                 .with_icon_bytes(ICON)
                 .with_size(900., 760.)
                 .with_min_size(360., 480.),

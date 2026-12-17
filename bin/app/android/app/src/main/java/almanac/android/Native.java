@@ -1,10 +1,10 @@
-package rigatonn.android;
+package almanac.android;
 
 /** The native side (app/src/platform/android.rs and camera.rs). */
 public final class Native {
     private Native() {}
 
-    /** The answer to {@link RigatonnActivity#request}: `data`, or `error`. */
+    /** The answer to {@link AlmanacActivity#request}: `data`, or `error`. */
     static native void result(long id, byte[] data, String error);
 
     /** Room taken by the system bars, and the keyboard's height (0 when hidden), in logical pixels. */

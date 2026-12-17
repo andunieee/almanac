@@ -5,9 +5,9 @@ use eframe::egui::{
     self, Align2, Color32, Event, FontId, Key, Modifiers, Pos2, Rect, Sense, Vec2, text::CCursor,
     text::CCursorRange, text_edit::TextEditState,
 };
-use rigatonn::Impact;
-use rigatonn_common::entry::EntryId;
-use rigatonn_common::schema::{LabelRequest, TimeShown};
+use almanac::Impact;
+use almanac_common::entry::EntryId;
+use almanac_common::schema::{LabelRequest, TimeShown};
 
 use crate::book::{Book, Change, Row, Time};
 use crate::model::{self, Entry, Field, Filter, edit_text, parse_input, valid_key};
@@ -665,7 +665,7 @@ impl App {
         if self.settings.show_time {
             return time;
         }
-        let when = time.map_or_else(rigatonn::now_secs, |t| t.when);
+        let when = time.map_or_else(almanac::now_secs, |t| t.when);
         Some(Time {
             when: day_start(when),
             until: None,
@@ -991,7 +991,7 @@ impl App {
             return;
         };
         let now = Time {
-            when: rigatonn::now_secs(),
+            when: almanac::now_secs(),
             until: None,
         };
         let time = self.row_time(self.cursor.row).unwrap_or(now);
@@ -2536,7 +2536,7 @@ impl App {
                         .unwrap_or_default();
                     ui.label(format!("{id} {}{role}", m.name));
                 }
-                // this app never leads: the leader changes the config, in a rigatonn app
+                // this app never leads: the leader changes the config, in a almanac app
                 if config.offered_to == Some(*node.id().as_bytes()) {
                     ui.weak(
                         "The leader offers this peer to lead the ledger, which it doesn't do: \
@@ -2570,7 +2570,7 @@ impl App {
             }
         });
         ui.label(
-            "joins a ledger with an invite its leader made (in a rigatonn app, or rig invite):",
+            "joins a ledger with an invite its leader made (in a almanac app, or alm invite):",
         );
         ui.horizontal(|ui| {
             let typed = Input::new(&mut forms.peer)

@@ -37,18 +37,18 @@ use iroh::{
     },
 };
 use iroh_tickets::endpoint::EndpointTicket;
-use rigatonn::{ApplyReport, Author, LedgerId, Lineage, ModuleHash, Modules, Store};
-use rigatonn_common::entry::PeerPrefix;
+use almanac::{ApplyReport, Author, LedgerId, Lineage, ModuleHash, Modules, Store};
+use almanac_common::entry::PeerPrefix;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::library::{Ledger, Library};
 use crate::session::{SharedEnv, SyncStats, read_frame, sync_session, write_frame};
 
-pub const ALPN: &[u8] = b"rigatonn/sync/11";
+pub const ALPN: &[u8] = b"almanac/sync/11";
 /// Tells a peer found on the local network that this node is around too: a [`Hello`] on a
 /// unidirectional stream, and the connection closes.
-pub const HELLO_ALPN: &[u8] = b"rigatonn/hello/2";
+pub const HELLO_ALPN: &[u8] = b"almanac/hello/2";
 /// How often peers around are said hello to again, and how long one is around after its last.
 const HELLO_INTERVAL: Duration = Duration::from_secs(30);
 const HELLO_EXPIRY: Duration = Duration::from_secs(95);
@@ -57,11 +57,11 @@ const RESYNC_INTERVAL: Duration = Duration::from_secs(60);
 const WATCH_INTERVAL: Duration = Duration::from_secs(5);
 /// Advertised (as mDNS user data) before the ledgers' short ids, comma-separated, and the
 /// node's name after a `;`.
-const ADVERT_PREFIX: &str = "rbl:";
+const ADVERT_PREFIX: &str = "alm:";
 /// The most bytes of its name a node advertises.
 const ADVERT_NAME_LEN: usize = 40;
 /// TLS's alert for a peer that offers none of the protocols this node speaks: a build of
-/// Rigatonn's from before the protocols' last change, or another app on iroh. Not this node's to
+/// Almanac's from before the protocols' last change, or another app on iroh. Not this node's to
 /// fix, so it isn't reported.
 const NO_PROTOCOL: u8 = 120;
 
@@ -555,7 +555,7 @@ impl<H: Host> Node<H> {
             .ask::<Result<Lineage, String>>(conn, &Request::Config { ledger })
             .await
             .map_err(|e| format!("{e:#}"))??;
-        let config = rigatonn::verify_lineage(&lineage).map_err(|e| e.to_string())?;
+        let config = almanac::verify_lineage(&lineage).map_err(|e| e.to_string())?;
         if config.ledger != ledger {
             return Err("the peer sent another ledger's configs".into());
         }
@@ -1495,7 +1495,7 @@ fn incoming_from(addr: &IncomingAddr) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rigatonn::{Member, Query, RedbStore, testing::COUNTER_WAT};
+    use almanac::{Member, Query, RedbStore, testing::COUNTER_WAT};
     use std::net::{Ipv4Addr, SocketAddr};
 
     type Lib = Arc<Library<RedbStore>>;
@@ -1597,13 +1597,13 @@ mod tests {
     #[test]
     fn adverts() {
         assert_eq!(
-            parse_advert("rbl:0123456789abcdef,bad,fedcba9876543210;Bea's phone; 2"),
+            parse_advert("alm:0123456789abcdef,bad,fedcba9876543210;Bea's phone; 2"),
             Some((
                 "Bea's phone; 2".into(),
                 vec!["0123456789abcdef".into(), "fedcba9876543210".into()]
             ))
         );
-        assert_eq!(parse_advert("rbl:"), Some((String::new(), vec![])));
+        assert_eq!(parse_advert("alm:"), Some((String::new(), vec![])));
         assert_eq!(parse_advert("something else"), None);
     }
 
@@ -1710,7 +1710,7 @@ mod tests {
 
         // the leader's new build and rule reach the member, which runs and enforces them
         let strict = COUNTER_WAT.replace("(i32.const 100)", "(i32.const 1)");
-        let module = rigatonn::ModuleHash::of(strict.as_bytes());
+        let module = almanac::ModuleHash::of(strict.as_bytes());
         leader
             .host
             .library()
@@ -1720,7 +1720,7 @@ mod tests {
                     c.rule = "author.leader".into();
                     c.state = module;
                 },
-                rigatonn::testing::modules(strict.as_bytes()),
+                almanac::testing::modules(strict.as_bytes()),
             )
             .unwrap();
         leader.ledgers_changed().await;
@@ -1757,10 +1757,10 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn old_protocols_are_turned_away_quietly() {
+    async fn other_protocols_are_turned_away_quietly() {
         let (node, events, _dir) = node().await;
-        let old = Endpoint::builder(presets::Minimal).bind().await.unwrap();
-        let dialed = old.connect(local_addr(&node), b"ribolita/sync/8").await;
+        let other = Endpoint::builder(presets::Minimal).bind().await.unwrap();
+        let dialed = other.connect(local_addr(&node), b"other/sync/1").await;
         assert!(dialed.is_err());
         // the node's side of the handshake ends in a task of its own
         tokio::time::sleep(Duration::from_millis(300)).await;
