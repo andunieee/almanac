@@ -74,13 +74,15 @@ fn lock<S: Store>(env: &SharedEnv<S>) -> std::sync::MutexGuard<'_, RunEnvironmen
 }
 
 /// Reconciles the local log with the peer's over `r`/`w`. Received versions are stored as
-/// coming from `peer`, but not applied: call [`RunEnvironment::catch_up`] afterwards.
+/// coming from `peer`, but not applied: call [`RunEnvironment::catch_up`] afterwards. `received`
+/// is told how many came so far, as they come.
 pub async fn sync_session<S: Store + 'static>(
     env: &SharedEnv<S>,
     mut r: impl AsyncRead + Unpin,
     mut w: impl AsyncWrite + Unpin,
     initiator: bool,
     peer: PeerPrefix,
+    received: impl Fn(usize),
 ) -> anyhow::Result<SyncStats> {
     let mut stats = SyncStats::default();
     let mut outbox: VecDeque<Key> = VecDeque::new();
@@ -117,12 +119,12 @@ pub async fn sync_session<S: Store + 'static>(
                 "peer sent ranges in more than {MAX_RANGE_TURNS} turns"
             );
         }
+        let mut stored = 0;
         let reply = {
             let mut env = lock(env);
-            let mut received = 0;
             if !turn.entries.is_empty() {
-                received = env.store_log(turn.entries, peer)?.len();
-                stats.received += received;
+                stored = env.store_log(turn.entries, peer)?.len();
+                stats.received += stored;
             }
             let outcome = sync::reconcile(&*env, &turn.ranges)?;
             let fresh = turn.want.into_iter().chain(outcome.send);
@@ -135,7 +137,7 @@ pub async fn sync_session<S: Store + 'static>(
                 want: outcome.want,
                 entries: env.log_for_sync(&keys)?,
             };
-            if turn.ranges.is_empty() && received == 0 && reply.is_empty() {
+            if turn.ranges.is_empty() && stored == 0 && reply.is_empty() {
                 idle_turns += 1;
                 anyhow::ensure!(
                     idle_turns <= MAX_IDLE_TURNS,
@@ -144,6 +146,9 @@ pub async fn sync_session<S: Store + 'static>(
             }
             reply
         };
+        if stored > 0 {
+            received(stats.received);
+        }
         stats.sent += reply.entries.len();
         sent_empty = reply.is_empty();
         write_frame(&mut w, &reply).await?;
@@ -190,8 +195,8 @@ mod tests {
         let (b_r, b_w) = tokio::io::split(b_io);
         let (pa, pb) = (lock(a).peer(), lock(b).peer());
         let (sa, sb) = tokio::join!(
-            sync_session(a, a_r, a_w, true, pb),
-            sync_session(b, b_r, b_w, false, pa)
+            sync_session(a, a_r, a_w, true, pb, |_| {}),
+            sync_session(b, b_r, b_w, false, pa, |_| {})
         );
         lock(a).catch_up().unwrap();
         lock(b).catch_up().unwrap();
@@ -284,7 +289,7 @@ mod tests {
         let env = env.clone();
         let session = tokio::spawn(async move {
             let (r, w) = tokio::io::split(theirs);
-            sync_session(&env, r, w, false, from).await
+            sync_session(&env, r, w, false, from, |_| {}).await
         });
         (session, ours)
     }
@@ -300,7 +305,7 @@ mod tests {
             let (mut r, _w) = tokio::io::split(theirs);
             read_frame::<Turn>(&mut r).await.unwrap().unwrap()
         });
-        let result = sync_session(&a, r, w, true, prefix(2)).await;
+        let result = sync_session(&a, r, w, true, prefix(2), |_| {}).await;
         assert!(!peer.await.unwrap().ranges.is_empty());
         let err = result.unwrap_err().to_string();
         assert!(err.contains("closed the sync session early"), "{err}");

@@ -563,6 +563,11 @@ impl Shared {
 
     /// What `peer` goes by here: the name a leader gave it (in the open ledger first), or
     /// else what it calls itself.
+    /// What a peer is called, or a few characters of its id.
+    fn peer_called(&self, peer: &PublicKey) -> String {
+        (self.name_of_peer(peer)).unwrap_or_else(|| peer.fmt_short().to_string())
+    }
+
     fn name_of_peer(&self, peer: &PublicKey) -> Option<String> {
         let key = peer.as_bytes();
         let current = self.current().map(|(p, _)| p);
@@ -704,10 +709,10 @@ impl AlmanacApp {
         let current = lock(&self.shared.current)
             .as_ref()
             .map(|c| (c.ledger.clone(), c.view.clone(), c.engine.clone()));
+        let own = lock(&self.shared.status).clone();
         match current {
             Some((ledger, view_name, engine)) => {
                 let (tree, status) = engine.view();
-                let own = lock(&self.shared.status).clone();
                 let halted = ledger.env().halted().ok().flatten().map(|(id, why)| {
                     format!(
                         "It's halted at the entry of {}, and shows its state from right before \
@@ -738,9 +743,13 @@ impl AlmanacApp {
                     root: Vec::new(),
                     elements: Default::default(),
                 },
-                status: "There's no ledger yet: get one from a peer, or found one in the admin \
-                         app."
-                    .into(),
+                // while one is joined, how that goes
+                status: match own.is_empty() {
+                    true => "There's no ledger yet: get one from a peer, or found one in the \
+                             admin app."
+                        .into(),
+                    false => own,
+                },
                 dictation: false,
                 speech: false,
             },
@@ -879,7 +888,9 @@ impl AlmanacApp {
         }
         lock(&self.shared.book).add(invite.leader, invite.ledger)?;
         lock(&self.shared.joining).insert(invite.ledger, invite.leader);
-        self.shared.set_status("Joining…");
+        let inviter = self.shared.peer_called(&invite.leader);
+        self.shared
+            .set_status(format!("Asking {inviter} to let this device in…"));
         self.shared.cmd(net::Cmd::Join { invite })
     }
 
@@ -1759,11 +1770,37 @@ fn handle_node_events(events: mpsc::Receiver<net::Event>, shared: &Arc<Shared>) 
                     .map(|l| l.name.clone())
                     .unwrap_or_else(|| ledger.short());
                 match result {
-                    Ok(()) => shared.set_status(format!("Getting {name}'s entries…")),
+                    Ok(()) => shared.set_status(format!(
+                        "Joined {name}: getting its entries from {}…",
+                        shared.peer_called(&peer)
+                    )),
                     Err(err) => {
                         lock(&shared.joining).remove(&ledger);
                         shared.set_status(format!("Couldn't get {name}: {err}"))
                     }
+                }
+            }
+            net::Event::Receiving {
+                peer,
+                ledger,
+                received,
+            } => {
+                if lock(&shared.joining).contains_key(&ledger) {
+                    shared.set_status(format!(
+                        "Getting {}'s entries from {}: {received} so far…",
+                        name_of(shared, &ledger),
+                        shared.peer_called(&peer)
+                    ));
+                }
+            }
+            net::Event::Applying {
+                ledger, received, ..
+            } => {
+                if lock(&shared.joining).contains_key(&ledger) {
+                    shared.set_status(format!(
+                        "Running {}'s {received} entries through its state module…",
+                        name_of(shared, &ledger)
+                    ));
                 }
             }
             net::Event::Error(msg) => book().note(msg),

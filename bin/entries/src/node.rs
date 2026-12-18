@@ -210,7 +210,10 @@ fn handle_events(
                 s.note(format!("{} is unreachable: {error}", peer.fmt_short()))
             }
             net::Event::Error(err) => s.note(err),
-            net::Event::Discovered { .. } | net::Event::Lost { .. } => {}
+            net::Event::Discovered { .. }
+            | net::Event::Lost { .. }
+            | net::Event::Receiving { .. }
+            | net::Event::Applying { .. } => {}
         }
         if let Some(ctx) = &s.ctx {
             ctx.request_repaint();

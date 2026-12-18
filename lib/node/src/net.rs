@@ -45,7 +45,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use crate::library::{Ledger, Library};
 use crate::session::{SharedEnv, SyncStats, read_frame, sync_session, write_frame};
 
-pub const ALPN: &[u8] = b"almanac/sync/11";
+pub const ALPN: &[u8] = b"almanac/sync/12";
 /// Tells a peer found on the local network that this node is around too: a [`Hello`] on a
 /// unidirectional stream, and the connection closes.
 pub const HELLO_ALPN: &[u8] = b"almanac/hello/2";
@@ -243,6 +243,18 @@ pub enum Event {
     Lost {
         peer: PublicKey,
         source: Source,
+    },
+    /// a session is bringing in entries: how many came so far
+    Receiving {
+        peer: PublicKey,
+        ledger: LedgerId,
+        received: usize,
+    },
+    /// a session finished, and the entries it brought in are being applied
+    Applying {
+        peer: PublicKey,
+        ledger: LedgerId,
+        received: usize,
     },
     /// a session finished; the entries it brought in have been applied
     Synced {
@@ -663,7 +675,9 @@ impl<H: Host> Node<H> {
                             anyhow::bail!("refused to sync {}: {error}", ledger.short());
                         }
                     };
-                    let stats = sync_session(&env, recv, send, false, prefix_of(&peer)).await?;
+                    let receiving = self.receiving(peer, ledger);
+                    let stats =
+                        sync_session(&env, recv, send, false, prefix_of(&peer), receiving).await?;
                     self.finish(peer, ledger, stats, env).await;
                 }
                 Request::CatalogChanged => {
@@ -715,7 +729,8 @@ impl<H: Host> Node<H> {
                 .await?
                 .ok_or_else(|| anyhow::anyhow!("peer closed the stream"))?;
             reply.map_err(|error| anyhow::anyhow!("peer refused: {error}"))?;
-            let stats = sync_session(&env, recv, send, true, prefix_of(&peer)).await?;
+            let receiving = self.receiving(peer, ledger);
+            let stats = sync_session(&env, recv, send, true, prefix_of(&peer), receiving).await?;
             anyhow::Ok((stats, env))
         }
         .await;
@@ -730,6 +745,18 @@ impl<H: Host> Node<H> {
         }
     }
 
+    /// What tells how many entries a session with `peer` brought in so far.
+    fn receiving(&self, peer: PublicKey, ledger: LedgerId) -> impl Fn(usize) + use<H> {
+        let node = self.clone();
+        move |received| {
+            node.emit(Event::Receiving {
+                peer,
+                ledger,
+                received,
+            })
+        }
+    }
+
     /// Applies what a session brought in.
     async fn finish(
         &self,
@@ -741,6 +768,11 @@ impl<H: Host> Node<H> {
         let report = if stats.received == 0 {
             Ok(Ok(ApplyReport::default()))
         } else {
+            self.emit(Event::Applying {
+                peer,
+                ledger,
+                received: stats.received,
+            });
             tokio::task::spawn_blocking(move || lock(&env).catch_up()).await
         };
         match report {
