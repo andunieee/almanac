@@ -178,7 +178,7 @@ impl Simulation {
         if !signed.is_empty() {
             let at = |id: &EntryId| ids.iter().position(|i| i == id).unwrap_or(usize::MAX);
             let peer = env.peer();
-            env.store_log(signed, peer).map_err(|e| e.to_string())?;
+            env.store_log(signed, peer, false).map_err(|e| e.to_string())?;
             let report = env.catch_up().map_err(|e| e.to_string())?;
             seeded.skipped = report
                 .failed

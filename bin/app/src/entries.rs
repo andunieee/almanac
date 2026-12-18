@@ -27,22 +27,29 @@ impl Component for EntriesScreen {
         let mut newest_first = use_state(|| true);
         let mut deleted = use_state(|| false);
         let mut result = use_state(|| None::<Result<Vec<FoundEntry>, String>>);
+        let mut asked = use_state(|| 0u64);
         let generation = model.read().as_ref().map_or(0, |s| s.generation);
         let find = {
             let model = model.clone();
             move || {
-                let found = match limit.peek().trim().parse::<u32>() {
-                    Ok(limit) => model.find_entries(
-                        &kinds.peek(),
-                        &from.peek(),
-                        &to.peek(),
-                        limit,
-                        *newest_first.peek(),
-                        *deleted.peek(),
-                    ),
-                    Err(_) => Err("At most how many? Give a number.".into()),
+                let Ok(limit) = limit.peek().trim().parse::<u32>() else {
+                    result.set(Some(Err("At most how many? Give a number.".into())));
+                    return;
                 };
-                result.set(Some(found));
+                let n = *asked.peek() + 1;
+                asked.set(n);
+                let model = model.clone();
+                let (kinds, from, to) =
+                    (kinds.peek().clone(), from.peek().clone(), to.peek().clone());
+                let (newest_first, deleted) = (*newest_first.peek(), *deleted.peek());
+                spawn(async move {
+                    let found =
+                        model.find_entries(&kinds, &from, &to, limit, newest_first, deleted).await;
+                    // only what was asked last
+                    if *asked.peek() == n {
+                        result.set(Some(found));
+                    }
+                });
             }
         };
         let mut find_again = find.clone();

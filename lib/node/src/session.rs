@@ -4,6 +4,17 @@
 //! the initiator first. A peer that receives an empty turn and has nothing left to send ends
 //! the session by closing its side; the other peer then reads end-of-stream.
 //!
+//! Each peer first says the cutoff of its config and whether its log is settled against it (see
+//! [`almanac::Cutoff`]), which makes the session one of two kinds:
+//!
+//! - Two settled peers sync what's made since the cutoff: each takes what it lacks, and keeps
+//!   what the rule allows.
+//! - Otherwise, if their cutoffs are the same, they reconcile what's made before it. A peer
+//!   that isn't settled takes what it lacks as it is; when the other is settled, it also drops
+//!   what the other doesn't have, and then it may be settled. A settled peer takes nothing.
+//!
+//! Peers whose configs differ don't sync until they follow the same one.
+//!
 //! A peer can't keep a session going forever: it fails once the peer sent ranges in more turns
 //! than any reconciliation needs ([`MAX_RANGE_TURNS`]), or sent too many turns that bring
 //! nothing ([`MAX_IDLE_TURNS`]). Each version is sent once per session, however often it's
@@ -12,8 +23,8 @@
 use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
-use almanac::sync::{self, Key, Turn};
-use almanac::{RunEnvironment, Store};
+use almanac::sync::{self, Key, KeySource, Turn};
+use almanac::{Cutoff, RunEnvironment, Store};
 use almanac_common::entry::PeerPrefix;
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -38,6 +49,38 @@ pub struct SyncStats {
     /// entries received that were new and got stored
     pub received: usize,
     pub sent: usize,
+    /// what the session did besides
+    pub outcome: Outcome,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// both logs were settled: everything synced
+    #[default]
+    Synced,
+    /// this peer's log was settled from the peer's, or tried to: it syncs again
+    Settled(bool),
+    /// the peer's log was settled from this one's
+    Taught,
+    /// their configs differ, or neither log is settled: nothing was synced
+    Skipped,
+}
+
+/// What each peer says first.
+#[derive(Debug, Serialize, serde::Deserialize)]
+struct Hello {
+    cutoff: Option<Cutoff>,
+    settled: bool,
+}
+
+/// Which part this peer has in a session.
+#[derive(Clone, Copy, PartialEq)]
+enum Part {
+    /// both are settled: what's made since the cutoff syncs
+    New,
+    /// what's made before the cutoff is reconciled: this peer is settled, the peer is
+    /// (`settled`), or neither is
+    Old { mine: bool, theirs: bool },
 }
 
 pub async fn write_frame<T: Serialize>(
@@ -85,13 +128,48 @@ pub async fn sync_session<S: Store + 'static>(
     received: impl Fn(usize),
 ) -> anyhow::Result<SyncStats> {
     let mut stats = SyncStats::default();
+    let mine = {
+        let env = lock(env);
+        Hello {
+            cutoff: env.config().cutoff,
+            settled: env.settled()?,
+        }
+    };
+    write_frame(&mut w, &mine).await?;
+    let Some(theirs) = read_frame::<Hello>(&mut r).await? else {
+        anyhow::bail!("peer closed the sync session early");
+    };
+    if mine.cutoff != theirs.cutoff {
+        w.shutdown().await.ok();
+        stats.outcome = Outcome::Skipped;
+        return Ok(stats);
+    }
+    let part = match (mine.settled, theirs.settled) {
+        (true, true) => Part::New,
+        (mine, theirs) => Part::Old { mine, theirs },
+    };
+    let keys = |env: &RunEnvironment<S>, lower: &Key, upper: &Key| match part {
+        Part::New => env.keys(lower, upper),
+        Part::Old { .. } => env.standing().keys(lower, upper),
+    };
+    let reconcile = |env: &RunEnvironment<S>, ranges: &[sync::Range]| match part {
+        Part::New => sync::reconcile(env, ranges),
+        Part::Old { .. } => sync::reconcile(&env.standing(), ranges),
+    };
+    let (takes, drops) = match part {
+        Part::New => (true, false),
+        Part::Old { mine, theirs } => (!mine, !mine && theirs),
+    };
+    // what this peer has that a settled peer doesn't, which it drops
+    let mut extra: Vec<Key> = Vec::new();
     let mut outbox: VecDeque<Key> = VecDeque::new();
     // what's been queued to send, so nothing is sent twice
     let mut queued: HashSet<Key> = HashSet::new();
     let (mut range_turns, mut idle_turns) = (0, 0);
 
     if initiator {
-        let ranges = sync::initial_ranges(&*lock(env))?;
+        let all = keys(&lock(env), &Key::min(), &Key::max())?;
+        let ranges = vec![sync::describe(Key::min(), Key::max(), all)];
         write_frame(
             &mut w,
             &Turn {
@@ -122,13 +200,17 @@ pub async fn sync_session<S: Store + 'static>(
         let mut stored = 0;
         let reply = {
             let mut env = lock(env);
-            if !turn.entries.is_empty() {
-                stored = env.store_log(turn.entries, peer)?.len();
+            if !turn.entries.is_empty() && takes {
+                let settling = part != Part::New;
+                stored = (env.store_log(turn.entries, peer, settling)?).len();
                 stats.received += stored;
             }
-            let outcome = sync::reconcile(&*env, &turn.ranges)?;
+            let outcome = reconcile(&env, &turn.ranges)?;
             let fresh = turn.want.into_iter().chain(outcome.send);
-            outbox.extend(fresh.filter(|key| queued.insert(key.clone())));
+            match drops {
+                true => extra.extend(fresh),
+                false => outbox.extend(fresh.filter(|key| queued.insert(key.clone()))),
+            }
             let keys: Vec<Key> = outbox
                 .drain(..outbox.len().min(MAX_ENTRIES_PER_TURN))
                 .collect();
@@ -155,6 +237,11 @@ pub async fn sync_session<S: Store + 'static>(
     }
 
     w.shutdown().await.ok();
+    stats.outcome = match part {
+        Part::New => Outcome::Synced,
+        Part::Old { mine: false, .. } => Outcome::Settled(lock(env).settle_without(&extra)?),
+        Part::Old { mine: true, .. } => Outcome::Taught,
+    };
     Ok(stats)
 }
 
@@ -276,6 +363,50 @@ mod tests {
         assert_eq!(all(&a), all(&c));
     }
 
+    #[tokio::test]
+    async fn logs_settle_before_they_sync() {
+        let (a, b, c) = (env(1), env(2), env(3));
+        lock(&a).add("a".into(), vec![], Some(10)).unwrap();
+        sync(&a, &b).await;
+        // b makes a version the leader never gets before it changes the rule
+        lock(&b).add("bb".into(), vec![], Some(20)).unwrap();
+        // a second later, so the leader's clock is past it
+        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+        {
+            let mut a = lock(&a);
+            a.reconfigure(|c| c.rule = "true || false".into(), &Default::default())
+                .unwrap();
+        }
+        let lineage = lock(&a).lineage().clone();
+        for env in [&b, &c] {
+            lock(env).follow(lineage.clone(), &Default::default()).unwrap();
+        }
+        assert!(!lock(&b).settled().unwrap() && !lock(&c).settled().unwrap());
+
+        // two unsettled logs take what the other has from before, and drop nothing
+        let (sb, _) = sync(&b, &c).await;
+        assert_eq!(sb.outcome, Outcome::Settled(false));
+        assert_eq!(all(&c).len(), 2);
+
+        // the leader's stands: c takes nothing new from it, and drops what it doesn't have
+        let (sc, sa) = sync(&c, &a).await;
+        assert_eq!((sc.outcome, sa.outcome), (Outcome::Settled(true), Outcome::Taught));
+        assert_eq!(all(&c), all(&a));
+        assert_eq!(state(&c), state(&a));
+
+        // settled, they sync what's made since
+        lock(&c).add("ccc".into(), vec![], None).unwrap();
+        let (sc, _) = sync(&c, &a).await;
+        assert_eq!((sc.outcome, sc.sent), (Outcome::Synced, 1));
+        assert_eq!(all(&a).len(), 2);
+        // and with b only once it's settled too
+        lock(&a).add("a".into(), vec![], None).unwrap();
+        let (sb, _) = sync(&b, &a).await;
+        assert_eq!(sb.outcome, Outcome::Settled(true));
+        sync(&b, &a).await;
+        assert_eq!(all(&b), all(&a));
+    }
+
     /// The other end of a session with `env`, which this side drives by hand: `env` answers
     /// (it doesn't initiate).
     fn answering(
@@ -376,7 +507,7 @@ mod tests {
                 break;
             }
             sizes.push(turn.entries.len());
-            lock(&b).store_log(turn.entries, prefix(1)).unwrap();
+            lock(&b).store_log(turn.entries, prefix(1), false).unwrap();
             write_frame(&mut io, &Turn::default()).await.unwrap();
         }
         assert_eq!(sizes, [MAX_ENTRIES_PER_TURN, MAX_ENTRIES_PER_TURN, 1]);

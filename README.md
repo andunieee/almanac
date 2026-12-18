@@ -126,6 +126,15 @@ apps:
 A ledger always has a leader, and may have several. Devices become members only with invites, which
 leaders and admins make. The rule sees the role of who writes (`author.role`, and `author.leader`).
 
+Each version is judged once, by the rule in effect when it was made, and kept only if it's
+allowed: a peer refuses what the rule doesn't allow, made here or synced. A config that changes
+the rule, the members or their roles names a **cutoff**: the fingerprint of the log of versions
+made before it, as its leader had it. That log stands as it is, under the new rule too. Before
+syncing anything else, every peer settles its own against it: it takes what it lacks from its
+peers, and drops what a settled peer doesn't have (made offline before the cutoff, say). Once
+settled, it takes nothing more made before the cutoff, and syncs what's made after it, which the
+new rule judges.
+
 A ledger keeps every config it had. Each names the one it was made from, and is signed by who made
 it, which every peer checks against that one: a leader of it may have made anything, an admin
 only added or taken out members. The first config is the founder's, whose key the ledger's id is
@@ -221,8 +230,8 @@ runs it in the terminal: it prints its elements, and reads commands from stdin (
 - A new build of the state module rebuilds the state from the whole log, here and on every member
   once it syncs.
 - Members compare their logs by fingerprints of key ranges and send only what the other lacks.
-  Each peer checks every entry's signature and the rule, and runs it itself: they reach the same
-  state without sending one.
+  Each peer checks every version's signature and the rule as it comes, and runs the entries
+  itself: they reach the same state without sending one.
 
 ## The admin app
 

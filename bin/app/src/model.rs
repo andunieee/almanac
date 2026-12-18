@@ -218,8 +218,8 @@ impl Model {
     }
 
     /// The selected ledger's entries of some kinds, between two days (see
-    /// [`AlmanacApp::find_entries`]).
-    pub fn find_entries(
+    /// [`AlmanacApp::find_entries`]), found on a thread of their own.
+    pub async fn find_entries(
         &self,
         kinds: &str,
         from: &str,
@@ -228,16 +228,13 @@ impl Model {
         newest_first: bool,
         deleted: bool,
     ) -> Result<Vec<FoundEntry>, String> {
-        self.app
-            .find_entries(
-                kinds.into(),
-                from.into(),
-                to.into(),
-                limit,
-                newest_first,
-                deleted,
-            )
-            .map_err(|e| e.to_string())
+        let (tx, rx) = oneshot::channel();
+        let (app, kinds, from, to) = (self.app.clone(), kinds.into(), from.into(), to.into());
+        std::thread::spawn(move || {
+            let found = app.find_entries(kinds, from, to, limit, newest_first, deleted);
+            let _ = tx.send(found.map_err(|e| e.to_string()));
+        });
+        rx.await.unwrap_or_else(|_| Err("It stopped halfway.".into()))
     }
 
     /// Every version of an entry, newest first.

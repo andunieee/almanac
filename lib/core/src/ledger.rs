@@ -13,11 +13,18 @@
 //! admin only add and take out members. Two leaders may change the same config at once: then
 //! the change made first stands, by when they say they made it, and the other is dropped. Modules
 //! and sources are named by their hashes, and fetched apart from it.
+//!
+//! A version is judged once, by the rule of the config in effect when it was made, and stored
+//! only if that rule allows it. A config that changes how versions are judged (the rule, or the
+//! members and roles it sees) carries a [`Cutoff`]: the fingerprint of the log of versions made
+//! before it, as the peer that made it had them. That log stands as it is: each peer settles
+//! its own against it before syncing anything else, and judges only what's made after it by
+//! the new rule.
 
 use crate::author::signed_by;
 use crate::ids::{LedgerId, ModuleHash};
 use almanac_common::ai::Account;
-use almanac_common::entry::{Entry, to_hex};
+use almanac_common::entry::{Entry, EntryId, to_hex};
 use almanac_common::rmp_json;
 use serde::{Deserialize, Serialize};
 
@@ -25,7 +32,17 @@ use serde::{Deserialize, Serialize};
 pub const DEFAULT_RULE: &str = "true";
 
 /// The [`Config::format`] configs are made in.
-pub const CONFIG_FORMAT: u32 = 5;
+pub const CONFIG_FORMAT: u32 = 6;
+
+/// The log of versions made before `before` (a time, as ids have it: see [`EntryId`]) as the
+/// peer that changed the rule had it, by its fingerprint (see [`crate::sync::fingerprint`]):
+/// every peer's has to come to be it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cutoff {
+    pub before: EntryId,
+    #[serde(with = "serde_bytes")]
+    pub fingerprint: [u8; 16],
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Member {
@@ -154,6 +171,9 @@ pub struct Config {
     pub inference: Vec<Account>,
     /// the models the apps turn speech into text with, the same way: they use the first
     pub speech: Vec<Account>,
+    /// the log that stands since the rule, or the members it sees, last changed: none until
+    /// they do
+    pub cutoff: Option<Cutoff>,
 }
 
 impl Config {
@@ -182,6 +202,7 @@ impl Config {
             sources: Vec::new(),
             inference: Vec::new(),
             speech: Vec::new(),
+            cutoff: None,
         }
     }
 
@@ -227,6 +248,7 @@ impl Config {
                     parent: None,
                     signer: [0; 32],
                     made: 0,
+                    cutoff: None,
                     ..c.clone()
                 };
                 but_members(self) == but_members(next)
@@ -285,7 +307,13 @@ impl Config {
     /// same rule lets in, which may tell members and their roles apart. It may differ in
     /// anything else, like the modules that only read the state.
     pub fn same_state(&self, other: &Config) -> bool {
-        self.state == other.state && self.rule == other.rule && self.members == other.members
+        self.state == other.state && self.judges_alike(other)
+    }
+
+    /// Whether it judges versions as `other` does: by the same rule, which sees the same
+    /// members, by the same names and roles.
+    pub fn judges_alike(&self, other: &Config) -> bool {
+        self.rule == other.rule && self.members == other.members
     }
 
     /// Why the config can't be a ledger's next one, if it can't.
@@ -496,6 +524,18 @@ pub fn verify_lineage(lineage: &Lineage) -> Result<&Config, InvalidConfig> {
         {
             return Err(InvalidConfig::NotAllowed(config.version));
         }
+        let cutoff_right = match (before, config.cutoff) {
+            (None, cutoff) => cutoff.is_none(),
+            (Some(_), _) if by.judges_alike(config) => config.cutoff == by.cutoff,
+            (Some(_), None) => false,
+            (Some(_), Some(cutoff)) => by.cutoff.is_none_or(|was| was.before <= cutoff.before),
+        };
+        if !cutoff_right {
+            return Err(InvalidConfig::Wrong(
+                config.version,
+                "it changes how versions are judged without saying from when".into(),
+            ));
+        }
         config
             .check()
             .map_err(|e| InvalidConfig::Wrong(config.version, e))?;
@@ -544,12 +584,15 @@ pub fn now_millis() -> u64 {
 /// doesn't give a bool, allows nothing.
 pub struct Rule {
     program: Result<cel::Program, String>,
+    /// it's `true`, which needs no evaluating
+    always: bool,
 }
 
 impl Rule {
     pub fn compile(source: &str) -> Rule {
         Rule {
             program: cel::Program::compile(source).map_err(|e| e.to_string()),
+            always: source.trim() == "true",
         }
     }
 
@@ -576,6 +619,9 @@ impl Rule {
             .as_ref()
             .map(|s| s.key)
             .ok_or("it isn't signed")?;
+        if self.always {
+            return Ok(());
+        }
         let author = serde_json::json!({
             "key": to_hex(&key),
             "name": config.name_of(&key).unwrap_or(""),
@@ -629,7 +675,6 @@ fn version_json(version: &Entry) -> serde_json::Value {
 mod tests {
     use super::*;
     use crate::Author;
-    use almanac_common::entry::EntryId;
 
     fn founded(leader: &Author) -> Lineage {
         let first = Config::first(member(leader, "Al", MemberRole::Leader), "L", ModuleHash([0; 32]));
@@ -644,6 +689,12 @@ mod tests {
         config.signer = by.public();
         config.made = made;
         f(&mut config);
+        if !lineage.config().judges_alike(&config) {
+            config.cutoff = Some(Cutoff {
+                before: EntryId::first_of(made / 1000),
+                fingerprint: [0; 16],
+            });
+        }
         lineage.then(by.sign_config(config))
     }
 

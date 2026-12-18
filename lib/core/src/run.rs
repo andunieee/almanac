@@ -1,11 +1,12 @@
 use crate::author::{self, Author};
 use crate::ids::{LedgerId, ModuleHash};
-use crate::ledger::{self, Config, InvalidConfig, Lineage, Rule, SignedConfig};
+use crate::ledger::{self, Config, Cutoff, InvalidConfig, Lineage, Rule, SignedConfig};
 use crate::store::{ReadTxn, Row, Store, Table, WriteTxn};
 use crate::sync::{Key, KeySource};
 use log::{trace, warn};
 use almanac_common::entry::{Entry, EntryId, Hlc, PeerPrefix, StoredEntry, VERSION_KEY_LEN};
 use almanac_common::key::{self, KeyPart};
+use almanac_common::report::EntriesQuery;
 use almanac_common::state::State;
 use almanac_common::{Opcode, rmp_json, value};
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
@@ -52,6 +53,11 @@ const META_CLOCK: &[u8] = b"clock";
 const META_LINEAGE: &[u8] = b"lineage";
 /// the version of the config the state was built under, which is rebuilt under another
 const META_BUILT: &[u8] = b"built";
+/// the [`Cutoff`] the log was settled against, messagepack: until it's the config's, the log
+/// syncs only to settle
+const META_SETTLED: &[u8] = b"settled";
+/// `refused:` ++ version key => why the rule refused that version, which syncs count as had
+const META_REFUSED: &[u8] = b"refused:";
 
 /// The WASM of modules, by their hash.
 pub type Modules = BTreeMap<ModuleHash, Vec<u8>>;
@@ -775,54 +781,98 @@ fn stored_at_id_key(txn: &impl ReadTxn, id_key: &[u8]) -> Result<StoredEntry, Ru
     decode_stored(&bytes)
 }
 
-/// The entries with ids in `lower..upper` (as bytes), at most `limit` of them, each with every
-/// version of it, oldest first.
-fn groups(
+/// What `kept` makes of the entries with ids in `lower..upper` (as bytes), each with every
+/// version of it, oldest first: of the first `limit` it makes something of, from the oldest, or
+/// from the newest if `newest` (and then the newest first). Only those looked at are read.
+fn groups<T>(
     txn: &impl ReadTxn,
     lower: &[u8],
     upper: &[u8],
+    newest: bool,
     limit: usize,
-) -> Result<Vec<Vec<StoredEntry>>, RunError> {
-    let mut groups: Vec<Vec<Vec<u8>>> = Vec::new();
-    let mut bad_key = false;
-    txn.visit(Table::Entries, lower, &mut |key, _| {
-        if key >= upper {
-            return ControlFlow::Break(());
+    kept: &mut dyn FnMut(Vec<StoredEntry>) -> Option<T>,
+) -> Result<Vec<T>, RunError> {
+    let mut found = Vec::new();
+    let mut take = |keys: &mut Vec<Vec<u8>>, found: &mut Vec<T>| -> Result<(), RunError> {
+        if newest {
+            keys.reverse();
         }
+        let versions: Vec<StoredEntry> = (keys.drain(..))
+            .map(|key| stored_at_id_key(txn, &key))
+            .collect::<Result<_, _>>()?;
+        if !versions.is_empty() {
+            found.extend(kept(versions));
+        }
+        Ok(())
+    };
+    let mut keys: Vec<Vec<u8>> = Vec::new();
+    let mut failed = None;
+    let mut visitor = |key: &[u8], _: &[u8]| {
         if key.len() != VERSION_KEY_LEN {
-            bad_key = true;
+            failed = Some(anyhow::anyhow!("invalid key in the entries table").into());
             return ControlFlow::Break(());
         }
-        // an entry's versions follow each other, the newest last
-        if let Some(group) = groups.last_mut()
-            && group[0][..EntryId::LEN] == key[..EntryId::LEN]
-        {
-            group.push(key.to_vec());
-            return ControlFlow::Continue(());
-        }
-        if groups.len() >= limit {
+        if (newest && key < lower) || (!newest && key >= upper) {
             return ControlFlow::Break(());
         }
-        groups.push(vec![key.to_vec()]);
+        // an entry's versions follow each other
+        if keys.last().is_some_and(|last| last[..EntryId::LEN] != key[..EntryId::LEN]) {
+            if let Err(err) = take(&mut keys, &mut found) {
+                failed = Some(err);
+                return ControlFlow::Break(());
+            }
+            if found.len() >= limit {
+                return ControlFlow::Break(());
+            }
+        }
+        keys.push(key.to_vec());
         ControlFlow::Continue(())
-    })?;
-    if bad_key {
-        return Err(anyhow::anyhow!("invalid key in the entries table").into());
+    };
+    if newest {
+        txn.visit_back(Table::Entries, upper, &mut visitor)?;
+    } else {
+        txn.visit(Table::Entries, lower, &mut visitor)?;
     }
-    groups
-        .into_iter()
-        .map(|keys| keys.iter().map(|key| stored_at_id_key(txn, key)).collect())
-        .collect()
+    if let Some(err) = failed {
+        return Err(err);
+    }
+    if found.len() < limit {
+        take(&mut keys, &mut found)?;
+    }
+    Ok(found)
 }
 
 /// Which version of an entry is in effect.
 #[derive(Default)]
 struct InEffect {
     entry: Option<Entry>,
-    /// the key of whoever made the first version in effect
+    /// the key of whoever made the first version
     creator: Option<[u8; 32]>,
-    /// why the newest version isn't in effect, if it isn't
-    denied: Option<String>,
+}
+
+/// Where the versions made at `before` and after start among the log's keys.
+fn cutoff_key(before: EntryId) -> Vec<u8> {
+    before.to_bytes().to_vec()
+}
+
+/// The fingerprint of the versions in the log made before `before`.
+fn log_fingerprint(txn: &impl ReadTxn, before: EntryId) -> Result<[u8; 16], RunError> {
+    let keys: Vec<Key> = (txn.range(Table::Log, &[], &cutoff_key(before), usize::MAX)?)
+        .into_iter()
+        .map(|(key, _)| Key(key))
+        .collect();
+    Ok(crate::sync::fingerprint(&keys))
+}
+
+fn refused_key(key: &[u8]) -> Vec<u8> {
+    [META_REFUSED, key].concat()
+}
+
+/// Takes a version out of the log. Returns its entry's order key.
+fn remove(txn: &impl WriteTxn, key: &[u8]) -> Result<Vec<u8>, RunError> {
+    txn.delete(Table::Log, key)?;
+    txn.delete(Table::Entries, &flip(key))?;
+    Ok(key[8..16].to_vec())
 }
 
 /// Every version of an entry, oldest first.
@@ -907,6 +957,13 @@ impl At {
 /// Above every id.
 const IDS_END: [u8; 9] = [0xff; 9];
 
+/// The keys of the entries that happened at `since <= when < until` (seconds): from, and before.
+fn time_range(since: Option<u64>, until: Option<u64>) -> (Vec<u8>, Vec<u8>) {
+    let lower = order_key(EntryId::first_of(since.unwrap_or(0)));
+    let upper = until.map_or(IDS_END.to_vec(), |u| order_key(EntryId::first_of(u)));
+    (lower, upper)
+}
+
 /// Where a processing run starts from.
 struct Start {
     /// the state is the one right after the entry with this order key (None: before the first)
@@ -920,8 +977,6 @@ struct Start {
 
 /// Why an entry has no effect on the state.
 enum Failure {
-    /// the rule didn't allow its newest version
-    Denied(String),
     /// the state module skipped it
     Rejected(String),
 }
@@ -1038,6 +1093,10 @@ impl<S: Store + 'static> RunEnvironment<S> {
         {
             clock.observe(latest, now_secs());
         }
+        // what's made here is made after the cutoff
+        if let Some(cutoff) = config.cutoff {
+            clock.observe(cutoff.before, now_secs());
+        }
 
         let mut env = RunEnvironment {
             engine,
@@ -1064,6 +1123,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
             env.rebuild(&txn)?;
         }
         txn.commit()?;
+        env.settle()?;
         env.catch_up()?;
         Ok(env)
     }
@@ -1136,7 +1196,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
         change: impl FnOnce(&mut Config),
         modules: &Modules,
     ) -> Result<ApplyReport, RunError> {
-        let before = self.config();
+        let before = self.config().clone();
         let mut config = before.clone();
         change(&mut config);
         config.version = before.version + 1;
@@ -1145,6 +1205,18 @@ impl<S: Store + 'static> RunEnvironment<S> {
         config.made = ledger::now_millis().max(before.made + 1);
         config.format = ledger::CONFIG_FORMAT;
         config.name = config.name.trim().to_string();
+        config.cutoff = match before.judges_alike(&config) {
+            true => before.cutoff,
+            false => {
+                // everything made here so far is before it
+                let before = self.clock.next(now_secs());
+                let fingerprint = log_fingerprint(&self.db.read()?, before)?;
+                Some(Cutoff {
+                    before,
+                    fingerprint,
+                })
+            }
+        };
         if !before.allows(&config.signer, &config) {
             return Err(RunError::Rejected(match self.role() {
                 Some(ledger::MemberRole::Admin) => {
@@ -1177,10 +1249,17 @@ impl<S: Store + 'static> RunEnvironment<S> {
             .collect();
         let compiled = compile_config(&self.engine, config, &compiled, modules)?;
         let same_state = self.config().same_state(config);
+        let new_cutoff = self.config().cutoff != config.cutoff;
         (self.state, self.views, self.schema) = (compiled.state, compiled.views, compiled.schema);
         self.rule = Rule::compile(&config.rule);
         self.lineage = lineage;
         self.save_lineage()?;
+        if let Some(cutoff) = self.config().cutoff
+            && new_cutoff
+        {
+            self.clock.observe(cutoff.before, now_secs());
+            self.settle()?;
+        }
         if same_state {
             let txn = self.db.write()?;
             txn.put(
@@ -1226,35 +1305,31 @@ impl<S: Store + 'static> RunEnvironment<S> {
         Ok(())
     }
 
-    /// Which of an entry's versions (oldest first) is in effect: the newest one the ledger's
-    /// rule allows, each checked against the one in effect before it.
+    /// Which of an entry's versions (oldest first) is in effect: the newest, as the log only
+    /// keeps those the rule allowed.
     fn in_effect<'a>(&self, versions: impl IntoIterator<Item = &'a Entry>) -> InEffect {
-        let config = self.config();
         let mut found = InEffect::default();
         for version in versions {
-            match self.rule.allows(
-                config,
-                version,
-                found.entry.as_ref(),
-                found.creator.as_ref(),
-            ) {
-                Ok(()) => {
-                    if found.creator.is_none() {
-                        found.creator = version.signature.map(|s| s.key);
-                    }
-                    found.entry = Some(version.clone());
-                    found.denied = None;
-                }
-                Err(err) => {
-                    found.denied = Some(format!(
-                        "version {} by {}: {err}",
-                        version.version,
-                        version.author.to_hex()
-                    ))
-                }
+            if found.creator.is_none() {
+                found.creator = version.signature.map(|s| s.key);
             }
+            found.entry = Some(version.clone());
         }
         found
+    }
+
+    /// Whether the rule allows `version` after the versions of its entry made before it in the
+    /// log.
+    fn judge(&self, txn: &impl ReadTxn, version: &Entry) -> Result<(), String> {
+        let before = versions(txn, version.id).map_err(|e| e.to_string())?;
+        let before = (before.iter().map(|s| &s.entry)).filter(|e| e.version < version.version);
+        let current = self.in_effect(before);
+        self.rule.allows(
+            self.config(),
+            version,
+            current.entry.as_ref(),
+            current.creator.as_ref(),
+        )
     }
 
     /// The rows of the state under the encoded key `prefix`, with keys relative to it: what a
@@ -1315,27 +1390,35 @@ impl<S: Store + 'static> RunEnvironment<S> {
     }
 
     /// The versions of the entries matching `query`, in the order they're applied in.
-    fn query(&self, txn: &impl ReadTxn, query: Query) -> Result<Vec<Vec<StoredEntry>>, RunError> {
+    /// What `kept` makes of the entries `query` matches, in the order they're applied in.
+    fn query<T>(
+        &self,
+        txn: &impl ReadTxn,
+        query: Query,
+        kept: &mut dyn FnMut(Vec<StoredEntry>) -> Option<T>,
+    ) -> Result<Vec<T>, RunError> {
         Ok(match query {
-            Query::ByIds(ids) => ids
-                .into_iter()
-                .map(|id| versions(txn, id))
-                .filter(|versions| !matches!(versions, Ok(v) if v.is_empty()))
-                .collect::<Result<_, _>>()?,
+            Query::ByIds(ids) => {
+                let mut found = Vec::new();
+                for id in ids {
+                    let versions = versions(txn, id)?;
+                    if !versions.is_empty() {
+                        found.extend(kept(versions));
+                    }
+                }
+                found
+            }
             Query::ByTime {
                 since,
                 until,
                 limit,
             } => {
-                let lower = order_key(EntryId::first_of(since.unwrap_or(0)));
-                let upper = until.map_or(IDS_END.to_vec(), |u| order_key(EntryId::first_of(u)));
-                let mut found = groups(txn, &lower, &upper, usize::MAX)?;
-                if let Some(limit) = limit {
-                    if since.is_some() {
-                        found.truncate(limit);
-                    } else {
-                        found.drain(..found.len().saturating_sub(limit));
-                    }
+                let newest = limit.is_some() && since.is_none();
+                let (lower, upper) = time_range(since, until);
+                let limit = limit.unwrap_or(usize::MAX);
+                let mut found = groups(txn, &lower, &upper, newest, limit, kept)?;
+                if newest {
+                    found.reverse();
                 }
                 found
             }
@@ -1346,7 +1429,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
     /// their newest versions, deleted ones included.
     pub fn raw_entries(&self, query: Query) -> Result<Vec<RawEntry>, RunError> {
         let txn = self.db().read()?;
-        self.query(&txn, query)?
+        self.query(&txn, query, &mut Some)?
             .into_iter()
             .map(|mut versions| {
                 let count = versions.len();
@@ -1364,38 +1447,55 @@ impl<S: Store + 'static> RunEnvironment<S> {
     /// Live entries matching `query` (their versions in effect), in the order they're applied
     /// in. Deleted entries, and those no version of which is in effect, are left out.
     pub fn entries(&self, query: Query) -> Result<Vec<Entry>, RunError> {
-        // they don't count towards the limit
-        let (query, limit, oldest) = match query {
-            Query::ByTime {
-                since,
-                until,
-                limit,
-            } => (
-                Query::ByTime {
-                    since,
-                    until,
-                    limit: None,
-                },
-                limit,
-                since.is_some(),
-            ),
-            by_ids => (by_ids, None, true),
-        };
         let txn = self.db().read()?;
-        let mut entries: Vec<Entry> = self
-            .query(&txn, query)?
-            .iter()
-            .filter_map(|versions| self.in_effect(versions.iter().map(|s| &s.entry)).entry)
-            .filter(|entry| !entry.void)
-            .collect();
-        if let Some(limit) = limit {
-            if oldest {
-                entries.truncate(limit);
-            } else {
-                entries.drain(..entries.len().saturating_sub(limit));
+        self.query(&txn, query, &mut |versions| {
+            (self.in_effect(versions.iter().map(|s| &s.entry)).entry).filter(|e| !e.void)
+        })
+    }
+
+    /// The entries that happened at `since <= when < until`, of one of `kinds` (any, if there's
+    /// none): the first `limit` of them, from the newest if `newest`, in that order. Live ones,
+    /// as [`Self::entries`] has them, and if `deleted`, deleted ones too, as they were before
+    /// (marked `true`). Only the entries looked at are read.
+    pub fn find(
+        &self,
+        query: &EntriesQuery,
+        newest: bool,
+        deleted: bool,
+    ) -> Result<Vec<(Entry, bool)>, RunError> {
+        let of_kind = |e: &Entry| query.kinds.is_empty() || query.kinds.contains(&e.kind);
+        let mut found = |versions: Vec<StoredEntry>| {
+            if !versions.iter().any(|s| of_kind(&s.entry)) {
+                return None;
             }
-        }
-        Ok(entries)
+            let live = self.in_effect(versions.iter().map(|s| &s.entry)).entry;
+            match live.filter(|e| !e.void) {
+                Some(entry) => Some((entry, false)).filter(|(e, _)| of_kind(e)),
+                None if deleted && versions.last().is_some_and(|s| s.entry.void) => {
+                    let before = versions.iter().rev().map(|s| &s.entry).find(|e| !e.void);
+                    before.filter(|e| of_kind(e)).map(|e| (e.clone(), true))
+                }
+                None => None,
+            }
+        };
+        let (lower, upper) = time_range(query.since, query.until);
+        let limit = query.limit.unwrap_or(usize::MAX);
+        let txn = self.db().read()?;
+        groups(&txn, &lower, &upper, newest, limit, &mut found)
+    }
+
+    /// How many entries there are, deleted ones included, without reading them.
+    pub fn count(&self) -> Result<usize, RunError> {
+        let txn = self.db().read()?;
+        let (mut count, mut last) = (0, Vec::new());
+        txn.visit(Table::Entries, &[], &mut |key, _| {
+            if key.len() >= EntryId::LEN && key[..EntryId::LEN] != last[..] {
+                last = key[..EntryId::LEN].to_vec();
+                count += 1;
+            }
+            ControlFlow::Continue(())
+        })?;
+        Ok(count)
     }
 
     /// Creates an entry here, runs it and stores it. Nothing is stored if the state module rejects
@@ -1672,11 +1772,15 @@ impl<S: Store + 'static> RunEnvironment<S> {
 
     /// Stores versions received from `from` without running them; call [`Self::catch_up`]
     /// to apply them. Returns the keys of those that were new. Versions their authors didn't
-    /// sign as they are (see [`author::verify`]) are left out.
+    /// sign as they are (see [`author::verify`]) are left out, and so are those the rule
+    /// doesn't allow, which are kept as refused. Versions made before the cutoff are only
+    /// taken from a peer whose log was settled against it, while this one's settles
+    /// (`settling`): they're the log that stands, and they're taken as they are.
     pub fn store_log(
         &mut self,
-        entries: Vec<Entry>,
+        mut entries: Vec<Entry>,
         from: PeerPrefix,
+        settling: bool,
     ) -> Result<Vec<Key>, RunError> {
         let db = self.db.clone();
         let txn = db.write()?;
@@ -1686,6 +1790,9 @@ impl<S: Store + 'static> RunEnvironment<S> {
         let mut accepted = Vec::new();
         let now = now_secs();
         let ledger = self.ledger_id();
+        let cutoff = self.config().cutoff.map(|c| cutoff_key(c.before));
+        // each judged after the versions of its entry made before it
+        entries.sort_by_key(|e| e.version_key());
         for entry in entries {
             let key = Key::of(&entry);
             if txn.get(Table::Log, &key.0)?.is_some() {
@@ -1693,6 +1800,14 @@ impl<S: Store + 'static> RunEnvironment<S> {
             }
             if let Err(err) = author::verify(&entry, &ledger) {
                 warn!("left out a version from {}: {err}", from.to_hex());
+                continue;
+            }
+            let standing = cutoff.as_ref().is_some_and(|cutoff| key.0 < *cutoff);
+            if standing != settling {
+                continue;
+            }
+            if !settling && let Err(why) = self.judge(&txn, &entry) {
+                txn.put(Table::Meta, &refused_key(&key.0), why.as_bytes())?;
                 continue;
             }
             self.clock.observe(entry.version, now);
@@ -1739,6 +1854,78 @@ impl<S: Store + 'static> RunEnvironment<S> {
             }
         }
         Ok(entries)
+    }
+
+    /// Whether the log was settled against the config's cutoff, if it has one: until it is, it
+    /// syncs only to settle, with peers whose logs are.
+    pub fn settled(&self) -> Result<bool, RunError> {
+        let Some(cutoff) = self.config().cutoff else {
+            return Ok(true);
+        };
+        let settled = self.db().read()?.get(Table::Meta, META_SETTLED)?;
+        let settled: Option<Cutoff> = settled.and_then(|s| rmp_serde::from_slice(&s).ok());
+        Ok(settled == Some(cutoff))
+    }
+
+    /// The versions made before the cutoff, which settling reconciles.
+    pub fn standing(&self) -> Standing<'_, S> {
+        Standing(self)
+    }
+
+    /// Takes out of the log versions made before the cutoff that aren't of the log that stands
+    /// (a peer whose log is settled doesn't have them), and settles it if it's the one that
+    /// stands now. Returns whether it is.
+    pub fn settle_without(&mut self, extra: &[Key]) -> Result<bool, RunError> {
+        let Some(cutoff) = self.config().cutoff else {
+            return Ok(true);
+        };
+        let txn = self.db.write()?;
+        let mut dirty = txn.get(Table::Meta, META_DIRTY)?;
+        for key in extra.iter().filter(|k| k.0 < cutoff_key(cutoff.before)) {
+            if txn.get(Table::Log, &key.0)?.is_some() {
+                lower_dirty(&mut dirty, remove(&txn, &key.0)?);
+            }
+        }
+        if let Some(dirty) = dirty {
+            txn.put(Table::Meta, META_DIRTY, &dirty)?;
+        }
+        txn.commit()?;
+        self.settle()
+    }
+
+    /// Settles the log if its versions made before the cutoff are the ones that stand: then
+    /// those made after it are judged again, by the rule in effect, which drops those it
+    /// doesn't allow. Returns whether it's settled.
+    fn settle(&mut self) -> Result<bool, RunError> {
+        let Some(cutoff) = self.config().cutoff else {
+            return Ok(true);
+        };
+        if self.settled()? {
+            return Ok(true);
+        }
+        let db = self.db.clone();
+        let txn = db.write()?;
+        if log_fingerprint(&txn, cutoff.before)? != cutoff.fingerprint {
+            return Ok(false);
+        }
+        for (key, _) in txn.scan(Table::Meta, META_REFUSED)? {
+            txn.delete(Table::Meta, &key)?;
+        }
+        let mut dirty = txn.get(Table::Meta, META_DIRTY)?;
+        let after = txn.range(Table::Log, &cutoff_key(cutoff.before), &IDS_END, usize::MAX)?;
+        for (key, bytes) in after {
+            let version = decode_stored(&bytes)?.entry;
+            if let Err(why) = self.judge(&txn, &version) {
+                lower_dirty(&mut dirty, remove(&txn, &key)?);
+                txn.put(Table::Meta, &refused_key(&key), why.as_bytes())?;
+            }
+        }
+        if let Some(dirty) = dirty {
+            txn.put(Table::Meta, META_DIRTY, &dirty)?;
+        }
+        txn.put(Table::Meta, META_SETTLED, &rmp_serde::to_vec(&cutoff)?)?;
+        txn.commit()?;
+        Ok(true)
     }
 
     /// Applies stored entries the state doesn't reflect yet.
@@ -1815,7 +2002,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
             },
         };
         let txn = self.db().read()?;
-        Ok(groups(&txn, &lower, &IDS_END, limit)?
+        Ok(groups(&txn, &lower, &IDS_END, false, limit, &mut Some)?
             .into_iter()
             .map(|versions| {
                 let key = order_key(versions[0].entry.id);
@@ -1896,7 +2083,6 @@ impl<S: Store + 'static> RunEnvironment<S> {
         };
         for (id, why) in part.failed {
             match why {
-                Failure::Denied(why) => report.failed.push((id, why)),
                 Failure::Rejected(why) => {
                     report.rejected.push(id);
                     report.failed.push((id, why));
@@ -1962,13 +2148,6 @@ impl<S: Store + 'static> RunEnvironment<S> {
             }
 
             for (key, found) in batch {
-                let entry_id = EntryId::from_bytes(&key).expect("order keys are ids");
-                if let Some(denied) = found.denied {
-                    report
-                        .failed
-                        .push((entry_id, Failure::Denied(denied.clone())));
-                    progress.failures.push((entry_id, denied));
-                }
                 if let Some(entry) = found.entry.filter(|e| !e.void) {
                     match self.execute(&entry)? {
                         None => {}
@@ -2156,12 +2335,34 @@ impl<S: Store + 'static> RunEnvironment<S> {
     }
 }
 
+/// The log as syncs see it: its versions, and those refused, which the peers that have them
+/// needn't send again.
 impl<S: Store + 'static> KeySource for RunEnvironment<S> {
     fn keys(&self, lower: &Key, upper: &Key) -> anyhow::Result<Vec<Key>> {
-        let rows = self
-            .db()
-            .read()?
-            .range(Table::Log, &lower.0, &upper.0, usize::MAX)?;
+        let txn = self.db().read()?;
+        let mut keys: Vec<Key> = (txn.range(Table::Log, &lower.0, &upper.0, usize::MAX)?)
+            .into_iter()
+            .map(|(key, _)| Key(key))
+            .collect();
+        let (from, to) = (refused_key(&lower.0), refused_key(&upper.0));
+        let refused = txn.range(Table::Meta, &from, &to, usize::MAX)?;
+        keys.extend((refused.into_iter()).map(|(key, _)| Key(key[META_REFUSED.len()..].to_vec())));
+        keys.sort();
+        Ok(keys)
+    }
+}
+
+/// The versions of a ledger's log made before its config's cutoff: those that stand, once it's
+/// settled.
+pub struct Standing<'a, S: Store + 'static>(&'a RunEnvironment<S>);
+
+impl<S: Store + 'static> KeySource for Standing<'_, S> {
+    fn keys(&self, lower: &Key, upper: &Key) -> anyhow::Result<Vec<Key>> {
+        let Some(cutoff) = self.0.config().cutoff else {
+            return Ok(Vec::new());
+        };
+        let upper = upper.0.as_slice().min(&cutoff_key(cutoff.before)).to_vec();
+        let rows = (self.0.db().read()?).range(Table::Log, &lower.0, &upper, usize::MAX)?;
         Ok(rows.into_iter().map(|(key, _)| Key(key)).collect())
     }
 }
@@ -2330,12 +2531,12 @@ mod tests {
         let before = table_sizes(env.db()).unwrap();
         assert_eq!(meter.load(Ordering::Relaxed), 0);
 
-        env.store_log(vec![remote(100, "a")], REMOTE).unwrap();
+        env.store_log(vec![remote(100, "a")], REMOTE, false).unwrap();
         env.catch_up().unwrap();
         let once = meter.load(Ordering::Relaxed);
         assert!(once > 0);
         // a backdated entry replays the one after it, which burns fuel again
-        env.store_log(vec![remote(50, "b")], REMOTE).unwrap();
+        env.store_log(vec![remote(50, "b")], REMOTE, false).unwrap();
         env.catch_up().unwrap();
         assert!(meter.load(Ordering::Relaxed) >= 3 * once);
 
@@ -2448,11 +2649,11 @@ mod tests {
     }
 
     #[test]
-    fn the_rule_decides_which_version_is_in_effect() {
+    fn the_rule_decides_which_versions_are_kept() {
         let mut leader = env(1);
         let mut member = env(2);
         let entry = leader.add("k".into(), vec![], None).unwrap();
-        member.store_log(vec![entry.clone()], REMOTE).unwrap();
+        member.store_log(vec![entry.clone()], REMOTE, false).unwrap();
         member.catch_up().unwrap();
 
         // only the creator edits or deletes; the leader changes anything
@@ -2470,30 +2671,43 @@ mod tests {
             Err(RunError::Rejected(_))
         ));
 
-        // a peer that ignores the rule deletes it anyway: everyone skips that version
+        // the member's log was the leader's when it changed the rule: it stands
+        assert!(member.settled().unwrap());
+
+        // a peer that ignores the rule deletes it anyway: everyone refuses that version, which
+        // syncs count as had
         let void = remote_void(&entry);
         for env in [&mut leader, &mut member] {
-            env.store_log(vec![void.clone()], REMOTE).unwrap();
-            let report = env.catch_up().unwrap();
-            assert_eq!(report.failed.len(), 1);
+            assert!(env.store_log(vec![void.clone()], REMOTE, false).unwrap().is_empty());
+            env.catch_up().unwrap();
             assert_eq!(env.state_json("c").unwrap(), 1);
             assert_eq!(env.get_entry(entry.id).unwrap(), Some(entry.clone()));
-            let raw = &env.raw_entries(Query::ALL).unwrap()[0];
-            assert!(raw.current.entry.void && raw.failure.is_some());
+            assert_eq!(env.raw_entries(Query::ALL).unwrap()[0].versions, 1);
+            assert_eq!(env.keys(&Key::min(), &Key::max()).unwrap().len(), 2);
         }
         // the member's own entries are its to change
         let own = member.add("k".into(), vec![], None).unwrap();
         member.edit(own.id, None, "kk".into(), vec![]).unwrap();
         assert_eq!(member.state_json("c").unwrap(), 2);
 
-        // rules apply to what's in the log already when they change
+        // versions made before a rule changes stand as the leader had them: the member's own,
+        // which the leader didn't have, go once it settles
+        leader.clock.observe(member.clock.latest(), now_secs());
         leader
             .reconfigure(|c| c.rule = "author.leader".into(), &Modules::new())
             .unwrap();
+        assert!(leader.settled().unwrap());
         member
             .follow(leader.lineage().clone(), &Modules::new())
             .unwrap();
+        assert!(!member.settled().unwrap());
+        let extra: Vec<Key> = (member.history(own.id).unwrap().iter())
+            .map(|v| Key::of(&v.entry))
+            .collect();
+        assert!(member.settle_without(&extra).unwrap());
+        member.catch_up().unwrap();
         assert_eq!(member.state_json("c").unwrap(), 1);
+        assert_eq!(member.raw_entries(Query::ALL).unwrap().len(), 1);
         assert!(matches!(
             member.add("k".into(), vec![], None),
             Err(RunError::Rejected(_))
@@ -2515,14 +2729,14 @@ mod tests {
         let expected = serde_json::json!({ "c": 20, "last": size_of(last_event) });
 
         let mut in_order = env(9);
-        in_order.store_log(entries.clone(), REMOTE).unwrap();
+        in_order.store_log(entries.clone(), REMOTE, false).unwrap();
         assert_eq!(in_order.catch_up().unwrap().applied, 20);
         assert_eq!(state(&in_order), expected);
 
         // one at a time, newest first, catching up after each: every arrival rolls back
         let mut reversed = env(9);
         for e in entries.iter().rev() {
-            reversed.store_log(vec![e.clone()], REMOTE).unwrap();
+            reversed.store_log(vec![e.clone()], REMOTE, false).unwrap();
             reversed.catch_up().unwrap();
         }
         assert_eq!(state(&reversed), expected);
@@ -2535,7 +2749,7 @@ mod tests {
             &entries[15..20],
             &entries[3..10],
         ] {
-            shuffled.store_log(chunk.to_vec(), REMOTE).unwrap();
+            shuffled.store_log(chunk.to_vec(), REMOTE, false).unwrap();
             shuffled.catch_up().unwrap();
         }
         assert_eq!(state(&shuffled), expected);
@@ -2572,11 +2786,11 @@ mod tests {
             .collect();
         {
             let mut env = open();
-            env.store_log(entries[4..].to_vec(), REMOTE).unwrap();
+            env.store_log(entries[4..].to_vec(), REMOTE, false).unwrap();
             env.catch_up().unwrap();
         }
         let mut env = open();
-        env.store_log(entries[..4].to_vec(), REMOTE).unwrap();
+        env.store_log(entries[..4].to_vec(), REMOTE, false).unwrap();
         env.catch_up().unwrap();
         assert_eq!(
             state(&env),
@@ -2628,7 +2842,7 @@ mod tests {
         assert_eq!(a.author, Author::from_secret([1; 32]).prefix());
         // an entry from a peer whose clock is ahead pushes ours
         let ahead = remote(now_secs() + 30, "c");
-        env.store_log(vec![ahead.clone()], REMOTE).unwrap();
+        env.store_log(vec![ahead.clone()], REMOTE, false).unwrap();
         let d = env.add("d".into(), vec![], None).unwrap();
         assert!(d.id > ahead.id);
         // backdated entries keep their time, and are published now
@@ -2645,7 +2859,7 @@ mod tests {
             ..d.clone()
         };
         let future = signed(future, env.author());
-        env.store_log(vec![future.clone()], REMOTE).unwrap();
+        env.store_log(vec![future.clone()], REMOTE, false).unwrap();
         env.catch_up().unwrap();
         let (edit, _) = env.edit(d.id, None, "g".into(), vec![]).unwrap();
         assert!(edit.version > future.version);
@@ -2670,7 +2884,7 @@ mod tests {
     fn rejected_remote_entries_are_no_ops_until_fixed() {
         let mut env = env(1);
         let bad = remote(5, &"x".repeat(80));
-        env.store_log(vec![remote(1, "a"), bad.clone(), remote(9, "b")], REMOTE)
+        env.store_log(vec![remote(1, "a"), bad.clone(), remote(9, "b")], REMOTE, false)
             .unwrap();
         let report = env.catch_up().unwrap();
         assert_eq!(report.applied, 3);
@@ -2728,7 +2942,7 @@ mod tests {
         let skipped = remote(200, &"s".repeat(80));
         let halting = remote(300, &"h".repeat(200));
         let after = remote(400, "b");
-        env.store_log(vec![skipped.clone(), halting.clone(), after], REMOTE)
+        env.store_log(vec![skipped.clone(), halting.clone(), after], REMOTE, false)
             .unwrap();
         let report = env.catch_up().unwrap();
         assert_eq!(
@@ -2822,10 +3036,10 @@ mod tests {
         let a = remote(10, "a");
         let b = remote(20, "bb");
         // b's deletion arrives before b
-        env.store_log(vec![remote_void(&b), a.clone()], REMOTE)
+        env.store_log(vec![remote_void(&b), a.clone()], REMOTE, false)
             .unwrap();
         env.catch_up().unwrap();
-        env.store_log(vec![b.clone()], PeerPrefix([3; 8])).unwrap();
+        env.store_log(vec![b.clone()], PeerPrefix([3; 8]), false).unwrap();
         env.catch_up().unwrap();
         assert_eq!(
             state(&env),
@@ -2844,25 +3058,25 @@ mod tests {
             };
             signed(edit, &Author::from_secret([author; 32]))
         };
-        env.store_log(vec![edit(7, "from-7", 5)], REMOTE).unwrap();
+        env.store_log(vec![edit(7, "from-7", 5)], REMOTE, false).unwrap();
         env.catch_up().unwrap();
-        env.store_log(vec![edit(4, "from-4", 9)], REMOTE).unwrap();
+        env.store_log(vec![edit(4, "from-4", 9)], REMOTE, false).unwrap();
         env.catch_up().unwrap();
         assert_eq!(env.get_entry(a.id).unwrap().unwrap().kind, "from-4");
         // and one published before the newest one is history right away
-        env.store_log(vec![edit(8, "from-8", 7)], REMOTE).unwrap();
+        env.store_log(vec![edit(8, "from-8", 7)], REMOTE, false).unwrap();
         env.catch_up().unwrap();
         assert_eq!(env.get_entry(a.id).unwrap().unwrap().kind, "from-4");
         assert_eq!(env.history(a.id).unwrap().len(), 4);
         // and a version that's already there is no news
-        assert!(env.store_log(vec![a], REMOTE).unwrap().is_empty());
+        assert!(env.store_log(vec![a], REMOTE, false).unwrap().is_empty());
     }
 
     #[test]
     fn snapshots_are_bounded_and_invalidated() {
         let mut env = env(1);
         for i in 0..30 {
-            env.store_log(vec![remote(100 + i, "a")], REMOTE).unwrap();
+            env.store_log(vec![remote(100 + i, "a")], REMOTE, false).unwrap();
         }
         env.catch_up().unwrap();
         let snapshots = snapshot_keys(&env.db().read().unwrap()).unwrap();
@@ -2870,7 +3084,7 @@ mod tests {
 
         // an entry in the middle of the snapshot range drops the snapshots after it, and
         // processing resumes from the one before it
-        env.store_log(vec![remote(125, "b")], REMOTE).unwrap();
+        env.store_log(vec![remote(125, "b")], REMOTE, false).unwrap();
         let report = env.catch_up().unwrap();
         assert!(report.applied <= 8, "replayed {} entries", report.applied);
         assert_eq!(state(&env)["c"], 31);
@@ -2943,7 +3157,7 @@ mod tests {
         let accepted = env
             .store_log(
                 vec![good.clone(), unsigned, tampered, forged, elsewhere],
-                REMOTE,
+                REMOTE, false,
             )
             .unwrap();
         assert_eq!(accepted, vec![Key::of(&good)]);
@@ -3080,7 +3294,7 @@ mod tests {
         // an entry that's already rejected isn't news
         let mut early = env.add("open".into(), open_values(), Some(500)).unwrap();
         let rejected = remote(400, "x");
-        env.store_log(vec![rejected.clone()], REMOTE).unwrap();
+        env.store_log(vec![rejected.clone()], REMOTE, false).unwrap();
         env.catch_up().unwrap();
         assert!(env.failure(rejected.id).unwrap().is_some());
         early = env.get_entry(early.id).unwrap().unwrap();

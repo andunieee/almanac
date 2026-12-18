@@ -2,7 +2,7 @@
 //! the ones its config names.
 
 use crate::Ledger;
-use almanac::{Query, ReportError, ReportHost, ReportModule, ReportSource, Row, Store};
+use almanac::{ReportError, ReportHost, ReportModule, ReportSource, Row, Store};
 use almanac_common::entry::Entry;
 use almanac_common::report::{EntriesQuery, Param, Params, ReportFile};
 use std::sync::Arc;
@@ -25,26 +25,15 @@ pub fn entries<S: Store + 'static>(
     ledger: &Ledger<S>,
     query: &EntriesQuery,
 ) -> anyhow::Result<Vec<Entry>> {
-    let mut entries: Vec<Entry> = ledger
-        .env()
-        .entries(Query::ByTime {
-            since: query.since,
-            until: query.until,
-            limit: None,
-        })?
-        .into_iter()
-        .filter(|e| query.kinds.is_empty() || query.kinds.contains(&e.kind))
-        .map(|mut e| {
+    let newest = query.limit.is_some() && query.since.is_none();
+    let mut entries: Vec<Entry> = (ledger.env().find(query, newest, false)?.into_iter())
+        .map(|(mut e, _)| {
             e.signature = None;
             e
         })
         .collect();
-    if let Some(limit) = query.limit {
-        if query.since.is_some() {
-            entries.truncate(limit);
-        } else {
-            entries.drain(..entries.len().saturating_sub(limit));
-        }
+    if newest {
+        entries.reverse();
     }
     Ok(entries)
 }

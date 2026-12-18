@@ -50,6 +50,25 @@ pub trait ReadTxn {
     /// Calls `f` with every row of `table` whose key is `>= from`, in key order, until it breaks.
     fn visit(&self, table: Table, from: &[u8], f: &mut Visitor<'_>) -> anyhow::Result<()>;
 
+    /// Calls `f` with every row of `table` whose key is `< before`, the last first, until it
+    /// breaks.
+    fn visit_back(&self, table: Table, before: &[u8], f: &mut Visitor<'_>) -> anyhow::Result<()> {
+        let mut rows = Vec::new();
+        self.visit(table, &[], &mut |k, v| {
+            if k >= before {
+                return ControlFlow::Break(());
+            }
+            rows.push((k.to_vec(), v.to_vec()));
+            ControlFlow::Continue(())
+        })?;
+        for (k, v) in rows.iter().rev() {
+            if f(k, v).is_break() {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     fn get(&self, table: Table, key: &[u8]) -> anyhow::Result<Option<Vec<u8>>> {
         let mut found = None;
         self.visit(table, key, &mut |k, v| {

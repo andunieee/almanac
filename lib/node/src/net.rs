@@ -47,9 +47,9 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::library::{Ledger, Library};
-use crate::session::{SharedEnv, SyncStats, read_frame, sync_session, write_frame};
+use crate::session::{Outcome, SharedEnv, SyncStats, read_frame, sync_session, write_frame};
 
-pub const ALPN: &[u8] = b"almanac/sync/12";
+pub const ALPN: &[u8] = b"almanac/sync/13";
 /// Tells a peer found on the local network that this node is around too: a [`Hello`] on a
 /// unidirectional stream, and the connection closes.
 pub const HELLO_ALPN: &[u8] = b"almanac/hello/2";
@@ -269,6 +269,14 @@ pub enum Event {
         received: usize,
         sent: usize,
         report: ApplyReport,
+    },
+    /// a session settled the ledger's log against its config's cutoff from the peer's, or
+    /// didn't manage to: until it's settled, it syncs only to settle (see
+    /// [`almanac::Cutoff`])
+    Settled {
+        peer: PublicKey,
+        ledger: LedgerId,
+        settled: bool,
     },
     /// a ledger's newer config, got from a peer, is in effect: the state was rebuilt under it
     Followed {
@@ -651,6 +659,8 @@ impl<H: Host> Node<H> {
                     report,
                 });
                 self.ledgers_changed().await;
+                // to settle its log, if the config's cutoff moved
+                tokio::spawn(self.resync(ledger));
             }
             Ok(None) => {}
             Err(err) => self.error(format!(
@@ -802,7 +812,8 @@ impl<H: Host> Node<H> {
         stats: SyncStats,
         env: SharedEnv<H::Store>,
     ) {
-        let report = if stats.received == 0 {
+        let settling = matches!(stats.outcome, Outcome::Settled(_));
+        let report = if stats.received == 0 && !settling {
             Ok(Ok(ApplyReport::default()))
         } else {
             self.emit(Event::Applying {
@@ -814,13 +825,27 @@ impl<H: Host> Node<H> {
         };
         match report {
             Ok(Ok(report)) => {
-                self.emit(Event::Synced {
-                    peer,
-                    ledger,
-                    received: stats.received,
-                    sent: stats.sent,
-                    report,
-                });
+                match stats.outcome {
+                    Outcome::Synced => self.emit(Event::Synced {
+                        peer,
+                        ledger,
+                        received: stats.received,
+                        sent: stats.sent,
+                        report,
+                    }),
+                    Outcome::Settled(settled) => {
+                        self.emit(Event::Settled {
+                            peer,
+                            ledger,
+                            settled,
+                        });
+                        // the rest syncs now
+                        if settled {
+                            tokio::spawn(self.resync(ledger));
+                        }
+                    }
+                    Outcome::Taught | Outcome::Skipped => {}
+                }
                 // what's new here goes on to the other members connected
                 if stats.received > 0 {
                     tokio::spawn(self.forward(ledger, peer));
@@ -856,6 +881,16 @@ impl<H: Host> Node<H> {
                 }
             }
         })
+    }
+
+    /// Syncs `ledger` again with the connected peers that have it. Boxed, as syncing ends up
+    /// here again.
+    fn resync(
+        &self,
+        ledger: LedgerId,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>> {
+        let node = self.clone();
+        Box::pin(async move { node.sync(Some(ledger)).await })
     }
 
     /// Syncs `ledger` (or everything) with the connected peers that have it, and redials the
@@ -1916,8 +1951,9 @@ mod tests {
             _ => None,
         })
         .await;
-        // the strict build rejects the leader's 30, and the rule denies the member's
+        // the strict build skips all 31: the member's stands, made before the rule
         assert_eq!(report.failed.len(), 31);
+        assert!(joined.env().settled().unwrap());
         assert_eq!(joined.modules(), ledger.modules());
         assert_eq!(joined.modules().len(), 1);
         assert_eq!(joined.config(), ledger.config());

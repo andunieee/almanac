@@ -19,6 +19,20 @@ fn visit(tables: &Tables, table: Table, from: &[u8], f: &mut Visitor<'_>) -> any
     Ok(())
 }
 
+fn visit_back(
+    tables: &Tables,
+    table: Table,
+    before: &[u8],
+    f: &mut Visitor<'_>,
+) -> anyhow::Result<()> {
+    for (key, value) in tables[index(table)].range(..before.to_vec()).rev() {
+        if f(key, value).is_break() {
+            break;
+        }
+    }
+    Ok(())
+}
+
 /// In-memory store, for tests and throwaway environments.
 #[derive(Default, Clone)]
 pub struct MemStore {
@@ -39,11 +53,19 @@ impl ReadTxn for MemRead {
     fn visit(&self, table: Table, from: &[u8], f: &mut Visitor<'_>) -> anyhow::Result<()> {
         visit(&self.snapshot, table, from, f)
     }
+
+    fn visit_back(&self, table: Table, before: &[u8], f: &mut Visitor<'_>) -> anyhow::Result<()> {
+        visit_back(&self.snapshot, table, before, f)
+    }
 }
 
 impl ReadTxn for MemWrite<'_> {
     fn visit(&self, table: Table, from: &[u8], f: &mut Visitor<'_>) -> anyhow::Result<()> {
         visit(&self.tables.borrow(), table, from, f)
+    }
+
+    fn visit_back(&self, table: Table, before: &[u8], f: &mut Visitor<'_>) -> anyhow::Result<()> {
+        visit_back(&self.tables.borrow(), table, before, f)
     }
 }
 

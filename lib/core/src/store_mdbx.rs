@@ -43,15 +43,44 @@ fn visit<K: TransactionKind>(
     Ok(())
 }
 
+fn visit_back<K: TransactionKind>(
+    txn: &Transaction<'_, K, NoWriteMap>,
+    table: Table,
+    before: &[u8],
+    f: &mut Visitor<'_>,
+) -> anyhow::Result<()> {
+    let table = txn.open_table(Some(table.name()))?;
+    let mut cursor = txn.cursor(&table)?;
+    let mut row = match cursor.set_range::<Vec<u8>, Vec<u8>>(before)? {
+        Some(_) => cursor.prev::<Vec<u8>, Vec<u8>>()?,
+        None => cursor.last::<Vec<u8>, Vec<u8>>()?,
+    };
+    while let Some((key, value)) = row {
+        if key.as_slice() < before && f(&key, &value).is_break() {
+            break;
+        }
+        row = cursor.prev::<Vec<u8>, Vec<u8>>()?;
+    }
+    Ok(())
+}
+
 impl ReadTxn for MdbxRead<'_> {
     fn visit(&self, table: Table, from: &[u8], f: &mut Visitor<'_>) -> anyhow::Result<()> {
         visit(&self.txn, table, from, f)
+    }
+
+    fn visit_back(&self, table: Table, before: &[u8], f: &mut Visitor<'_>) -> anyhow::Result<()> {
+        visit_back(&self.txn, table, before, f)
     }
 }
 
 impl ReadTxn for MdbxWrite<'_> {
     fn visit(&self, table: Table, from: &[u8], f: &mut Visitor<'_>) -> anyhow::Result<()> {
         visit(&self.txn, table, from, f)
+    }
+
+    fn visit_back(&self, table: Table, before: &[u8], f: &mut Visitor<'_>) -> anyhow::Result<()> {
+        visit_back(&self.txn, table, before, f)
     }
 }
 

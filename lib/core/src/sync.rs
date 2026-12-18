@@ -153,7 +153,9 @@ pub fn reconcile(source: &impl KeySource, incoming: &[Range]) -> anyhow::Result<
     Ok(outcome)
 }
 
-fn describe(lower: Key, upper: Key, keys: Vec<Key>) -> Range {
+/// The range `lower..upper` that has `keys`: by them, if they're few, or else by their
+/// fingerprint.
+pub fn describe(lower: Key, upper: Key, keys: Vec<Key>) -> Range {
     let mode = if keys.len() <= KEYS_THRESHOLD {
         Mode::Keys(keys)
     } else {

@@ -168,6 +168,18 @@ fn handle_events(
                 }
                 s.changed |= received > 0;
             }
+            net::Event::Settled {
+                peer,
+                ledger,
+                settled,
+            } => s.note(match settled {
+                true => format!("{}'s log is settled, from {}", ledger.short(), peer.fmt_short()),
+                false => format!(
+                    "{}'s log isn't settled yet: {} had another",
+                    ledger.short(),
+                    peer.fmt_short()
+                ),
+            }),
             net::Event::Followed { ledger, .. } => {
                 s.note(format!("{} has a new config", ledger.short()));
                 s.changed = true;

@@ -1200,7 +1200,7 @@ impl AlmanacApp {
             since: day(&from)?,
             // the whole day of `to`
             until: day(&to)?.map(|until| until + 86_400),
-            limit: None,
+            limit: Some(limit.clamp(1, 1000) as usize),
             kinds: kinds
                 .split(',')
                 .map(str::trim)
@@ -1208,34 +1208,7 @@ impl AlmanacApp {
                 .map(String::from)
                 .collect(),
         };
-        let mut found: Vec<(almanac_common::entry::Entry, bool)> =
-            almanac_node::reports::entries(&ledger, &query)?
-                .into_iter()
-                .map(|entry| (entry, false))
-                .collect();
-        if deleted {
-            let env = ledger.env();
-            let raw = env.raw_entries(Query::ByTime {
-                since: query.since,
-                until: query.until,
-                limit: None,
-            })?;
-            for raw in raw.into_iter().filter(|raw| raw.current.entry.void) {
-                let before = env
-                    .history(raw.current.entry.id)?
-                    .into_iter()
-                    .rev()
-                    .map(|version| version.entry)
-                    .find(|entry| !entry.void)
-                    .filter(|entry| query.kinds.is_empty() || query.kinds.contains(&entry.kind));
-                found.extend(before.map(|entry| (entry, true)));
-            }
-            found.sort_by_key(|(entry, _)| entry.id);
-        }
-        if newest_first {
-            found.reverse();
-        }
-        found.truncate(limit.clamp(1, 1000) as usize);
+        let found = ledger.env().find(&query, newest_first, deleted)?;
         let (entries, deleted): (Vec<_>, Vec<_>) = found.into_iter().unzip();
         let mut shown = entries_shown(&self.shared, &ledger, &entries).into_iter();
         Ok(entries
@@ -1560,10 +1533,7 @@ impl AlmanacApp {
     fn ledger_view(&self, ledger: &Ledger, selected: bool) -> LedgerView {
         let config = ledger.config();
         let modules = ledger.modules();
-        let entries = ledger
-            .env()
-            .entries(Query::ALL)
-            .map_or(0, |e| e.len() as u64);
+        let entries = ledger.env().count().map_or(0, |n| n as u64);
         let names = |modules: &[almanac::Module]| modules.iter().map(|m| m.name.clone()).collect();
         let me = self.shared.node.node_id;
         let mut members: Vec<MemberView> = config
@@ -1801,6 +1771,18 @@ fn handle_node_events(events: mpsc::Receiver<net::Event>, shared: &Arc<Shared>) 
                         "Running {}'s {received} entries through its state module…",
                         name_of(shared, &ledger)
                     ));
+                }
+            }
+            net::Event::Settled {
+                peer,
+                ledger,
+                settled,
+            } => {
+                let (name, from) = (name_of(shared, &ledger), shared.peer_called(&peer));
+                if !settled {
+                    book().note(format!("{name}'s log doesn't stand yet, after {from}'s"));
+                } else if lock(&shared.joining).contains_key(&ledger) {
+                    shared.set_status(format!("Got {name}'s log from {from}: syncing the rest…"));
                 }
             }
             net::Event::Error(msg) => book().note(msg),

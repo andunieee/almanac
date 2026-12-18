@@ -17,14 +17,14 @@ mod store_redb;
 pub use author::{Author, InvalidVersion, verify};
 pub use ids::{LedgerId, ModuleHash, ParseHexError};
 pub use ledger::{
-    CONFIG_FORMAT, Config, DEFAULT_RULE, InvalidConfig, Lineage, Member, MemberRole, Module,
-    Role, Rule, SignedConfig, Source, now_millis, supersedes, verify_lineage,
+    CONFIG_FORMAT, Config, Cutoff, DEFAULT_RULE, InvalidConfig, Lineage, Member, MemberRole,
+    Module, Role, Rule, SignedConfig, Source, now_millis, supersedes, verify_lineage,
 };
 pub use report::{DEFAULT_REPORT_FUEL, ReportError, ReportHost, ReportModule, ReportSource};
 pub use run::{
     ApplyReport, DEFAULT_FUEL_PER_ENTRY, DEFAULT_MAX_MEMORY, DEFAULT_MAX_SNAPSHOTS,
     DEFAULT_SNAPSHOT_INTERVAL, Impact, Modules, Query, RawEntry, RunEnvironment, RunError,
-    TableSizes, now_secs, table_sizes,
+    Standing, TableSizes, now_secs, table_sizes,
 };
 pub use store::{ReadTxn, Row, Store, Table, WriteTxn};
 pub use store_mem::MemStore;

@@ -87,6 +87,14 @@ pub fn sync(here: &Here, peer: Peer) -> anyhow::Result<()> {
                 peers.save(here)?;
                 fresh.insert(peer);
             }
+            Some(net::Event::Settled {
+                peer,
+                ledger: settled_ledger,
+                settled,
+            }) if settled_ledger == ledger.id => match settled {
+                true => writeln!(err, "the log is settled, from {}", name(&names, &peer))?,
+                false => writeln!(err, "the log isn't settled yet, from {}", name(&names, &peer))?,
+            },
             Some(net::Event::Followed { peer, .. }) => {
                 let version = ledger.config().version;
                 writeln!(err, "v{version} of the config, from {}", name(&names, &peer))?;
