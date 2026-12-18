@@ -35,6 +35,15 @@ pub fn small(s: impl Into<String>, color: Color) -> Label {
         .text(s.into())
 }
 
+/// Small text that can be selected and copied: what went wrong, or how something goes.
+pub fn note(s: impl Into<String>, color: Color) -> SelectableText {
+    SelectableText::new()
+        .font_size(12.)
+        .color(color)
+        .width(Size::fill())
+        .span(s.into())
+}
+
 /// Monospaced text that can be selected and copied.
 pub fn code(s: impl Into<String>, color: Color) -> SelectableText {
     SelectableText::new()
@@ -85,8 +94,8 @@ pub fn button_row() -> Rect {
 }
 
 /// What went wrong, in the error colour, if anything did.
-pub fn failure(p: &Palette, problem: Option<String>) -> Option<Label> {
-    problem.map(|s| small(s, p.error))
+pub fn failure(p: &Palette, problem: Option<String>) -> Option<SelectableText> {
+    problem.map(|s| note(s, p.error))
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]

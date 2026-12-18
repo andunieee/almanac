@@ -362,7 +362,7 @@ impl Component for JoiningScreen {
             .spacing(16.)
             .cross_align(Alignment::center())
             .child(CircularLoader::new())
-            .child(small(
+            .child(note(
                 if status.is_empty() {
                     "Joining…".to_string()
                 } else {
@@ -465,7 +465,10 @@ impl Component for ViewScreen {
             .spacing(16.)
             .maybe_child(switch)
             .map(view.halted.clone(), |el, halted| {
-                el.child(tinted_card(p.error, p.on_error).child(text(halted)))
+                el.child(
+                    tinted_card(p.error, p.on_error)
+                        .child(SelectableText::new().width(Size::fill()).span(halted)),
+                )
             })
             .maybe(view.dictation && !view.tree.root.is_empty(), |el| {
                 el.child(DictationBar)
@@ -474,7 +477,7 @@ impl Component for ViewScreen {
                 revision: model.app.view_engine().map_or(0, |view| view.revision()),
             })
             .maybe(!view.status.is_empty(), |el| {
-                el.child(small(view.status.clone(), p.text_muted))
+                el.child(note(view.status.clone(), p.text_muted))
             })
     }
 }

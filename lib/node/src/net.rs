@@ -330,6 +330,17 @@ fn via(conn: &Connection) -> Option<Via> {
     })
 }
 
+/// Why a peer couldn't be reached, saying so when it runs another version of almanac.
+fn unreachable(err: &impl std::fmt::Display) -> String {
+    let err = err.to_string();
+    if err.contains("doesn't support any known protocol") {
+        return "it runs another version of almanac, which this one can't sync with: update \
+                both to the same"
+            .into();
+    }
+    err
+}
+
 /// A peer address: a ticket, or just a node id (found through the network then).
 pub fn parse_addr(peer: &str) -> anyhow::Result<EndpointAddr> {
     let peer = peer.trim();
@@ -914,7 +925,7 @@ impl<H: Host> Node<H> {
             Ok(conn) => self.serve(conn).await,
             Err(err) => self.emit(Event::Unreachable {
                 peer,
-                error: err.to_string(),
+                error: unreachable(&err),
             }),
         }
     }
@@ -968,7 +979,9 @@ impl<H: Host> Node<H> {
                         .endpoint
                         .connect(addr, ALPN)
                         .await
-                        .map_err(|e| format!("can't reach the leader: {e}"))?;
+                        .map_err(|e| {
+                            format!("can't reach who made the invite: {}", unreachable(&e))
+                        })?;
                     tokio::spawn(self.clone().serve(conn.clone()));
                     conn
                 }

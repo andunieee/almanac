@@ -54,26 +54,28 @@ impl Component for JoinScreen {
             });
         };
 
-        let status = model
+        let (status, me) = model
             .read()
             .as_ref()
-            .map(|s| s.view.status.clone())
+            .map(|s| (s.view.status.clone(), s.peers.node_id.clone()))
             .unwrap_or_default();
         rect()
             .width(Size::fill())
             .spacing(12.)
             .child(small(
-                "A ledger's leader makes an invite to it, used once. Scan it, or paste it, and \
-                 this device becomes a member and gets the ledger.",
+                "A ledger's leaders and admins make invites to it, each used once. Scan one, or \
+                 paste it, and this device becomes a member and gets the ledger.",
                 p.text_muted,
             ))
+            .child(small("This device's id:", p.text_muted))
+            .child(code(me, p.text))
             .maybe(scanning(), |el| el.child(Scanner::new(scanned)))
             .maybe(!scanning(), |el| {
                 el.child(Field::new(invite).label("Invite".to_string()))
             })
             .maybe_child(failure(&p, problem.read().clone()))
             .maybe(!status.is_empty(), |el| {
-                el.child(small(status.clone(), p.text_muted))
+                el.child(note(status.clone(), p.text_muted))
             })
             .child(if scanning() {
                 button_row().child(
