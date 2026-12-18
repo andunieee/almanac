@@ -8,6 +8,7 @@
 
 pub mod compile;
 pub mod fetch;
+pub mod merge;
 pub mod programs;
 pub mod project;
 #[cfg(target_os = "linux")]

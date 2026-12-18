@@ -233,8 +233,11 @@ just run-admin    # its data under DATA_DIR, or almanac-admin in the platform's 
 A peer that founds ledgers, given only a name, and leads them, with the wasm SDK it compiles
 programs with embedded. Beside each ledger's files a model works on them, in a conversation: it
 reads, writes and compiles them, and reads the ledger's state and entries. **Publish** makes the
-files that changed its config. The model is one of the accounts set up in its Models tab; its
-Ledger tab has the members and their roles, the rule, and the models the ledger lends.
+files that changed its config; what another leader publishes meanwhile is merged into them, with
+conflict marks where both changed the same lines. The model is one of the accounts set up in its
+Models tab; its Ledger tab has the members, their roles and when each last synced, the rule, the
+models the ledger lends, its state (rebuilt there, when the state module halted, say) and every
+config it had. Its Peers tab adds peers by their tickets.
 
 ## Testing
 

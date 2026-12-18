@@ -1,12 +1,13 @@
 //! What a ledger's config says besides its programs: its name, its members and leader, the rule
 //! that says who may write what, and the models it lends its members' apps. Only its leaders
-//! change them, and its admins who's a member.
+//! change them, and its admins who's a member. And its state, which can be rebuilt, and the
+//! configs it had.
 
 use freya::prelude::*;
 use almanac_app::{theme::use_palette, widgets::*};
 
 use crate::{
-    admin::{LedgerView, Lending, MemberView},
+    admin::{LedgerView, Lending, MemberView, Publishing},
     model::use_model,
     models::ModelPick,
 };
@@ -24,10 +25,12 @@ impl Component for LedgerScreen {
             .width(Size::fill())
             .spacing(16.)
             .child(About(ledger.clone()))
+            .child(State(ledger.clone()))
             .child(Members(ledger.clone()))
             .child(Rule(ledger.clone()))
             .child(Lent(ledger.clone(), Lending::Inference))
-            .child(Lent(ledger, Lending::Speech))
+            .child(Lent(ledger.clone(), Lending::Speech))
+            .child(History(ledger))
     }
 }
 
@@ -189,10 +192,16 @@ impl Component for MemberRow {
             "" => member.short.clone(),
             name => name.to_string(),
         };
+        let synced = match &member.synced {
+            Some(when) => format!("synced {when}"),
+            None => "never synced with this device".into(),
+        };
         let marks: Vec<&str> = [
             (member.role == "leader", "a leader"),
             (member.role == "admin", "an admin"),
             (member.me, "this device"),
+            (!member.me && member.connected, "connected"),
+            (!member.me, synced.as_str()),
         ]
         .into_iter()
         .filter_map(|(on, mark)| on.then_some(mark))
@@ -409,5 +418,113 @@ impl Component for Lent {
                 p.text_muted,
             ))
             .maybe_child(failure(&p, problem.read().clone()))
+    }
+}
+
+/// Whether the state module halted, and running the entries through it again.
+#[derive(PartialEq)]
+struct State(LedgerView);
+
+impl Component for State {
+    fn render(&self) -> impl IntoElement {
+        let p = use_palette();
+        let model = use_model();
+        let ledger = &self.0;
+        let busy = ledger.replaying == Publishing::Busy;
+        let replay = |all: bool| {
+            let (model, id) = (model.clone(), ledger.id.clone());
+            move |()| {
+                let model = model.clone();
+                let replaying = model.admin.replay(&id, all);
+                spawn(async move {
+                    replaying.await;
+                    model.refresh();
+                });
+            }
+        };
+        let said = match ledger.replaying.clone() {
+            Publishing::Idle => None,
+            Publishing::Busy => Some(note("Running the entries…", p.text_muted)),
+            Publishing::Done(Ok(done)) => Some(note(done, p.text_muted)),
+            Publishing::Done(Err(err)) => Some(note(err, p.error)),
+        };
+        card(&p)
+            .child(title("Its state"))
+            .child(match &ledger.halted {
+                Some(halted) => note(
+                    format!(
+                        "The state module halted {halted}. The state stays as it was before \
+                         that entry, until it's edited or deleted, or a fixed state module is \
+                         published."
+                    ),
+                    p.error,
+                ),
+                None => note("The state module took every entry.", p.text_muted),
+            })
+            .child(
+                button_row()
+                    .maybe(ledger.halted.is_some(), |row| {
+                        row.child(
+                            Btn::new("Apply what isn't applied")
+                                .outline()
+                                .enabled(!busy)
+                                .on_press(replay(false)),
+                        )
+                    })
+                    .child(
+                        Btn::new("Rebuild it from every entry")
+                            .outline()
+                            .enabled(!busy)
+                            .on_press(replay(true)),
+                    ),
+            )
+            .maybe_child(said)
+    }
+}
+
+/// Every config it had, the latest first: who made it, when, and what it changed.
+#[derive(PartialEq)]
+struct History(LedgerView);
+
+impl Component for History {
+    fn render(&self) -> impl IntoElement {
+        let p = use_palette();
+        let mut all = use_state(|| false);
+        let history = &self.0.history;
+        let shown = if all() { history.len() } else { history.len().min(5) };
+        card(&p)
+            .child(title("History"))
+            .children(history[..shown].iter().map(|config| {
+                rect()
+                    .width(Size::fill())
+                    .spacing(2.)
+                    .child(
+                        button_row()
+                            .child(
+                                label()
+                                    .font_weight(FontWeight::SEMI_BOLD)
+                                    .text(format!("v{}", config.version)),
+                            )
+                            .child(small(
+                                format!("by {}, {}", config.by, config.made),
+                                p.text_muted,
+                            )),
+                    )
+                    .child(small(
+                        match config.changes.as_slice() {
+                            [] => "changed nothing it shows".to_string(),
+                            changes => changes.join("; "),
+                        },
+                        p.text,
+                    ))
+                    .into_element()
+            }))
+            .maybe(history.len() > shown, |el| {
+                el.child(button_row().child(
+                    Btn::new(format!("All {}", history.len()))
+                        .text()
+                        .on_press(move |()| all.set(true)),
+                ))
+            })
     }
 }

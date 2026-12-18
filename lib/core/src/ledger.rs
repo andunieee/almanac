@@ -337,6 +337,62 @@ impl Config {
             .find(|m| m.key == *key)
             .map(|m| m.name.as_str())
     }
+
+    /// What changed from `before` to this, said briefly: `made Ana an admin`, `changed view main`.
+    pub fn changes(&self, before: &Config) -> Vec<String> {
+        let mut changes = Vec::new();
+        if self.name != before.name {
+            changes.push(format!("renamed it {}", self.name));
+        }
+        let called = |m: &Member| match m.name.as_str() {
+            "" => to_hex(&m.key)[..10].to_string(),
+            name => name.to_string(),
+        };
+        for member in &self.members {
+            let role = member.role.as_str();
+            let article = if role == "admin" { "an" } else { "a" };
+            match before.members.iter().find(|m| m.key == member.key) {
+                None => changes.push(format!("added {} as {article} {role}", called(member))),
+                Some(was) => {
+                    if was.name != member.name {
+                        changes.push(format!("renamed {} {}", called(was), called(member)));
+                    }
+                    if was.role != member.role {
+                        changes.push(format!("made {} {article} {role}", called(member)));
+                    }
+                }
+            }
+        }
+        for gone in (before.members.iter()).filter(|m| !self.is_member(&m.key)) {
+            changes.push(format!("took out {}", called(gone)));
+        }
+        let programs = |c: &Config| {
+            let mut programs = vec![("the state module".to_string(), c.state)];
+            programs.extend(c.schema.map(|s| ("the schema".to_string(), s)));
+            programs.extend(c.views.iter().map(|v| (format!("view {}", v.name), v.module)));
+            programs.extend(c.reports.iter().map(|r| (format!("report {}", r.name), r.module)));
+            programs
+        };
+        let was = programs(before);
+        for (program, module) in programs(self) {
+            match was.iter().find(|(p, _)| *p == program) {
+                None => changes.push(format!("added {program}")),
+                Some((_, m)) if *m != module => changes.push(format!("changed {program}")),
+                _ => {}
+            }
+        }
+        let now = programs(self);
+        for (program, _) in was.iter().filter(|(p, _)| now.iter().all(|(n, _)| n != p)) {
+            changes.push(format!("removed {program}"));
+        }
+        if self.rule != before.rule {
+            changes.push("changed the rule".into());
+        }
+        if self.inference != before.inference || self.speech != before.speech {
+            changes.push("changed the models lent".into());
+        }
+        changes
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

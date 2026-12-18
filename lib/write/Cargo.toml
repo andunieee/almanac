@@ -16,6 +16,8 @@ anyhow = "1"
 boa_engine = "0.22"
 hypereffect = { workspace = true }
 rand = "0.8"
+# merges what was written with what another leader published
+similar = "2"
 almanac = { path = "../core", default-features = false }
 almanac_common = { path = "../common" }
 almanac_llm = { path = "../llm" }

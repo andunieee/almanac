@@ -6,11 +6,13 @@
 //! ledger's leader lends its members models of them, for inference and speech, in its config.
 //!
 //! Its data is under `DATA_DIR`, or `almanac-admin` in the platform's data directory:
-//! `ledgers/`, `iroh.key`, `ai.json`, and `drafts/<ledger>/`, the files of each ledger's programs
-//! as they're being written.
+//! `ledgers/`, `iroh.key`, `ai.json`, `drafts/<ledger>/`, the files of each ledger's programs
+//! as they're being written (and in `.base/`, as they were published when they started being),
+//! `synced.json`, when each peer last synced each ledger, and `peers.json`, the tickets of peers
+//! added by hand.
 
 use futures_channel::oneshot;
-use almanac::{Config, LedgerId, ModuleHash, Modules, RedbStore, Source};
+use almanac::{Config, LedgerId, ModuleHash, Modules, RedbStore, Source, now_secs};
 use almanac_common::{ai::Account, entry::to_hex};
 use almanac_llm::{
     self as llm, Ai, Client, Turn, Wire,
@@ -71,6 +73,23 @@ pub struct LedgerView {
     pub chat: ChatView,
     /// what came of publishing last, or of the work publishing does now
     pub publishing: Publishing,
+    /// its configs, the latest first
+    pub history: Vec<ConfigView>,
+    /// the entry the state module halted at, and why: the state stops right before it
+    pub halted: Option<String>,
+    /// what came of rebuilding the state last, or of rebuilding it now
+    pub replaying: Publishing,
+}
+
+/// One of a ledger's configs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ConfigView {
+    pub version: u64,
+    /// who made it, by name or a few characters of its key
+    pub by: String,
+    /// when, as `3h ago`
+    pub made: String,
+    pub changes: Vec<String>,
 }
 
 /// What a model a ledger lends is for.
@@ -101,6 +120,9 @@ pub struct MemberView {
     /// `leader`, `admin` or `member`
     pub role: String,
     pub me: bool,
+    pub connected: bool,
+    /// when it last synced the ledger with this device, as `3h ago`
+    pub synced: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -180,6 +202,8 @@ pub struct PeersView {
     pub node_id: String,
     /// the peers connected, by name where it's known
     pub connected: Vec<String>,
+    /// the peers added by their tickets: their keys, and whether they're connected
+    pub added: Vec<(String, bool)>,
     /// what went wrong lately with peers, if anything
     pub note: String,
 }
@@ -188,9 +212,12 @@ pub struct PeersView {
 /// and publishing them.
 struct Workspace {
     files: Arc<Mutex<Files>>,
+    /// the files as they were published when these started being written
+    base: Mutex<Files>,
     revisions: Mutex<HashMap<String, u64>>,
     chat: Mutex<Chat>,
     publishing: Mutex<Publishing>,
+    replaying: Mutex<Publishing>,
 }
 
 #[derive(Default)]
@@ -217,6 +244,10 @@ pub struct Admin {
     workspaces: Mutex<HashMap<LedgerId, Arc<Workspace>>>,
     /// the names peers go by
     names: Mutex<HashMap<String, String>>,
+    /// when each peer last synced each ledger, in seconds, by their hex
+    synced: Mutex<HashMap<String, HashMap<String, u64>>>,
+    /// the tickets of the peers added by hand
+    tickets: Mutex<Vec<String>>,
     note: Mutex<String>,
     runtime: tokio::runtime::Runtime,
     listener: Listener,
@@ -224,6 +255,33 @@ pub struct Admin {
 
 fn short(key: &[u8; 32]) -> String {
     to_hex(key)[..12].to_string()
+}
+
+fn ago(secs: u64) -> String {
+    let elapsed = almanac::now_secs().saturating_sub(secs);
+    match elapsed {
+        0..60 => "just now".into(),
+        60..3600 => format!("{}m ago", elapsed / 60),
+        3600..86400 => format!("{}h ago", elapsed / 3600),
+        _ => format!("{}d ago", elapsed / 86400),
+    }
+}
+
+/// What's in the JSON file `name` of `data_dir`, or the default if it isn't there or readable.
+fn read_json<T: serde::de::DeserializeOwned + Default>(data_dir: &Path, name: &str) -> T {
+    std::fs::read(data_dir.join(name))
+        .ok()
+        .and_then(|json| serde_json::from_slice(&json).ok())
+        .unwrap_or_default()
+}
+
+fn write_json(data_dir: &Path, name: &str, value: &impl serde::Serialize) -> Result<(), String> {
+    let path = data_dir.join(name);
+    let partial = path.with_extension("partial");
+    let json = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
+    std::fs::write(&partial, json)
+        .and_then(|()| std::fs::rename(&partial, &path))
+        .map_err(|e| format!("Couldn't save {name}: {e}"))
 }
 
 impl Admin {
@@ -257,10 +315,12 @@ impl Admin {
             .enable_all()
             .build()
             .map_err(|e| e.to_string())?;
-        let ai = std::fs::read(data_dir.join("ai.json"))
-            .ok()
-            .and_then(|json| serde_json::from_slice(&json).ok())
-            .unwrap_or_default();
+        let ai = read_json(&data_dir, "ai.json");
+        let tickets: Vec<String> = read_json(&data_dir, "peers.json");
+        for ticket in &tickets {
+            let peer = ticket.clone();
+            node.cmd_tx.send(net::Cmd::Connect { peer }).ok();
+        }
         let admin = Arc::new(Admin {
             library,
             node,
@@ -270,6 +330,8 @@ impl Admin {
             llm: Arc::new(Client::new("almanac-admin")),
             workspaces: Mutex::default(),
             names: Mutex::default(),
+            synced: Mutex::new(read_json(&data_dir, "synced.json")),
+            tickets: Mutex::new(tickets),
             note: Mutex::new(problems.join("\n")),
             runtime,
             listener,
@@ -326,6 +388,18 @@ impl Admin {
             } => *lock(&self.note) = format!("Couldn't get {}: {err}", ledger.short()),
             net::Event::Unreachable { peer, error } => {
                 *lock(&self.note) = format!("{} is unreachable: {error}", peer.fmt_short())
+            }
+            net::Event::Synced { peer, ledger, .. } => {
+                let mut synced = lock(&self.synced);
+                (synced.entry(ledger.to_hex()).or_default()).insert(peer.to_string(), now_secs());
+                if let Err(err) = write_json(&self.data_dir, "synced.json", &*synced) {
+                    *lock(&self.note) = err;
+                }
+            }
+            net::Event::Followed { ledger, .. } => {
+                if let Some(ledger) = self.library.get(&ledger) {
+                    self.catch_up(&ledger);
+                }
             }
             net::Event::Error(err) => *lock(&self.note) = err,
             _ => {}
@@ -423,7 +497,7 @@ impl Admin {
                 .map_err(|e| format!("{e:#}"))?;
             admin
                 .workspace(&ledger)
-                .replace(&admin.data_dir, &ledger.id, files);
+                .replace(&admin.data_dir, &ledger.id, files, published(&ledger));
             admin.node.cmd_tx.send(net::Cmd::LedgersChanged).ok();
             admin.changed();
             Ok(ledger.id.to_hex())
@@ -458,6 +532,8 @@ impl Admin {
                 .cloned()
                 .unwrap_or_else(|| short(key)),
         };
+        let connected = self.node.connected();
+        let synced = lock(&self.synced).get(&ledger.id.to_hex()).cloned().unwrap_or_default();
         let mut members: Vec<MemberView> = config
             .members
             .iter()
@@ -467,6 +543,8 @@ impl Admin {
                 name: m.name.clone(),
                 role: m.role.as_str().into(),
                 me: m.key == me,
+                connected: connected.keys().any(|peer| peer.as_bytes() == &m.key),
+                synced: synced.get(&to_hex(&m.key)).map(|at| ago(*at)),
             })
             .collect();
         members.sort_by_key(|m| ["leader", "admin", "member"].iter().position(|r| *r == m.role));
@@ -489,6 +567,23 @@ impl Admin {
             })
             .collect();
         let unpublished = files.iter().any(|f| !f.published) || published.len() != files.len();
+        let lineage = ledger.lineage();
+        let history = (lineage.configs.iter().enumerate().rev())
+            .map(|(i, signed)| {
+                let made = &signed.config;
+                let changes = match i {
+                    0 => vec!["founded it".to_string()],
+                    _ => made.changes(&lineage.configs[i - 1].config),
+                };
+                ConfigView {
+                    version: made.version,
+                    by: called(&made.signer),
+                    made: ago(made.made / 1000),
+                    changes,
+                }
+            })
+            .collect();
+        let halted = ledger.env().halted().ok().flatten();
         let chat = lock(&work.chat);
         Some(LedgerView {
             id: ledger.id.to_hex(),
@@ -508,6 +603,9 @@ impl Admin {
                 busy: chat.busy,
             },
             publishing: lock(&work.publishing).clone(),
+            history,
+            halted: halted.map(|(entry, why)| format!("at entry {entry}: {why}")),
+            replaying: lock(&work.replaying).clone(),
         })
     }
 
@@ -655,23 +753,68 @@ impl Admin {
             return work.clone();
         }
         let kept = programs::drafts(&self.drafts(&ledger.id));
+        let base = programs::drafts(&self.drafts(&ledger.id).join(BASE));
         let published = published(ledger);
-        let files = match () {
-            _ if !kept.is_empty() => kept,
-            _ if !published.is_empty() => published,
-            _ => programs::starting_files(),
+        let (files, base) = match () {
+            _ if !kept.is_empty() && !base.is_empty() => (kept, base),
+            _ if !kept.is_empty() => (kept, published),
+            _ if !published.is_empty() => (published.clone(), published),
+            _ => (programs::starting_files(), published),
         };
         let work = Arc::new(Workspace {
             files: Arc::new(Mutex::new(files)),
+            base: Mutex::new(base),
             revisions: Mutex::default(),
             chat: Mutex::new(Chat {
                 id: almanac_write::random_hex(8),
                 ..Chat::default()
             }),
             publishing: Mutex::default(),
+            replaying: Mutex::default(),
         });
         workspaces.insert(ledger.id, work.clone());
         work
+    }
+
+    /// Brings what changed in the programs another leader published into what's written of
+    /// them here, which conflict marks show where both changed the same lines. Returns whether
+    /// anything written here was merged with it.
+    fn catch_up(&self, ledger: &Ledger<RedbStore>) -> bool {
+        let work = self.workspace(ledger);
+        let theirs = published(ledger);
+        let mut base = lock(&work.base);
+        if *base == theirs {
+            return false;
+        }
+        let mut files = lock(&work.files);
+        let written = *files != *base;
+        let (merged, conflicts) = programs::rebase(&base, &files, &theirs);
+        let dir = self.drafts(&ledger.id);
+        let mut revisions = lock(&work.revisions);
+        for name in files.keys().chain(merged.keys()) {
+            if files.get(name) != merged.get(name) {
+                *revisions.entry(name.clone()).or_default() += 1;
+                write_draft(&dir, name, merged.get(name).map(|t| t.as_str())).ok();
+            }
+        }
+        keep_base(&dir, &theirs);
+        (*files, *base) = (merged, theirs);
+        drop((files, base, revisions));
+        if written {
+            let version = ledger.config().version;
+            *lock(&work.publishing) = Publishing::Done(match conflicts.as_slice() {
+                [] => Ok(format!(
+                    "Another leader published v{version}: what it changed is merged into the \
+                     files here."
+                )),
+                _ => Err(format!(
+                    "Another leader published v{version}, changing what was changed here too: \
+                     {} have both changes, between <<<<<<< and >>>>>>>. Keep what should stay.",
+                    conflicts.join(", ")
+                )),
+            });
+        }
+        written
     }
 
     /// Changes a file of a ledger's programs, as typed.
@@ -726,7 +869,7 @@ impl Admin {
             return Err("Nothing of it was published from here yet.".into());
         }
         self.workspace(&ledger)
-            .replace(&self.data_dir, &ledger.id, files);
+            .replace(&self.data_dir, &ledger.id, files.clone(), files);
         self.changed();
         Ok(())
     }
@@ -762,17 +905,76 @@ impl Admin {
         ledger: &Ledger<RedbStore>,
         work: &Workspace,
     ) -> Result<String, String> {
+        if self.catch_up(ledger) {
+            return Err("Another leader published while these were written: what it changed is \
+                        merged into them now. Look them over, and publish again."
+                .into());
+        }
         let files = lock(&work.files).clone();
+        if let Some(file) = files.iter().find(|(_, text)| text.contains("<<<<<<< here")) {
+            return Err(format!("{} still has conflict marks.", file.0));
+        }
+        let config = ledger.config();
         let Some(publication) =
-            programs::publish(&files, &ledger.config(), &ledger.modules(), &self.sdk).await?
+            programs::publish(&files, &config, &ledger.modules(), &self.sdk).await?
         else {
             return Ok("It's published as it is already.".into());
         };
+        if ledger.config().version != config.version {
+            return Err("Another leader published while these compiled: publish again.".into());
+        }
         let (next, compiled) = (publication.config, publication.compiled);
-        // the version is the next one's, whatever the change says
-        let report =
-            self.reconfigure(&ledger.id.to_hex(), move |c| *c = next, publication.modules)?;
+        let report = self.reconfigure(
+            &ledger.id.to_hex(),
+            move |c| {
+                (c.state, c.views, c.reports) = (next.state, next.views, next.reports);
+                (c.schema, c.sources) = (next.schema, next.sources);
+            },
+            publication.modules,
+        )?;
+        let published = published(ledger);
+        keep_base(&self.drafts(&ledger.id), &published);
+        *lock(&work.base) = published;
         Ok(programs::published_note(compiled, report.rejected.len()))
+    }
+
+    /// Runs the entries through the state module again: all of them, rebuilding the state, or
+    /// only those it doesn't reflect yet (after it halted, say).
+    pub fn replay(self: &Arc<Self>, id: &str, all: bool) -> impl Future<Output = ()> + use<> {
+        let admin = self.clone();
+        let started = self.ledger(id).map(|ledger| {
+            let work = self.workspace(&ledger);
+            *lock(&work.replaying) = Publishing::Busy;
+            self.changed();
+            (ledger, work)
+        });
+        let job = async move {
+            let (ledger, work) = started?;
+            let report = tokio::task::spawn_blocking(move || {
+                let mut env = ledger.env();
+                if all { env.replay() } else { env.catch_up() }
+            })
+            .await;
+            let result = match report {
+                Ok(Ok(report)) => Ok(match (&report.halted, report.rejected.len()) {
+                    (Some((entry, why)), _) => format!("It halted at entry {entry}: {why}"),
+                    (None, 0) => "Every entry went through.".to_string(),
+                    (None, n) => format!("Done: {n} of the entries aren't in effect."),
+                }),
+                Ok(Err(err)) => Err(format!("{err:#}")),
+                Err(err) => Err(err.to_string()),
+            };
+            *lock(&work.replaying) = Publishing::Done(result);
+            admin.changed();
+            Ok::<_, String>(())
+        };
+        let ran = self.background(job);
+        let listener = self.listener.clone();
+        async move {
+            if let Ok(Err(_)) | Err(_) = ran.await {
+                listener();
+            }
+        }
     }
 
     // the agent
@@ -1057,11 +1259,44 @@ impl Admin {
             })
             .collect();
         connected.sort();
+        let reached = self.node.connected();
+        let added = lock(&self.tickets)
+            .iter()
+            .filter_map(|ticket| net::parse_addr(ticket).ok())
+            .map(|addr| (addr.id.to_string(), reached.contains_key(&addr.id)))
+            .collect();
         PeersView {
             node_id: self.node.node_id.to_string(),
             connected,
+            added,
             note: lock(&self.note).clone(),
         }
+    }
+
+    /// Keeps connected to the peer a ticket reaches, which isn't found by its key alone.
+    pub fn add_peer(&self, ticket: &str) -> Result<(), String> {
+        let ticket = ticket.trim().to_string();
+        let key = net::parse_addr(&ticket).map_err(|e| format!("That's not a ticket: {e}"))?.id;
+        let mut tickets = lock(&self.tickets);
+        tickets.retain(|t| net::parse_addr(t).is_ok_and(|addr| addr.id != key));
+        tickets.push(ticket.clone());
+        write_json(&self.data_dir, "peers.json", &*tickets)?;
+        drop(tickets);
+        self.node.cmd_tx.send(net::Cmd::Connect { peer: ticket }).ok();
+        self.changed();
+        Ok(())
+    }
+
+    /// Stops keeping the peer `key` added by its ticket.
+    pub fn remove_peer(&self, key: &str) -> Result<(), String> {
+        let peer = net::parse_addr(key).map_err(|_| "That's not a peer.".to_string())?.id;
+        let mut tickets = lock(&self.tickets);
+        tickets.retain(|t| net::parse_addr(t).is_ok_and(|addr| addr.id != peer));
+        write_json(&self.data_dir, "peers.json", &*tickets)?;
+        drop(tickets);
+        self.node.cmd_tx.send(net::Cmd::Disconnect { peer }).ok();
+        self.changed();
+        Ok(())
     }
 
     /// Becomes a member of the ledger an invite is to, and joins it.
@@ -1078,16 +1313,30 @@ impl Admin {
 }
 
 impl Workspace {
-    /// Puts `files` in place of what's being written, keeping them, for editors to show.
-    fn replace(&self, data_dir: &Path, id: &LedgerId, files: Files) {
+    /// Puts `files` in place of what's being written, keeping them, for editors to show, as
+    /// written from `base`, what was published.
+    fn replace(&self, data_dir: &Path, id: &LedgerId, files: Files, base: Files) {
         let dir = data_dir.join("drafts").join(id.to_hex());
         std::fs::remove_dir_all(&dir).ok();
+        let (mut from, mut written) = (lock(&self.base), lock(&self.files));
         let mut revisions = lock(&self.revisions);
         for (name, text) in &files {
             write_draft(&dir, name, Some(text)).ok();
             *revisions.entry(name.clone()).or_default() += 1;
         }
-        *lock(&self.files) = files;
+        keep_base(&dir, &base);
+        (*written, *from) = (files, base);
+    }
+}
+
+/// Where the files being written in `drafts/<ledger>/` keep what they were written from.
+const BASE: &str = ".base";
+
+fn keep_base(drafts: &Path, base: &Files) {
+    let dir = drafts.join(BASE);
+    std::fs::remove_dir_all(&dir).ok();
+    for (name, text) in base {
+        write_draft(&dir, name, Some(text)).ok();
     }
 }
 

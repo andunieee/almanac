@@ -26,6 +26,7 @@ almanac_llm = { path = "../../lib/llm" }
 almanac_node = { path = "../../lib/node" }
 # the wasm SDK, which it builds and embeds (it needs the wasm32 target)
 almanac_write = { path = "../../lib/write", features = ["bundled-sdk"] }
+serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
 # highlights the programs' Rust in the editor

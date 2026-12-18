@@ -355,6 +355,35 @@ pub fn published_note(compiled: usize, rejected: usize) -> String {
     }
 }
 
+/// `ours`, written from `base`, with what changed from it to `theirs`, published since. Returns
+/// the files, and those changed both ways, which have both changes between conflict marks.
+pub fn rebase(base: &Files, ours: &Files, theirs: &Files) -> (Files, Vec<String>) {
+    let mut names: Vec<&String> = base.keys().chain(ours.keys()).chain(theirs.keys()).collect();
+    names.sort();
+    names.dedup();
+    let mut files = Files::new();
+    let mut conflicts = Vec::new();
+    for name in names {
+        let (b, o, t) = (base.get(name), ours.get(name), theirs.get(name));
+        let kept = match (b, o, t) {
+            _ if o == b || o == t => t.cloned(),
+            _ if t == b => o.cloned(),
+            (_, Some(o), Some(t)) => {
+                let merged = crate::merge::merge(b.map_or("", |b| b), o, t);
+                if merged.is_err() {
+                    conflicts.push(name.clone());
+                }
+                Some(merged.unwrap_or_else(|marked| marked))
+            }
+            (_, o, t) => o.or(t).cloned(),
+        };
+        if let Some(text) = kept {
+            files.insert(name.clone(), text);
+        }
+    }
+    (files, conflicts)
+}
+
 /// The files being written that are kept in `dir`.
 pub fn drafts(dir: &Path) -> Files {
     std::fs::read_dir(dir)
@@ -1070,6 +1099,20 @@ fn skips(skipped: usize, first: Option<&str>, halted: Option<(String, &String)>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rebase_brings_in_what_was_published() {
+        let files = |pairs: &[(&str, &str)]| -> Files {
+            (pairs.iter()).map(|(n, t)| (n.to_string(), t.to_string())).collect()
+        };
+        let base = files(&[("state.rs", "a\nb\n"), ("view_main.rs", "v\n")]);
+        let ours = files(&[("state.rs", "A\nb\n"), ("view_main.rs", "v\n"), ("schema.rs", "s\n")]);
+        let theirs = files(&[("state.rs", "a\nB\n"), ("report_r.rs", "r\n")]);
+        let (merged, conflicts) = rebase(&base, &ours, &theirs);
+        assert!(conflicts.is_empty());
+        let expected = [("state.rs", "A\nB\n"), ("schema.rs", "s\n"), ("report_r.rs", "r\n")];
+        assert_eq!(merged, files(&expected));
+    }
 
     #[test]
     fn files_name_programs() {
