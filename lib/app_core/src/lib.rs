@@ -33,8 +33,8 @@ pub use view::{Input, ViewTree, Widget};
 use iroh::PublicKey;
 use peers::{PeerBook, SourceKind};
 use almanac::{
-    LedgerId, MemberRole, ModuleHash, Modules, Query, RedbStore, RunError, ViewError, ViewSession,
-    entry_values, now_secs,
+    LedgerId, MemberRole, ModuleHash, Modules, Opening, Query, RedbStore, RunError, ViewError,
+    ViewSession, entry_values, now_secs,
 };
 use almanac_common::entry::{EntryId, PeerPrefix, StoredEntry};
 pub use almanac_common::schema::PathKey;
@@ -628,6 +628,18 @@ impl AlmanacApp {
         bluetooth: bool,
         listener: Arc<dyn AppListener>,
     ) -> Result<Arc<Self>, AppError> {
+        Self::open_saying(data_dir, device_name, bluetooth, listener, &|_| {})
+    }
+
+    /// Opens the app as [`Self::open`] does, telling `said` what it's doing, as the app says
+    /// it: opening its ledgers takes a while.
+    pub fn open_saying(
+        data_dir: Option<String>,
+        device_name: String,
+        bluetooth: bool,
+        listener: Arc<dyn AppListener>,
+        said: &dyn Fn(String),
+    ) -> Result<Arc<Self>, AppError> {
         let data_dir = data_dir.map(PathBuf::from).unwrap_or_else(default_data_dir);
         let secret = net::load_or_create_secret(&data_dir)?;
         let name = std::fs::read_to_string(data_dir.join("name"))
@@ -637,7 +649,17 @@ impl AlmanacApp {
             .unwrap_or_else(|| device_name.trim().to_string());
         let me = net::prefix_of(&secret.public());
         let ledgers = data_dir.join("ledgers");
-        let (library, problems) = Library::open(&ledgers, net::author_of(&secret))?;
+        let opening = |name: &str, step| {
+            said(match step {
+                Opening::Compiling => format!("Opening {name}: compiling its programs…"),
+                Opening::Applying => {
+                    format!("Opening {name}: running its entries through its state module…")
+                }
+            })
+        };
+        let (library, problems) =
+            Library::open_saying(&ledgers, net::author_of(&secret), &opening)?;
+        said("Starting its view, and syncing…".into());
         let library = Arc::new(library);
         let book = Arc::new(Mutex::new(PeerBook::open(data_dir.join("peers.json"))?));
         for problem in problems {

@@ -11,8 +11,8 @@
 use crate::net::LedgerInfo;
 use crate::session::SharedEnv;
 use almanac::{
-    ApplyReport, Author, Config, LedgerId, Lineage, Member, MemberRole, ModuleHash, Modules, Role,
-    RunEnvironment, Store,
+    ApplyReport, Author, Config, LedgerId, Lineage, Member, MemberRole, ModuleHash, Modules,
+    Opening, Role, RunEnvironment, Store,
 };
 use std::{
     collections::BTreeMap,
@@ -93,6 +93,16 @@ pub struct Library<S: Store + 'static> {
 impl<S: Store + Send + 'static> Library<S> {
     /// Opens the ledgers under `dir`. Those that can't be opened are left out, and reported.
     pub fn open(dir: &Path, author: Author) -> anyhow::Result<(Library<S>, Vec<String>)> {
+        Self::open_saying(dir, author, &|_, _| {})
+    }
+
+    /// Opens the ledgers as [`Self::open`] does, telling `said` what it's doing with each, by
+    /// its name.
+    pub fn open_saying(
+        dir: &Path,
+        author: Author,
+        said: &dyn Fn(&str, Opening),
+    ) -> anyhow::Result<(Library<S>, Vec<String>)> {
         std::fs::create_dir_all(dir)?;
         let library = Library {
             dir: dir.to_path_buf(),
@@ -110,7 +120,7 @@ impl<S: Store + Send + 'static> Library<S> {
             else {
                 continue;
             };
-            match library.load(&path) {
+            match library.load(&path, said) {
                 Ok(ledger) => {
                     lock(&library.ledgers).insert(id, Arc::new(ledger));
                 }
@@ -183,15 +193,20 @@ impl<S: Store + Send + 'static> Library<S> {
         Ok(())
     }
 
-    fn load(&self, dir: &Path) -> anyhow::Result<Ledger<S>> {
+    fn load(&self, dir: &Path, said: &dyn Fn(&str, Opening)) -> anyhow::Result<Ledger<S>> {
         let store = dir.join("store");
         let config = RunEnvironment::<S>::config_in(&store)?
             .ok_or_else(|| anyhow::anyhow!("there's no ledger in it"))?;
+        let name = match config.name.as_str() {
+            "" => config.ledger.short(),
+            name => name.to_string(),
+        };
         let mut modules = Modules::new();
         for module in config.modules() {
             modules.insert(module, std::fs::read(file_path(dir, &module))?);
         }
-        let env = RunEnvironment::open(&store, &modules, self.author.clone())?;
+        let said = |step| said(&name, step);
+        let env = RunEnvironment::open_saying(&store, &modules, self.author.clone(), &said)?;
         Ok(Ledger {
             id: env.ledger_id(),
             modules: Mutex::new(Arc::new(modules)),

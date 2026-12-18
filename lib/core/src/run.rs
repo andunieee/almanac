@@ -1011,6 +1011,15 @@ struct Progress {
     uncommitted: usize,
 }
 
+/// What opening a ledger is doing, for whoever waits on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Opening {
+    /// compiling its modules
+    Compiling,
+    /// running the entries its state doesn't reflect yet through its state module
+    Applying,
+}
+
 impl<S: Store + 'static> RunEnvironment<S> {
     /// Opens the ledger whose store is in `db_path`; `modules` has the WASM of the state module its
     /// config names. Versions made here are `author`'s.
@@ -1019,11 +1028,21 @@ impl<S: Store + 'static> RunEnvironment<S> {
         modules: &Modules,
         author: Author,
     ) -> Result<Self, RunError> {
+        Self::open_saying(db_path, modules, author, &|_| {})
+    }
+
+    /// Opens a ledger as [`Self::open`] does, telling `said` what it's doing.
+    pub fn open_saying(
+        db_path: &std::path::Path,
+        modules: &Modules,
+        author: Author,
+        said: &dyn Fn(Opening),
+    ) -> Result<Self, RunError> {
         let db = S::open(db_path).map_err(RunError::Store)?;
         let lineage = stored_lineage(&db)?
             .ok_or_else(|| anyhow::anyhow!("there's no ledger in {}", db_path.display()))?;
         ledger::verify_lineage(&lineage)?;
-        Self::start_with(db, modules, author, lineage, DEFAULT_MAX_SNAPSHOTS)
+        Self::start_with(db, modules, author, lineage, DEFAULT_MAX_SNAPSHOTS, said)
     }
 
     /// Puts a ledger in a new store in `db_path`: `lineage` is every config it had (its first
@@ -1042,7 +1061,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
             );
         }
         ledger::verify_lineage(&lineage)?;
-        Self::start_with(db, modules, author, lineage, DEFAULT_MAX_SNAPSHOTS)
+        Self::start_with(db, modules, author, lineage, DEFAULT_MAX_SNAPSHOTS, &|_| {})
     }
 
     /// Runs the ledger in `db` under `config` as it is, which nobody signed: a simulation of
@@ -1062,7 +1081,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
             config,
             signature: [0; 64],
         });
-        Self::start_with(db, modules, author, lineage, SIMULATED_SNAPSHOTS)
+        Self::start_with(db, modules, author, lineage, SIMULATED_SNAPSHOTS, &|_| {})
     }
 
     /// The config in effect of the ledger whose store is in `db_path`, to find the WASM of its
@@ -1078,11 +1097,13 @@ impl<S: Store + 'static> RunEnvironment<S> {
         author: Author,
         lineage: Lineage,
         max_snapshots: usize,
+        said: &dyn Fn(Opening),
     ) -> Result<Self, RunError> {
         let config = lineage.config();
         let mut wasm_config = wasmtime::Config::new();
         wasm_config.consume_fuel(true);
         let engine = Engine::new(&wasm_config).map_err(RunError::Wasm)?;
+        said(Opening::Compiling);
         let compiled = compile_config(&engine, config, &[], modules)?;
         let linker = build_linker(&engine)?;
         let db = Arc::new(db);
@@ -1123,6 +1144,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
             env.rebuild(&txn)?;
         }
         txn.commit()?;
+        said(Opening::Applying);
         env.settle()?;
         env.catch_up()?;
         Ok(env)

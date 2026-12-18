@@ -23,7 +23,7 @@ pub use ledger::{
 pub use report::{DEFAULT_REPORT_FUEL, ReportError, ReportHost, ReportModule, ReportSource};
 pub use run::{
     ApplyReport, DEFAULT_FUEL_PER_ENTRY, DEFAULT_MAX_MEMORY, DEFAULT_MAX_SNAPSHOTS,
-    DEFAULT_SNAPSHOT_INTERVAL, Impact, Modules, Query, RawEntry, RunEnvironment, RunError,
+    DEFAULT_SNAPSHOT_INTERVAL, Impact, Modules, Opening, Query, RawEntry, RunEnvironment, RunError,
     Standing, TableSizes, now_secs, table_sizes,
 };
 pub use store::{ReadTxn, Row, Store, Table, WriteTxn};

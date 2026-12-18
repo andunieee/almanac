@@ -56,6 +56,7 @@ pub fn app() -> impl IntoElement {
     let snapshot = use_state(|| None::<Snapshot>);
     let mut model = use_state(|| None::<Model>);
     let mut failed = use_state(|| None::<String>);
+    let mut opening = use_state(String::new);
     use_hook(move || {
         spawn(async move {
             let bluetooth = match options.bluetooth {
@@ -67,7 +68,16 @@ pub fn app() -> impl IntoElement {
                 Some(name) => name,
                 None => platform::device_name().await,
             };
-            match model::open(data_dir, name, bluetooth) {
+            let (said, mut heard) = futures_channel::mpsc::unbounded();
+            spawn(async move {
+                while let Some(step) = futures_util::StreamExt::next(&mut heard).await {
+                    opening.set(step);
+                }
+            });
+            let said = move |step| {
+                let _ = said.unbounded_send(step);
+            };
+            match model::open(data_dir, name, bluetooth, said).await {
                 Ok((app, changes)) => {
                     let opened = Model::new(app, snapshot);
                     model.set(Some(opened.clone()));
@@ -88,7 +98,9 @@ pub fn app() -> impl IntoElement {
         (None, None) => rect()
             .expanded()
             .center()
+            .spacing(16.)
             .child(CircularLoader::new())
+            .child(note(opening.read().clone(), p.text_muted))
             .into(),
     };
     rect()

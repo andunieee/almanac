@@ -48,19 +48,26 @@ impl PartialEq for Model {
 /// Fetched again after each of these, which the app reports from its own threads.
 pub type Changes = mpsc::UnboundedReceiver<()>;
 
-/// Opens the app's data under `data_dir` (or the platform's place for it); the device goes by
-/// `device_name` until it's renamed. The receiver hears when the views changed on their own.
-pub fn open(
+/// Opens the app's data under `data_dir` (or the platform's place for it), on a thread of its
+/// own, telling `said` what it's doing; the device goes by `device_name` until it's renamed. The
+/// receiver hears when the views changed on their own.
+pub async fn open(
     data_dir: Option<String>,
     device_name: String,
     bluetooth: bool,
+    said: impl Fn(String) + Send + 'static,
 ) -> Result<(Arc<AlmanacApp>, Changes), String> {
     let (tx, rx) = mpsc::unbounded();
     let listener = move || {
         let _ = tx.unbounded_send(());
     };
-    let app = AlmanacApp::open(data_dir, device_name, bluetooth, Arc::new(listener))
-        .map_err(|e| e.to_string())?;
+    let (opened, app) = oneshot::channel();
+    std::thread::spawn(move || {
+        let listener = Arc::new(listener);
+        let app = AlmanacApp::open_saying(data_dir, device_name, bluetooth, listener, &said);
+        let _ = opened.send(app.map_err(|e| e.to_string()));
+    });
+    let app = app.await.map_err(|_| "It stopped while opening.".to_string())??;
     Ok((app, rx))
 }
 
