@@ -352,10 +352,10 @@ impl Component for JoiningScreen {
     fn render(&self) -> impl IntoElement {
         let p = use_palette();
         let model = use_model();
-        let status = model
+        let (status, me) = model
             .read()
             .as_ref()
-            .map(|s| s.view.status.clone())
+            .map(|s| (s.view.status.clone(), s.peers.node_id.clone()))
             .unwrap_or_default();
         rect()
             .width(Size::fill())
@@ -370,6 +370,8 @@ impl Component for JoiningScreen {
                 },
                 p.text_muted,
             ))
+            .child(small("This device's id:", p.text_muted))
+            .child(code(me, p.text))
     }
 }
 
