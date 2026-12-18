@@ -3,7 +3,7 @@
 //!
 //! - `ledger.toml`: its name, its members (by their keys, in hex: devices become members with
 //!   invites, so it only names, or leaves out, those that are), and once it's founded (or
-//!   exported), its `id`;
+//!   exported), its `id`, and the version, leader and lead offer of its config, which only say;
 //! - `rule.cel`: the CEL expression that says who may write what (see [`almanac::Rule`]);
 //! - `dictation.toml`: the models of providers the apps take dictation with, if they do;
 //! - its programs, by file name (see [`Program`]): `state`, `schema`, `view_<name>` and
@@ -36,9 +36,10 @@ pub const RULE_FILE: &str = "rule.cel";
 pub const DICTATION_FILE: &str = "dictation.toml";
 
 const LEDGER_HEADER: &str = "\
-# The ledger this directory is of. `alm push` founds it the first time, and writes its id here;
+# The ledger this directory is of. `alm apply` founds it the first time, and writes its id here;
 # from then on it updates it, as its leader. Members are by their keys (node ids), in hex: devices
-# become members with invites (`alm invite`), and here they're renamed or taken out.
+# become members with invites (`alm invite`), and here they're renamed or taken out. The version,
+# leader and offer only say what the ledger's config is: changing them changes nothing.
 ";
 
 const DICTATION_TEMPLATE: &str = "\
@@ -65,6 +66,13 @@ const DICTATION_TEMPLATE: &str = "\
 struct Meta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    version: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    leader: Option<String>,
+    /// the member the leader offers to lead it
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    offered_to: Option<String>,
     name: String,
     #[serde(default)]
     members: Vec<MemberFile>,
@@ -191,6 +199,9 @@ pub fn export<S: LedgerStore>(ledger: &Ledger<S>) -> (Dir, Vec<String>) {
         .collect();
     let meta = Meta {
         id: Some(ledger.id.to_string()),
+        version: Some(config.version),
+        leader: Some(to_hex(&config.leader)),
+        offered_to: config.offered_to.as_ref().map(|key| to_hex(key)),
         name: config.name.clone(),
         members,
     };
@@ -402,6 +413,19 @@ fn parse_key(hex: &str) -> Option<[u8; 32]> {
     from_hex(hex.trim())?.try_into().ok()
 }
 
+/// The version of the config `dir`'s `ledger.toml` says it has, if it says.
+pub fn version(dir: &Dir) -> Option<u64> {
+    let meta = String::from_utf8(dir.get(LEDGER_FILE)?.clone()).ok()?;
+    toml::from_str::<Meta>(&meta).ok()?.version
+}
+
+/// Whether a file is one of those a ledger's directory is made of.
+pub fn is_ours(name: &str) -> bool {
+    [LEDGER_FILE, RULE_FILE, DICTATION_FILE].contains(&name)
+        || name.ends_with(".rs")
+        || name.ends_with(".wasm")
+}
+
 /// Reads the files of a ledger's directory: those it's made of, by their names.
 pub fn read_dir(path: &Path) -> std::io::Result<Dir> {
     let mut dir = Dir::new();
@@ -410,28 +434,9 @@ pub fn read_dir(path: &Path) -> std::io::Result<Dir> {
         let Some(name) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else {
             continue;
         };
-        let ours = [LEDGER_FILE, RULE_FILE, DICTATION_FILE].contains(&name.as_str())
-            || name.ends_with(".rs")
-            || name.ends_with(".wasm");
-        if ours && path.is_file() {
+        if is_ours(&name) && path.is_file() {
             dir.insert(name, std::fs::read(&path)?);
         }
     }
     Ok(dir)
-}
-
-/// Writes the files of a ledger's directory in `path`, which must be new or empty, not to mix
-/// them with what was there.
-pub fn write_dir(path: &Path, dir: &Dir) -> std::io::Result<()> {
-    std::fs::create_dir_all(path)?;
-    if std::fs::read_dir(path)?.next().is_some() {
-        return Err(std::io::Error::other(format!(
-            "{} isn't empty",
-            path.display()
-        )));
-    }
-    for (name, contents) in dir {
-        std::fs::write(path.join(name), contents)?;
-    }
-    Ok(())
 }

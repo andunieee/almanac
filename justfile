@@ -14,15 +14,20 @@ build:
 build-cli:
   cargo build --release -p almanac_cli
 
-run kind="increase" data="amount=1":
-  mkdir -p {{data_dir}}
-  cargo run -p almanac_cli -- --dir {{data_dir}} --filename {{wasm_path}} entry --kind {{kind}} --data {{data}}
+# A ledger running the example's state module and its view, in data_dir
+ledger: build
+  test -f {{data_dir}}/ledger.toml || cargo run -p almanac_cli -- init {{data_dir}}
+  rm -f {{data_dir}}/*.rs
+  cp {{wasm_path}} {{data_dir}}/state.wasm
+  cp {{view_path}} {{data_dir}}/view_{{example}}.wasm
+  cargo run -p almanac_cli -- -C {{data_dir}} apply
+
+run kind="increase" data="amount=1": ledger
+  cargo run -p almanac_cli -- -C {{data_dir}} add {{kind}} {{data}}
 
 # Run the example's view in the terminal: prints its elements, reads commands from stdin
-view: build
-  mkdir -p {{data_dir}}
-  cargo run -p almanac_cli -- --dir {{data_dir}} --filename {{wasm_path}} set-view {{example}} {{view_path}}
-  cargo run -p almanac_cli -- --dir {{data_dir}} view {{example}}
+view: ledger
+  cargo run -p almanac_cli -- -C {{data_dir}} view {{example}}
 
 # Test the view host, and the app headlessly with the counter example, which the tests build
 test-views:

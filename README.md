@@ -75,7 +75,9 @@ cd groceries
 `groceries/` has the ledger's programs, which start as programs that compile and do little
 (`state.rs`, its state module; `schema.rs`; a view, `view_main.rs`; a report,
 `report_main.rs`), `ledger.toml` (its name and members), `rule.cel` (who may write what) and
-`dictation.toml` (the models the apps take dictation with). Nothing is founded yet.
+`dictation.toml` (the models the apps take dictation with). Nothing is founded yet. `alm` keeps
+this peer's key and its copy of the ledger in `groceries/.almanac/`, and the files' history with
+git: a repository of its own, unless `groceries/` is in one already.
 
 ### 3. Have an agent write the programs
 
@@ -97,31 +99,36 @@ what you want.
 ### 4. Found the ledger
 
 ```sh
-alm push
+alm apply
 ```
 
-It compiles the programs and founds the ledger, writing its id in `ledger.toml`; this peer (its
-key and what it holds, in `groceries/data/`) leads it. Every `push` after updates it: change
-the files (or have the agent change them) and push again, and members get the new programs when
-they sync.
+It compiles the programs and founds the ledger, writing its id in `ledger.toml`, and this peer
+leads it. Every `apply` after updates it: change the files (or have the agent change them) and
+apply them again, and members get the new programs when they sync. `alm status` says which files
+aren't applied yet.
+
+Each config is committed with git, as its leader's (`apply -m` gives the message): a member
+added with an invite, or a config made elsewhere, is committed too when it comes in, so `git log`
+is the ledger's history, on every member's copy.
 
 ### 5. Show it in the app
 
 Run the app on your computer (`just run-app`) or your phone (`just run-android`, with it
 plugged in). Devices become members of a ledger only with an invite its leader makes, used
-once. Make one, and run this peer's node, which the app reaches to use it:
+once. Make one, and sync the ledger, which lets in whoever uses it:
 
 ```sh
 alm invite          # prints the invite: alm…
-alm node            # Ctrl-C stops it
+alm sync            # Ctrl-C stops it
 ```
 
 In the app's **Peers**, paste the invite under *Join a ledger* (or scan it as a QR code, which
 `alm invite | qrencode -t ansiutf8` shows), then *Join*: the leader makes the app a member,
 and the app joins `groceries`. Each ledger has its own peers: one met for a ledger doesn't show
 in the others. The app shows the view, takes entries, and syncs them with the node while both
-are running, on the same network or not. Stop the node before you push again, and run it again
-after.
+are running, on the same network or not. `alm sync` syncs with every member it reaches, saying
+when it's in sync with them, until it's stopped. Stop it to apply again, or to add entries, and
+run it again after: `alm status` says what each member doesn't have yet.
 
 To make the ledger from the admin app instead, see [Leading ledgers from the admin
 app](#leading-ledgers-from-the-admin-app): it founds a ledger given only its name, and has a
@@ -203,60 +210,61 @@ The module is at `target/wasm32-unknown-unknown/release/state_tally.wasm`.
 
 ### 3. Found a ledger running it
 
-Giving `--filename` to a peer with no ledgers founds one, whatever the command:
+A ledger is kept in a directory of its own. Make one, give it the module as its state module,
+built (`state.wasm`, in place of the sources `init` starts it with), and apply it:
 
 ```sh
-target/debug/alm --dir tmp/tally --filename target/wasm32-unknown-unknown/release/state_tally.wasm config
+export PATH=$PWD/target/debug:$PATH
+alm init tmp/tally
+cd tmp/tally
+rm *.rs
+cp ../../target/wasm32-unknown-unknown/release/state_tally.wasm state.wasm
+alm apply
+alm status
 ```
 
 ```
 founded ledger 026678ea01304b42…
-ledger: 026678ea01304b42…
-version: 1
-name: tally
-leader: 3f26a1d2fc501f39…
-state: 5d9d8d9751ba1ea7…
-views: []
-reports: []
-schema: null
-sources: []
-members:
-- key: 3f26a1d2fc501f39…
-  name: <your host name>
-rule: 'true'
+tally 026678ea01304b42…
+config v1, led by <your host name> (3f26a1d2fc)
+this peer: <your host name> (3f26a1d2fc), its leader
+
+no peers: invite some with `alm invite`
 ```
+
+Commands from now on run in `tmp/tally` (or under it), and act on its ledger.
 
 **Inside:**
 
-1. The peer gets an ed25519 key (`tmp/tally/iroh.key`): its iroh node id, which it signs
+1. The peer gets an ed25519 key (`.almanac/iroh.key`): its iroh node id, which it signs
    everything with.
 2. The module is checked: it compiles and has the exports it needs.
 3. The first config is written and signed by the founder, who leads the ledger and is its only
-   member. The ledger is named after the file, without `state_`. The rule `true` lets members
-   write anything.
+   member. The ledger is named after the directory (its `ledger.toml` says). The rule `true`
+   lets members write anything.
 4. The ledger's id is derived from the founder's key, so anyone can check the config is the
    founder's. A ledger keeps only its latest config, with what proves who leads it: the
    founder, until it offers the lead to a member, who takes it by signing that offer (a
    *handover*). Each leadership is a *term*, and the config names its own, so it's checked
    against the handovers alone, however many configs came before it.
-5. `tmp/tally/ledgers/<ledger id>/` holds what the config names by hash, the module here, in
+5. `.almanac/ledgers/<ledger id>/` holds what the config names by hash, the module here, in
    `files/`, and `store/`, an MDBX database of entries, states, snapshots and bookkeeping.
-
-With one ledger, later commands don't need `--ledger`.
+6. `ledger.toml` gets the ledger's id and its config's version, and the files are committed
+   with git (in a repository of `tmp/tally`'s own, since this one ignores `tmp/`).
 
 ### 4. Add entries and read the state
 
-Values are JSON, so strings need quotes:
+Values are JSON, or else text:
 
 ```sh
-target/debug/alm --dir tmp/tally entry -k count -d 'item="apples"' -d n=3
-target/debug/alm --dir tmp/tally entry -k count -d 'item="pears"'
-target/debug/alm --dir tmp/tally entry -k count -d n=2     # Error: rejected: which item?
+alm add count item=apples n=3
+alm add count item=pears
+alm add count n=2           # Error: rejected: which item?
 
-target/debug/alm --dir tmp/tally state                     # {"items": {"apples": 3, "pears": 1}, "total": 4}
-target/debug/alm --dir tmp/tally state items.apples        # 3
-target/debug/alm --dir tmp/tally entries                   # --format json|toml, --last N, --since T
-target/debug/alm --dir tmp/tally history <entry id>        # every version of an entry
+alm state                   # {"items": {"apples": 3, "pears": 1}, "total": 4}
+alm state items.apples      # 3
+alm log                     # --format json|toml, -n N, --since 2026-12-01
+alm show <entry id>         # every version of an entry
 ```
 
 **Inside:**
@@ -274,15 +282,15 @@ The state is stored as rows keyed by path, so a state module touches only what i
 ### 5. Entries out of order: backdated, approximate, edited, deleted
 
 ```sh
-# yesterday at 9:00
-target/debug/alm --dir tmp/tally entry -k count -d 'item="figs"' --when $(date -d 'yesterday 09:00' +%s)
+# on December 17th at 9:00
+alm add count item=figs --at '2026-12-17 09:00'
 # sometime between 9:00 and 10:00 ("around 9h" in the app)
-target/debug/alm --dir tmp/tally entry -k count -d 'item="figs"' \
-    --when $(date -d 'yesterday 09:00' +%s) --until $(date -d 'yesterday 10:00' +%s)
-# edit entries in $EDITOR; ones removed from the list are deleted
-target/debug/alm --dir tmp/tally entries --edit
-# make an older version (its key from `history`) the entry again
-target/debug/alm --dir tmp/tally revert <entry id> <version key>
+alm add count item=figs --at '2026-12-17 09:00' --until '2026-12-17 10:00'
+# edit the last entries in $EDITOR (or those given); ones removed from the list are deleted
+alm edit
+alm rm <entry id>
+# make an older version (its key from `show`) the entry again
+alm revert <entry id> <version key>
 ```
 
 **Inside:** state modules see entries in the order their events happened. An entry that goes before
@@ -363,12 +371,13 @@ impl View for TallyView {
 }
 ```
 
-Build it, name it the ledger's view `Tally`, and run it:
+Build it, make it the ledger's view `tally`, and run it:
 
 ```sh
 cargo build --release -p view_tally --target wasm32-unknown-unknown
-target/debug/alm --dir tmp/tally set-view Tally target/wasm32-unknown-unknown/release/view_tally.wasm
-target/debug/alm --dir tmp/tally view
+cp ../../target/wasm32-unknown-unknown/release/view_tally.wasm view_tally.wasm
+alm apply
+alm view
 ```
 
 ```
@@ -381,7 +390,7 @@ Item: ⟨⟩ (#item)
 
 **Inside:**
 
-1. The leader signs a new config naming the module as the view `Tally`. Its state stays as it
+1. The leader signs a new config naming the module as the view `tally`. Its state stays as it
    is: a view only reads it.
 2. A view runs in a long-lived instance of its own, so it can keep what the user is doing (a
    cart, a selected tab) in memory. A ledger can have several, to show the same state different
@@ -394,19 +403,21 @@ Item: ⟨⟩ (#item)
 5. `cel(...)` expressions, `bind` and `Handler::patch` run in the renderer, with no round trip to
    the view. The CLI and the app render the same messages.
 
-A ledger names two other kinds of modules besides its state module: **reports** (`set-report`),
+A ledger names two other kinds of modules besides its state module: **reports**
+(`report_<name>.rs`, or `.wasm`),
 which make a file from the state (a page, a CSV, a PDF) given some parameters they say they take
 (`report <name> month=2026-12 --out .` makes one, and says which parameters it takes when none
 are given; the app's Reports tab asks for them in a form and opens the file in the browser, or
 shares it on Android; servers publish them at an address, the parameters in its query string),
-and a **schema** (`set-schema`), which describes the entries the state module takes, for apps
+and a **schema** (`schema.rs`), which describes the entries the state module takes, for apps
 that edit entries themselves.
 
 ### 7. Change the state module
 
 ```sh
 cargo build --release -p state_tally --target wasm32-unknown-unknown
-target/debug/alm --dir tmp/tally --filename target/wasm32-unknown-unknown/release/state_tally.wasm state
+cp ../../target/wasm32-unknown-unknown/release/state_tally.wasm state.wasm
+alm apply
 ```
 
 ```
@@ -427,7 +438,7 @@ applied 3 entries
 ```
 
 ```sh
-target/debug/alm --dir tmp/tally entry -k count -d 'item="kiwis"'
+alm add count item=kiwis
 # Error: the state module is halted at entry 358df00c80002f4f, before it: plums are out of season
 ```
 
@@ -457,10 +468,15 @@ Members keep full copies and sync directly, over iroh. Only the leader makes mem
 invites, each used once. With a second peer in `tmp/tally2`:
 
 ```sh
-target/debug/alm --dir tmp/tally invite        # prints the invite: alm…
-target/debug/alm --dir tmp/tally node          # the leader's node, which the invite reaches
-target/debug/alm --dir tmp/tally2 join <the invite>
+alm invite                                  # in tmp/tally: prints the invite: alm…
+alm sync                                    # in tmp/tally: lets in whoever uses it
+alm join <the invite> ../tally2             # in another terminal
 ```
+
+`tmp/tally2` gets the ledger's files, committed as the leader's config, and its own
+`.almanac/`. From then on, `alm sync` in either syncs with the other, and `alm peers` lists the
+members, when each last synced, and what each doesn't have yet. A peer that isn't found by its
+node id alone is reached with a ticket: `alm peers add <ticket>`.
 
 A member that meets another that never heard of it gives it the leader's newer config, which
 names it, so it's accepted without the leader around.
@@ -475,8 +491,8 @@ names it, so it's accepted without the leader around.
 3. The joining peer checks each entry's signature and the rule, then runs the entries through
    the state module itself. It reaches the same state without being sent one.
 
-`replay` rebuilds the state from the log, and `catch-up` applies entries stored but not yet
-applied.
+`replay` rebuilds the state from the log, and `replay --unapplied` applies entries stored but
+not yet applied.
 
 ## Leading ledgers from the admin app
 

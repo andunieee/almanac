@@ -44,11 +44,11 @@ The service is where ledgers start, not where they have to stay. A ledger's **Ta
 tab:
 
 - downloads its files, as `almanac_write::project` lays them out (`ledger.toml`, `rule.cel`,
-  `dictation.toml`, and its programs, as sources or built): the CLI pushes them (`alm push`) to
+  `dictation.toml`, and its programs, as sources or built): the CLI applies them (`alm apply`) to
   found a ledger of the user's own elsewhere, or to change this one as its leader;
 - hands it over to a peer of the user's (a computer at home): it joins with an invite the
   service makes (`alm join <invite>`), is offered the lead, and takes over with the CLI
-  (`alm take-over`, `alm sync`). It keeps the
+  (`alm lead take`, `alm sync`). It keeps the
   same ledger, with all its entries, and its members follow it; the user deletes it from the
   service then, and stops paying for it.
 

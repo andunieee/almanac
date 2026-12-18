@@ -1,884 +1,745 @@
-use anyhow::anyhow;
-use clap::{Parser, Subcommand};
-use mimalloc::MiMalloc;
-use almanac::{ApplyReport, LedgerId, MdbxStore, ModuleHash, Modules, Query, Role, Rule};
+use almanac::{ApplyReport, MdbxStore, Modules, Query, RunEnvironment};
 use almanac_common::report::Params;
 use almanac_common::{
     entry::{EntryId, from_hex, to_hex, values_to_json},
     rmp_json,
 };
-use almanac_node::{Library, net, reports};
+use almanac_node::reports;
 use almanac_write::project;
+use anyhow::anyhow;
+use clap::{Parser, Subcommand, ValueEnum};
+use mimalloc::MiMalloc;
 use std::io::Write;
+use std::path::PathBuf;
 
 mod editable_entry;
+mod files;
+mod here;
+mod peers;
+mod sync;
 mod text_view;
 mod view;
 use crate::editable_entry::EditableEntry;
+use crate::here::{Here, Peer};
+use crate::peers::Peers;
 
 #[global_allocator]
 static GLOBAL: MiMalloc = MiMalloc;
 
+/// Almanac's command line peer, which keeps a ledger in a directory: its programs and config as
+/// files, and this peer's store of it in `.almanac/`.
 #[derive(Parser)]
 #[command(name = "alm")]
-#[command(about = "Almanac's command line peer")]
 struct Cli {
     #[command(subcommand)]
-    command: Commands,
+    command: Command,
 
-    /// where this peer keeps its key and its ledgers
-    #[arg(long, default_value = "./data")]
-    dir: std::path::PathBuf,
-
-    /// the ledger to act on; there's no need to say when there's only one
-    #[arg(long)]
-    ledger: Option<LedgerId>,
-
-    /// a state module (.wasm): founds a ledger running it if there's none yet. As the ledger's
-    /// leader, if the ledger runs another build, runs this one from then on (its state is
-    /// rebuilt with it)
-    #[arg(long)]
-    filename: Option<String>,
-
-    /// what this peer goes by among the others; the host's name if it's not given
-    #[arg(long)]
-    name: Option<String>,
-}
-
-impl Cli {
-    fn name(&self) -> String {
-        self.name.clone().unwrap_or_else(|| {
-            almanac_common::default_name(&gethostname::gethostname().to_string_lossy(), "alm")
-        })
-    }
+    /// run as if in this directory
+    #[arg(short = 'C', global = true, value_name = "DIR")]
+    chdir: Option<PathBuf>,
 }
 
 #[derive(Subcommand)]
-enum Commands {
-    Entry {
-        /// when the event happened, in seconds since the unix epoch (default: now)
+enum Command {
+    /// make a directory (this one, if it's not given) a new ledger's: its programs, which start
+    /// as programs that compile and do little, its config, and git, to keep their history
+    Init {
+        dir: Option<PathBuf>,
+        /// what the ledger's called (default: the directory's name)
         #[arg(long)]
-        when: Option<u64>,
-
-        /// when it happened by, if it isn't known to the second: it happened sometime from
-        /// `when` until this, in seconds since the unix epoch
+        title: Option<String>,
+        /// what this peer goes by among the others (default: the host's name)
         #[arg(long)]
-        until: Option<u64>,
-
-        /// kind of the entry
-        #[arg(long, required = true, short = 'k')]
+        name: Option<String>,
+    },
+    /// become a member of a ledger with an invite its leader made, and have it in a directory
+    /// (this one, if it's not given)
+    Join {
+        invite: almanac_node::Invite,
+        dir: Option<PathBuf>,
+        /// what this peer goes by among the others (default: the host's name)
+        #[arg(long)]
+        name: Option<String>,
+        /// give up after this many seconds
+        #[arg(long, default_value_t = 60)]
+        timeout: u64,
+    },
+    /// the ledger, the files changed since the config they're of, and the peers, with what
+    /// each doesn't have yet
+    Status,
+    /// as the ledger's leader: compile the programs, and make the files its config (founding it,
+    /// the first time), committed
+    Apply {
+        /// the commit's message (default: the version, and the files changed)
+        #[arg(long, short)]
+        message: Option<String>,
+        /// a wasm SDK to compile the programs with instead of the one this embeds (default:
+        /// ALMANAC_WASM_SDK, if it's set)
+        #[arg(long)]
+        sdk: Option<PathBuf>,
+    },
+    /// add an entry: its kind, and its values, like `amount=1250 note=lunch` (JSON, or else
+    /// text)
+    Add {
         kind: String,
-
-        /// key-value pairs for entry data (format: key=value)
-        #[arg(long = "data", short = 'd', value_parser = parse_key_val)]
-        data: Vec<(String, rmpv::Value)>,
+        #[arg(value_parser = parse_value)]
+        values: Vec<(String, rmpv::Value)>,
+        /// when it happened (default: now): a date, a time (`2026-12-18 09:30`), or seconds
+        /// since the unix epoch
+        #[arg(long, value_parser = parse_time)]
+        at: Option<u64>,
+        /// when it happened by, if it isn't known to the second: sometime from `at` until this
+        #[arg(long, value_parser = parse_time)]
+        until: Option<u64>,
     },
-    State {
-        /// optional path like "field.index.field.field"
-        path: Option<String>,
-    },
-    Entries {
-        /// select entries by id
-        #[arg(long)]
-        id: Vec<EntryId>,
-
-        /// select entries that happened since a timestamp (seconds)
-        #[arg(long)]
-        since: Option<u64>,
-
-        /// get the last n entries
-        #[arg(long)]
+    /// the entries, in the order they happened
+    Log {
+        /// the last n
+        #[arg(long, short = 'n')]
         last: Option<usize>,
-
-        /// format: yaml, json or toml
-        #[arg(long, default_value = "yaml")]
-        format: String,
-
-        /// open the entries in a text editor and save the changes; entries removed from the
-        /// list are deleted
-        #[arg(long)]
-        edit: bool,
+        /// those that happened since then
+        #[arg(long, value_parser = parse_time)]
+        since: Option<u64>,
+        /// those that happened before then
+        #[arg(long, value_parser = parse_time)]
+        until: Option<u64>,
+        #[arg(long, value_enum, default_value_t = Format::Yaml)]
+        format: Format,
     },
     /// every version of an entry, oldest first: who made it, and who it came from
-    History { id: EntryId },
-    /// make an older version of an entry (by its key, from `history`) the entry again
+    Show { id: EntryId },
+    /// edit entries in a text editor (those given, or else the last ones): those taken out of
+    /// the list are deleted
+    Edit {
+        id: Vec<EntryId>,
+        #[arg(long, short = 'n', default_value_t = 20)]
+        last: usize,
+        #[arg(long, value_parser = parse_time)]
+        since: Option<u64>,
+        #[arg(long, value_enum, default_value_t = Format::Yaml)]
+        format: Format,
+    },
+    /// delete entries
+    Rm {
+        #[arg(required = true)]
+        id: Vec<EntryId>,
+    },
+    /// make an older version of an entry (by its key, from `show`) the entry again
     Revert { id: EntryId, key: String },
-    /// apply entries that were stored but not applied yet
-    CatchUp,
+    /// the state, or what's under a path in it, like `months.2026-12`, as JSON
+    State { path: Option<String> },
     /// run one of the ledger's views in the terminal (its first, if it's not named): its
     /// elements are printed, and commands read from stdin act on them
     View { name: Option<String> },
-    /// make the file one of the ledger's reports makes, and print it (or save it with
-    /// `--out`); without parameters, say which it takes
+    /// make the file one of the ledger's reports makes, and print it (or save it with `--out`);
+    /// without parameters, say which it takes
     Report {
         name: String,
         /// the parameters' values, like `month=2026-12 format=csv`
         params: Vec<String>,
         /// where to save the file: a directory keeps the report's name for it
         #[arg(long, short)]
-        out: Option<std::path::PathBuf>,
+        out: Option<PathBuf>,
     },
-    /// rebuild the state from scratch by running every entry through the state module again
-    Replay,
-    /// print the ledger's id, which its members sync it by, and this peer's
-    Id,
-    /// print the ledger's config: its leader, members, rule, state module and other modules
-    Config,
-    /// as the ledger's leader: make a module (.wasm) its view called `name`, or take that view
-    /// out if there's no file
-    SetView { name: String, file: Option<String> },
-    /// as the ledger's leader: make a module (.wasm) its report called `name`, or take that
-    /// report out if there's no file
-    SetReport { name: String, file: Option<String> },
-    /// as the ledger's leader: make a module (.wasm) its schema, or take it out if there's no
-    /// file
-    SetSchema { file: Option<String> },
-    /// as the ledger's leader: change the CEL expression that says who may write what
-    Rule { rule: String },
+    /// rebuild the state from scratch, running every entry through the state module again
+    Replay {
+        /// only apply the entries stored but not applied yet
+        #[arg(long)]
+        unapplied: bool,
+    },
     /// as the ledger's leader: print an invite to it, used once, which makes the device that
-    /// uses it a member (this peer's node must run, `alm node`, for it to be used)
+    /// uses it a member while `alm sync` runs here
     Invite,
-    /// sync the ledger with a peer (another device, or a server) that's a member of it, over
-    /// iroh, once
-    Sync {
-        /// the peer's iroh node id, or a ticket
-        #[arg(long)]
-        peer: String,
-        /// give up after this many seconds
-        #[arg(long, default_value_t = 60)]
-        timeout: u64,
+    /// hand the ledger's leadership over
+    Lead {
+        #[command(subcommand)]
+        action: Lead,
     },
-    /// make a directory a new ledger's, to edit and `push`: its programs (state.rs, schema.rs,
-    /// view_<name>.rs and report_<name>.rs, any of which may be .wasm, built elsewhere instead),
-    /// ledger.toml (its name and members), rule.cel (who may write what) and dictation.toml (the
-    /// models the apps take dictation with)
-    Init {
-        dir: std::path::PathBuf,
-        /// what the ledger's called (default: the directory's name)
-        title: Option<String>,
+    /// the peers the ledger is synced with: its members, and those added
+    Peers {
+        #[command(subcommand)]
+        action: Option<PeersAction>,
     },
-    /// write the ledger's programs and config in a directory (new, or empty), as `init` lays
-    /// them out, to edit and `push`
-    Export { dir: std::path::PathBuf },
-    /// make a ledger what a directory (see `init`) says, compiling its sources: found it, if
-    /// its ledger.toml has no id yet (which it then writes there), or else update it, as its
-    /// leader
-    Push {
-        #[arg(default_value = ".")]
-        dir: std::path::PathBuf,
-        /// a wasm SDK to compile the sources with instead of the one this embeds (default:
-        /// ALMANAC_WASM_SDK, if it's set)
-        #[arg(long)]
-        sdk: Option<std::path::PathBuf>,
-    },
-    /// as the ledger's leader: offer a member (by its node id) to lead it, which it does once it
-    /// takes over; with no member, take the offer back
-    OfferLead { key: Option<String> },
-    /// take over the ledger, which its leader offers this peer to lead: this peer leads it from
-    /// then on (sync it with the others for them to know)
-    TakeOver,
-    /// run this peer's node until it's stopped: it finds peers on the local network, connects to
-    /// those given, and keeps the ledgers it holds in sync with every peer that's a member of
-    /// them (an app, among others), joining those they share with it
-    Node {
-        /// a peer to connect to (its iroh node id, or a ticket), as many times as there are
-        #[arg(long)]
-        peer: Vec<String>,
-    },
-    /// become a member of a ledger with an invite its leader made, join it, and sync it, once
-    Join {
-        invite: almanac_node::Invite,
-        /// give up after this many seconds
-        #[arg(long, default_value_t = 60)]
-        timeout: u64,
-    },
+    /// sync the ledger with every peer, until it's stopped: it says when it seems to be in sync
+    /// with those it reaches
+    Sync,
 }
 
-type Lib = Library<MdbxStore>;
-
-/// Opens the library, founding a ledger with `--filename` if there's none yet, and runs the
-/// state module given on the ledger asked for, if this peer leads it.
-fn load(cli: &Cli) -> anyhow::Result<(std::sync::Arc<Lib>, iroh::SecretKey)> {
-    let secret = net::load_or_create_secret(&cli.dir)?;
-    let (library, problems) = Library::open(&cli.dir.join("ledgers"), net::author_of(&secret))?;
-    for problem in problems {
-        writeln!(std::io::stderr(), "{problem}")?;
-    }
-    let wasm = cli.filename.as_ref().map(std::fs::read).transpose()?;
-    // named after the state module's file, e.g. `counter` for `state_counter.wasm`
-    let file_name = || {
-        let name = cli
-            .filename
-            .as_deref()
-            .and_then(|f| std::path::Path::new(f).file_stem())
-            .map(|stem| stem.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        name.strip_prefix("state_").unwrap_or(&name).to_string()
-    };
-    if let Some(wasm) = &wasm
-        && library.list().is_empty()
-        && !matches!(cli.command, Commands::Join { .. })
-    {
-        let ledger = library.found(&file_name(), &cli.name(), wasm.clone())?;
-        writeln!(std::io::stderr(), "founded ledger {}", ledger.id)?;
-    } else if let Some(wasm) = wasm
-        && let Ok(ledger) = pick(cli, &library)
-        && ledger.config().state != ModuleHash::of(&wasm)
-    {
-        anyhow::ensure!(
-            ledger.env().leads(),
-            "the ledger runs another build, which only its leader changes"
-        );
-        print_report(&library.update_state(&ledger.id, wasm)?)?;
-    }
-    Ok((std::sync::Arc::new(library), secret))
+#[derive(Subcommand)]
+enum Lead {
+    /// as its leader: offer a member (by its name, or key) to lead it, which it does once it
+    /// takes over
+    Offer { member: String },
+    /// as its leader: take the offer back
+    Cancel,
+    /// take over the ledger, which its leader offers this peer to lead
+    Take,
 }
 
-/// The ledger asked for, or the only one.
-fn pick(
-    cli: &Cli,
-    library: &Lib,
-) -> anyhow::Result<std::sync::Arc<almanac_node::Ledger<MdbxStore>>> {
-    match cli.ledger {
-        Some(id) => library
-            .get(&id)
-            .ok_or_else(|| anyhow!("there's no ledger {id} here")),
-        None => match library.list().as_slice() {
-            [only] => Ok(only.clone()),
-            [] => Err(anyhow!(
-                "there's no ledger here: give a state module with --filename"
-            )),
-            _ => Err(anyhow!(
-                "there are several ledgers here: pick one with --ledger"
-            )),
-        },
-    }
+#[derive(Subcommand)]
+enum PeersAction {
+    /// reach a peer by a ticket, for one that isn't found by its node id
+    Add { ticket: String },
+    /// forget a peer added (by its key)
+    Rm { key: String },
 }
 
-/// Runs a node until `ledger` (or the first one the peer shares) synced with `peer` (its node
-/// id or ticket), joining it if it isn't here, or `timeout` seconds passed. Other members it
-/// syncs with on the way don't count.
-fn sync_once(
-    library: std::sync::Arc<Lib>,
-    secret: iroh::SecretKey,
-    name: String,
-    peer: String,
-    mut ledger: Option<LedgerId>,
-    timeout: u64,
-) -> anyhow::Result<()> {
-    let options = net::Options {
-        name,
-        mdns: false,
-        ble: false,
-    };
-    let target = net::parse_addr(&peer)?.id;
-    let (node, events) = net::spawn(library.clone(), secret, options);
-    // the version of the ledger's config the peer has, which this one follows first
-    let mut theirs = 0;
-    let ours = |id: &LedgerId| library.get(id).map_or(0, |l| l.config().version);
-    node.cmd_tx
-        .send(net::Cmd::Connect { peer })
-        .map_err(|_| anyhow!("sync node stopped"))?;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout);
-    loop {
-        let left = deadline.saturating_duration_since(std::time::Instant::now());
-        match events.recv_timeout(left) {
-            Ok(net::Event::Synced {
-                peer,
-                ledger: synced,
-                received,
-                sent,
-                report,
-            }) if peer == target && ledger == Some(synced) && ours(&synced) >= theirs => {
-                writeln!(
-                    std::io::stderr(),
-                    "synced {}: {received} in, {sent} out",
-                    synced.short()
-                )?;
-                return print_report(&report);
-            }
-            Ok(net::Event::Catalog { catalog, peer }) if peer == target => {
-                let shared = match ledger {
-                    Some(id) => catalog.ledgers.iter().find(|l| l.id == id),
-                    None => catalog.ledgers.first(),
-                };
-                let Some(shared) = shared else {
-                    // a member that doesn't have it yet joins it from this peer, then syncs it
-                    let joining = ledger
-                        .and_then(|id| library.get(&id))
-                        .is_some_and(|l| l.config().is_member(peer.as_bytes()));
-                    if joining {
-                        writeln!(std::io::stderr(), "waiting for {} to join", catalog.name)?;
-                        continue;
-                    }
-                    return Err(anyhow!("{peer} doesn't share that ledger with this peer"));
-                };
-                writeln!(
-                    std::io::stderr(),
-                    "{} ({peer}) shares {} ({})",
-                    catalog.name,
-                    shared.name,
-                    shared.id
-                )?;
-                ledger = Some(shared.id);
-                theirs = shared.version;
-                let ledger = shared.id;
-                node.cmd_tx.send(net::Cmd::Fetch { peer, ledger }).ok();
-            }
-            Ok(net::Event::Fetched {
-                peer,
-                result: Err(err),
-                ..
-            }) if peer == target => {
-                if !err.contains("here already") {
-                    return Err(anyhow!(err));
-                }
-            }
-            Ok(net::Event::Unreachable { peer, error }) if peer == target => {
-                return Err(anyhow!(error));
-            }
-            Ok(net::Event::Error(err)) => writeln!(std::io::stderr(), "{err}")?,
-            Ok(_) => {}
-            Err(_) => return Err(anyhow!("timed out")),
-        }
-    }
+#[derive(Clone, Copy, ValueEnum)]
+enum Format {
+    Yaml,
+    Json,
+    Toml,
 }
 
-/// Uses `invite`, joins its ledger from its leader, and syncs it once, or gives up after
-/// `timeout` seconds.
-fn join(
-    library: std::sync::Arc<Lib>,
-    secret: iroh::SecretKey,
-    name: String,
-    invite: almanac_node::Invite,
-    timeout: u64,
-) -> anyhow::Result<()> {
-    let options = net::Options {
-        name,
-        mdns: true,
-        ble: false,
-    };
-    let (leader, ledger) = (invite.leader, invite.ledger);
-    let (node, events) = net::spawn(library, secret, options);
-    node.cmd_tx
-        .send(net::Cmd::Join { invite })
-        .map_err(|_| anyhow!("sync node stopped"))?;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout);
-    loop {
-        let left = deadline.saturating_duration_since(std::time::Instant::now());
-        match events.recv_timeout(left) {
-            Ok(net::Event::Fetched {
-                ledger: fetched,
-                result,
-                ..
-            }) if fetched == ledger => {
-                result.map_err(|e| anyhow!(e))?;
-                writeln!(std::io::stderr(), "joined {ledger}")?;
-            }
-            Ok(net::Event::Synced {
-                peer,
-                ledger: synced,
-                received,
-                sent,
-                report,
-            }) if peer == leader && synced == ledger => {
-                writeln!(std::io::stderr(), "synced: {received} in, {sent} out")?;
-                return print_report(&report);
-            }
-            Ok(net::Event::Error(err)) => writeln!(std::io::stderr(), "{err}")?,
-            Ok(_) => {}
-            Err(_) => return Err(anyhow!("timed out")),
-        }
-    }
-}
-
-/// Runs a node until it's stopped, connected to `peers`, saying what it syncs.
-fn run_node(
-    library: std::sync::Arc<Lib>,
-    secret: iroh::SecretKey,
-    name: String,
-    peers: Vec<String>,
-) -> anyhow::Result<()> {
-    let options = net::Options {
-        name,
-        mdns: true,
-        ble: false,
-    };
-    writeln!(std::io::stderr(), "peer {}", secret.public())?;
-    for ledger in library.list() {
-        writeln!(
-            std::io::stderr(),
-            "holding {} ({})",
-            ledger.name(),
-            ledger.id
-        )?;
-    }
-    let (node, events) = net::spawn(library.clone(), secret, options);
-    for peer in peers {
-        node.cmd_tx
-            .send(net::Cmd::Connect { peer })
-            .map_err(|_| anyhow!("the node stopped"))?;
-    }
-    let mut err = std::io::stderr();
-    for event in events {
-        match event {
-            net::Event::Catalog { peer, catalog } => {
-                for ledger in catalog.ledgers.iter().filter(|l| !library.contains(&l.id)) {
-                    let from = &catalog.name;
-                    writeln!(err, "joining {} ({}) from {from}", ledger.name, ledger.id)?;
-                    let ledger = ledger.id;
-                    node.cmd_tx.send(net::Cmd::Fetch { peer, ledger }).ok();
-                }
-            }
-            net::Event::PeerConnected(peer) => writeln!(err, "connected to {peer}")?,
-            net::Event::PeerDisconnected(peer) => writeln!(err, "disconnected from {peer}")?,
-            net::Event::Synced {
-                peer,
-                ledger,
-                received,
-                sent,
-                report,
-            } => {
-                let ledger = ledger.short();
-                writeln!(
-                    err,
-                    "synced {ledger} with {peer}: {received} in, {sent} out"
-                )?;
-                for (id, why) in &report.failed {
-                    writeln!(err, "  entry {id} was rejected: {why}")?;
-                }
-            }
-            net::Event::Followed { peer, ledger, .. } => {
-                writeln!(err, "{} has a new config, from {peer}", ledger.short())?
-            }
-            net::Event::Fetched {
-                peer,
-                ledger,
-                result,
-            } => match result {
-                Ok(()) => writeln!(err, "joined {} from {peer}", ledger.short())?,
-                Err(why) => writeln!(err, "joining {} from {peer}: {why}", ledger.short())?,
-            },
-            net::Event::Unreachable { peer, error } => {
-                writeln!(err, "{peer} is unreachable: {error}")?
-            }
-            net::Event::Error(why) => writeln!(err, "{why}")?,
-            _ => {}
-        }
-    }
-    Ok(())
-}
-
-fn print_report(report: &ApplyReport) -> anyhow::Result<()> {
-    writeln!(std::io::stderr(), "applied {} entries", report.applied)?;
-    for (id, err) in &report.failed {
-        writeln!(std::io::stderr(), "  entry {id} was rejected: {err}")?;
-    }
-    if let Some((id, why)) = &report.halted {
-        writeln!(
-            std::io::stderr(),
-            "  the state module halted right before entry {id}: {why}"
-        )?;
-    }
-    Ok(())
-}
-
-fn parse_key_val(s: &str) -> Result<(String, rmpv::Value), anyhow::Error> {
-    let parts: Vec<&str> = s.splitn(2, '=').collect();
-    if parts.len() != 2 {
-        return Err(anyhow!("invalid key=value format: {}", s));
+impl Format {
+    fn write<T: serde::Serialize>(self, value: &T) -> anyhow::Result<String> {
+        Ok(match self {
+            Format::Yaml => serde_yaml::to_string(value)?,
+            Format::Json => serde_json::to_string_pretty(value)?,
+            Format::Toml => toml::to_string_pretty(value)?,
+        })
     }
 
-    let jval: serde_json::Value = serde_json::from_str(parts[1])?;
-    let mpval = rmp_json::json_value_to_rmp_value(&jval);
-    Ok((parts[0].to_string(), mpval))
+    fn read<T: serde::de::DeserializeOwned>(self, text: &str) -> anyhow::Result<T> {
+        Ok(match self {
+            Format::Yaml => serde_yaml::from_str(text)?,
+            Format::Json => serde_json::from_str(text)?,
+            Format::Toml => toml::from_str(text)?,
+        })
+    }
 }
 
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
-    if let Commands::Init { dir, title } = &cli.command {
-        let title = title.clone().unwrap_or_else(|| {
-            let dir = std::path::absolute(dir).unwrap_or_else(|_| dir.clone());
-            dir.file_name()
-                .map_or("ledger".into(), |n| n.to_string_lossy().into_owned())
-        });
-        project::write_dir(dir, &project::starting(&title))?;
-        writeln!(
-            std::io::stderr(),
-            "{} is a new ledger's, called {title}: edit its files, and `push` it",
-            dir.display()
-        )?;
-        return Ok(());
+    if let Some(dir) = &cli.chdir {
+        std::env::set_current_dir(dir)?;
     }
-    let (library, secret) = load(&cli)?;
-    match &cli.command {
-        Commands::Join { invite, timeout } => {
-            return join(library, secret, cli.name(), invite.clone(), *timeout);
-        }
-        Commands::Invite => {
-            let ledger = pick(&cli, &library)?.id;
-            let nonce = library.invite(&ledger)?;
-            let options = net::Options {
-                name: cli.name(),
-                mdns: false,
-                ble: false,
-            };
-            let (node, _events) = net::spawn(library, secret, options);
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-            let mut invite = node.invite(ledger, nonce);
-            while invite.relay.is_none() && std::time::Instant::now() < deadline {
-                std::thread::sleep(std::time::Duration::from_millis(200));
-                invite = node.invite(ledger, nonce);
-            }
-            println!("{invite}");
-            return Ok(());
-        }
-        Commands::Node { peer } => {
-            return run_node(library, secret, cli.name(), peer.clone());
-        }
-        Commands::Sync { peer, timeout } => {
-            let ledger = pick(&cli, &library)?.id;
-            return sync_once(
-                library,
-                secret,
-                cli.name(),
-                peer.clone(),
-                Some(ledger),
-                *timeout,
-            );
-        }
-        _ => {}
-    }
-    if let Commands::Push { dir, sdk } = &cli.command {
-        let sdk = sdk
-            .clone()
-            .or_else(|| std::env::var_os("ALMANAC_WASM_SDK").map(Into::into))
-            // where the one this embeds is written out, once for every ledger
-            .unwrap_or_else(|| {
-                dirs::cache_dir()
-                    .unwrap_or_else(std::env::temp_dir)
-                    .join("almanac/wasm-sdk")
-            });
-        let files = project::read_dir(dir)?;
-        let runtime = tokio::runtime::Runtime::new()?;
-        let pushed = runtime
-            .block_on(project::push(&library, &cli.name(), &files, &sdk))
-            .map_err(anyhow::Error::msg)?;
-        match pushed {
-            project::Pushed::Founded(id, meta) => {
-                // from now on, it updates it
-                std::fs::write(dir.join(project::LEDGER_FILE), meta)?;
-                writeln!(std::io::stderr(), "founded ledger {id}")?
-            }
-            project::Pushed::Updated(report) => print_report(&report)?,
-            project::Pushed::Unchanged => writeln!(std::io::stderr(), "it's as it says already")?,
-        }
-        return Ok(());
-    }
-    if let Commands::Id = cli.command {
-        writeln!(std::io::stdout(), "peer {}", secret.public())?;
-        if let Ok(ledger) = pick(&cli, &library) {
-            writeln!(std::io::stdout(), "ledger {}", ledger.id)?;
-        }
-        return Ok(());
-    }
-    let ledger = pick(&cli, &library)?;
-    if let Commands::Export { dir } = &cli.command {
-        let (files, missing) = project::export(&ledger);
-        project::write_dir(dir, &files)?;
-        for file in missing {
-            writeln!(
-                std::io::stderr(),
-                "{file} isn't here yet: sync the ledger to have it"
-            )?;
-        }
-        return Ok(());
-    }
-    match cli.command {
-        Commands::Rule { rule } => {
-            Rule::check(&rule).map_err(|e| anyhow!("the rule doesn't compile: {e}"))?;
-            print_report(&library.reconfigure(&ledger.id, |c| c.rule = rule, Modules::new())?)?;
-            return Ok(());
-        }
-        Commands::OfferLead { key } => {
-            let to = match key {
-                Some(key) => Some(*key.parse::<iroh::PublicKey>()?.as_bytes()),
-                None => None,
-            };
-            library.reconfigure(&ledger.id, |c| c.offered_to = to, Modules::new())?;
-            return Ok(());
-        }
-        Commands::TakeOver => {
-            print_report(&library.take_over(&ledger.id)?)?;
-            writeln!(
-                std::io::stderr(),
-                "this peer leads {} now: sync it with the others",
-                ledger.id
-            )?;
-            return Ok(());
-        }
-        Commands::SetView { name, file } => {
-            let wasm = file.map(std::fs::read).transpose()?;
-            library.set_module(&ledger.id, &Role::View(name), wasm)?;
-            return Ok(());
-        }
-        Commands::SetReport { name, file } => {
-            let wasm = file.map(std::fs::read).transpose()?;
-            library.set_module(&ledger.id, &Role::Report(name), wasm)?;
-            return Ok(());
-        }
-        Commands::SetSchema { file } => {
-            let wasm = file.map(std::fs::read).transpose()?;
-            library.set_module(&ledger.id, &Role::Schema, wasm)?;
-            return Ok(());
-        }
-        Commands::Report { name, params, out } => {
-            let host = almanac::ReportHost::new()?;
-            let wanted = reports::params(&host, ledger.clone(), &name)
-                .ok_or_else(|| anyhow!("the ledger has no report called {name}"))??;
-            let mut given = Params::default();
-            for param in &params {
-                let (param, value) = param
-                    .split_once('=')
-                    .ok_or_else(|| anyhow!("say parameters as name=value: {param}"))?;
-                given.set(param, value);
-            }
-            if params.is_empty() && !wanted.is_empty() {
-                let mut stderr = std::io::stderr();
-                writeln!(stderr, "{name} takes:")?;
-                for param in &wanted {
-                    let choices: Vec<&str> =
-                        param.choices.iter().map(|c| c.value.as_str()).collect();
-                    writeln!(
-                        stderr,
-                        "  {}: {}, {:?}{}{}{}",
-                        param.name,
-                        param.shown(),
-                        param.kind,
-                        if param.required { ", required" } else { "" },
-                        param
-                            .default
-                            .as_ref()
-                            .map(|d| format!(", {d} if it's not given"))
-                            .unwrap_or_default(),
-                        if choices.is_empty() {
-                            String::new()
-                        } else {
-                            format!(", one of {}", choices.join(" "))
-                        },
-                    )?;
-                }
-                if !given.missing(&wanted).is_empty() {
-                    return Ok(());
-                }
-            }
-            let file = reports::run(&host, ledger, &name, &given)
-                .ok_or_else(|| anyhow!("the ledger has no report called {name}"))??;
-            writeln!(std::io::stderr(), "{} ({})", file.name, file.content_type)?;
-            match out {
-                Some(out) => {
-                    let out = if out.is_dir() {
-                        out.join(file.safe_name())
-                    } else {
-                        out
-                    };
-                    std::fs::write(&out, &file.body)?;
-                    writeln!(std::io::stderr(), "saved as {}", out.display())?;
-                }
-                None => std::io::stdout().write_all(&file.body)?,
-            }
-            return Ok(());
-        }
-        _ => {}
-    }
-    let mut env = ledger.env();
-
-    match cli.command {
-        Commands::Entry {
-            when,
-            until,
-            kind,
-            data,
+    let command = cli.command;
+    match command {
+        Command::Init { dir, title, name } => return init(dir, title, name),
+        Command::Join {
+            invite,
+            dir,
+            name,
+            timeout,
         } => {
-            let (entry, report) = env.add_with_report(kind, data, when, until)?;
-            writeln!(std::io::stderr(), "added entry:{}", entry.id)?;
-            for (id, err) in &report.failed {
-                writeln!(std::io::stderr(), "  entry {id} is now rejected: {err}")?;
-            }
+            let here = Here::make(&dir.unwrap_or_else(|| ".".into()), name)?;
+            let peer = here.open()?;
+            return sync::join(&here, peer, invite, timeout);
         }
-        Commands::CatchUp => print_report(&env.catch_up()?)?,
-        Commands::View { name } => {
+        _ => {}
+    }
+    let here = Here::find()?;
+    match command {
+        Command::Init { .. } | Command::Join { .. } => unreachable!(),
+        Command::Status => status(&here),
+        Command::Apply { message, sdk } => apply(&here, message, sdk),
+        Command::Sync => sync::sync(&here, here.open()?),
+        Command::Invite => {
+            let invite = sync::invite(&here, here.open()?)?;
+            writeln!(std::io::stdout(), "{invite}")?;
+            Ok(())
+        }
+        Command::Peers { action } => peers(&here, action),
+        Command::Log {
+            last,
+            since,
+            until,
+            format,
+        } => {
+            let ledger = here.open()?.ledger()?;
+            let query = Query::ByTime {
+                since,
+                until,
+                limit: last,
+            };
+            let entries: Vec<EditableEntry> = (ledger.env().entries(query)?.into_iter())
+                .map(Into::into)
+                .collect();
+            write!(std::io::stdout(), "{}", format.write(&entries)?)?;
+            Ok(())
+        }
+        Command::Show { id } => show(&here.open()?, id),
+        Command::State { path } => {
+            let state = here.open()?.ledger()?.env().state_json(path.as_deref().unwrap_or(""))?;
+            writeln!(std::io::stdout(), "{}", serde_json::to_string_pretty(&state)?)?;
+            Ok(())
+        }
+        Command::Report { name, params, out } => report(&here.open()?, name, params, out),
+        command => {
+            let _lock = here.lock()?;
+            let peer = here.open()?;
+            let ledger = peer.ledger()?;
+            let report = match command {
+                Command::Lead { action } => lead(&peer, &ledger, action)?,
+                command => change(&mut ledger.env(), command)?,
+            };
+            print_report(&report)?;
+            files::catch_up(&here, &ledger)
+        }
+    }
+}
+
+/// Does what changes the ledger, with `alm sync` kept from running meanwhile.
+fn change(
+    env: &mut RunEnvironment<MdbxStore>,
+    command: Command,
+) -> anyhow::Result<ApplyReport> {
+    let mut stderr = std::io::stderr();
+    let report = match command {
+        Command::Add {
+            kind,
+            values,
+            at,
+            until,
+        } => {
+            let (entry, report) = env.add_with_report(kind, values, at, until)?;
+            writeln!(stderr, "added entry:{}", entry.id)?;
+            report
+        }
+        Command::Edit {
+            id,
+            last,
+            since,
+            format,
+        } => return edit(env, id, last, since, format),
+        Command::Rm { id } => {
+            let mut report = ApplyReport::default();
+            for id in id {
+                report = env.delete(id)?;
+                writeln!(stderr, "deleted entry:{id}")?;
+            }
+            report
+        }
+        Command::Revert { id, key } => {
+            let key = from_hex(&key).ok_or_else(|| anyhow!("that isn't a version's key"))?;
+            let (entry, report) = env.revert(id, &key)?;
+            writeln!(stderr, "entry:{id} is version {} now", entry.version)?;
+            report
+        }
+        Command::View { name } => {
             let name = name
                 .or_else(|| env.views().into_iter().next())
                 .ok_or_else(|| anyhow!("the ledger has no view"))?;
-            view::run(&mut env, &name)?
+            view::run(env, &name)?;
+            ApplyReport::default()
         }
-        Commands::Id
-        | Commands::Init { .. }
-        | Commands::Export { .. }
-        | Commands::Push { .. }
-        | Commands::Sync { .. }
-        | Commands::Node { .. }
-        | Commands::Join { .. }
-        | Commands::Rule { .. }
-        | Commands::OfferLead { .. }
-        | Commands::TakeOver
-        | Commands::Invite
-        | Commands::SetView { .. }
-        | Commands::SetReport { .. }
-        | Commands::SetSchema { .. }
-        | Commands::Report { .. } => unreachable!(),
-        Commands::History { id } => {
-            let versions: Vec<serde_json::Value> = env
-                .history(id)?
-                .into_iter()
-                .map(|stored| {
-                    let entry = &stored.entry;
-                    serde_json::json!({
-                        "key": to_hex(&entry.version_key()),
-                        "version": entry.version.to_string(),
-                        "published": entry.version.secs(),
-                        "author": entry.author.to_hex(),
-                        "from": stored.from.to_hex(),
-                        "stored_at": stored.stored_at,
-                        "deleted": entry.void,
-                        "kind": entry.kind,
-                        "values": values_to_json(&entry.values),
-                    })
-                })
-                .collect();
-            if versions.is_empty() {
-                return Err(anyhow!("entry {id} not found"));
-            }
-            if let Some(failure) = env.failure(id)? {
-                writeln!(std::io::stderr(), "the state module rejects it: {failure}")?;
-            }
-            writeln!(std::io::stdout(), "{}", serde_yaml::to_string(&versions)?)?;
-        }
-        Commands::Revert { id, key } => {
-            let key = from_hex(&key).ok_or_else(|| anyhow!("invalid version key"))?;
-            let (entry, report) = env.revert(id, &key)?;
-            print_report(&report)?;
+        Command::Replay { unapplied: true } => env.catch_up()?,
+        Command::Replay { unapplied: false } => env.replay()?,
+        _ => unreachable!(),
+    };
+    Ok(report)
+}
+
+fn lead(
+    peer: &Peer,
+    ledger: &almanac_node::Ledger<MdbxStore>,
+    action: Lead,
+) -> anyhow::Result<ApplyReport> {
+    let offer = match action {
+        Lead::Take => {
+            let report = peer.library.take_over(&ledger.id)?;
             writeln!(
                 std::io::stderr(),
-                "entry:{id} is version {} now",
-                entry.version
+                "this peer leads the ledger now: sync it for the others to know"
             )?;
+            return Ok(report);
         }
-        Commands::Replay => print_report(&env.replay()?)?,
-        Commands::Config => {
-            let config = env.config();
-            let key = |k: &[u8; 32]| to_hex(k);
-            let config = serde_json::json!({
-                "ledger": config.ledger.to_hex(),
-                "version": config.version,
-                "name": config.name,
-                "leader": key(&config.leader),
-                "state": config.state.to_hex(),
-                "views": config.views.iter().map(|m| serde_json::json!({
-                    "name": m.name,
-                    "module": m.module.to_hex(),
-                })).collect::<Vec<_>>(),
-                "reports": config.reports.iter().map(|m| serde_json::json!({
-                    "name": m.name,
-                    "module": m.module.to_hex(),
-                })).collect::<Vec<_>>(),
-                "schema": config.schema.map(|m| m.to_hex()),
-                "sources": config.sources.iter().map(|s| &s.file).collect::<Vec<_>>(),
-                "members": config.members.iter().map(|m| serde_json::json!({
-                    "key": key(&m.key),
-                    "name": m.name,
-                })).collect::<Vec<_>>(),
-                "rule": config.rule,
-            });
-            writeln!(std::io::stdout(), "{}", serde_yaml::to_string(&config)?)?;
+        Lead::Cancel => None,
+        Lead::Offer { member } => Some(member_key(&ledger.config().members, &member)?),
+    };
+    peer.library
+        .reconfigure(&ledger.id, |c| c.offered_to = offer, Modules::new())
+}
+
+fn init(dir: Option<PathBuf>, title: Option<String>, name: Option<String>) -> anyhow::Result<()> {
+    let dir = dir.unwrap_or_else(|| ".".into());
+    let title = title.unwrap_or_else(|| {
+        let dir = std::path::absolute(&dir).unwrap_or_else(|_| dir.clone());
+        dir.file_name()
+            .map_or("ledger".into(), |n| n.to_string_lossy().into_owned())
+    });
+    let starting = project::starting(&title);
+    if let Some(file) = starting.keys().find(|file| dir.join(file).exists()) {
+        return Err(anyhow!("{} has a {file} already", dir.display()));
+    }
+    let here = Here::make(&dir, name)?;
+    for (file, contents) in &starting {
+        std::fs::write(here.root.join(file), contents)?;
+    }
+    let key = almanac_node::net::load_or_create_secret(&here.store())?.public();
+    files::commit_new(&here, &starting, &here.name(), key.as_bytes())?;
+    writeln!(
+        std::io::stderr(),
+        "{} is a new ledger's, called {title}: write its programs, and `alm apply` them",
+        dir.display()
+    )?;
+    Ok(())
+}
+
+fn apply(here: &Here, message: Option<String>, sdk: Option<PathBuf>) -> anyhow::Result<()> {
+    let _lock = here.lock()?;
+    let peer = here.open()?;
+    if let Ok(ledger) = peer.ledger()
+        && !files::current(here, &ledger)?
+    {
+        files::record(here, &ledger, true, None)?;
+        return Err(anyhow!(
+            "the files weren't of the ledger's config, v{}: they are now, with what was changed \
+             here merged in; look at them, and apply them again",
+            ledger.config().version
+        ));
+    }
+    let sdk = sdk
+        .or_else(|| std::env::var_os("ALMANAC_WASM_SDK").map(Into::into))
+        // where the one this embeds is written out, once for every ledger
+        .unwrap_or_else(|| {
+            dirs::cache_dir()
+                .unwrap_or_else(std::env::temp_dir)
+                .join("almanac/wasm-sdk")
+        });
+    let dir = project::read_dir(&here.root)?;
+    let runtime = tokio::runtime::Runtime::new()?;
+    let pushed = runtime
+        .block_on(project::push(&peer.library, &here.name(), &dir, &sdk))
+        .map_err(anyhow::Error::msg)?;
+    let mut stderr = std::io::stderr();
+    match pushed {
+        project::Pushed::Founded(id, _) => writeln!(stderr, "founded ledger {id}")?,
+        project::Pushed::Updated(report) => print_report(&report)?,
+        project::Pushed::Unchanged => writeln!(stderr, "the ledger is as the files say already")?,
+    }
+    let ledger = peer.ledger()?;
+    files::record(here, &ledger, false, message.as_deref())
+}
+
+fn status(here: &Here) -> anyhow::Result<()> {
+    let peer = here.open()?;
+    let mut out = std::io::stdout();
+    let me = peer.secret.public();
+    let Ok(ledger) = peer.ledger() else {
+        writeln!(out, "not founded yet: `alm apply` founds it")?;
+        return Ok(());
+    };
+    let config = ledger.config();
+    let named = |key: &[u8; 32]| {
+        let name = (config.members.iter())
+            .find(|m| &m.key == key)
+            .map_or("", |m| m.name.as_str());
+        format!("{name} ({})", &to_hex(key)[..10])
+    };
+    writeln!(out, "{} {}", config.name, ledger.id)?;
+    writeln!(out, "config v{}, led by {}", config.version, named(&config.leader))?;
+    let role = if config.leader == *me.as_bytes() {
+        "its leader"
+    } else {
+        "a member"
+    };
+    writeln!(out, "this peer: {}, {role}", named(me.as_bytes()))?;
+    if let Some(offered) = config.offered_to {
+        writeln!(out, "the lead is offered to {}", named(&offered))?;
+    }
+
+    let working = project::read_dir(&here.root)?;
+    let (applied, missing) = project::export(&ledger);
+    if !files::current(here, &ledger)? {
+        writeln!(out, "the files aren't of v{}: `alm sync` or any change makes them so", config.version)?;
+    }
+    let mut names: Vec<&String> = working.keys().chain(applied.keys()).collect();
+    names.sort();
+    names.dedup();
+    let changed: Vec<String> = (names.into_iter())
+        .filter(|name| !missing.contains(name))
+        .filter_map(|name| match (working.get(name), applied.get(name)) {
+            (Some(a), Some(b)) if a == b => None,
+            (Some(_), Some(_)) => Some(format!("  changed: {name}")),
+            (Some(_), None) => Some(format!("  new:     {name}")),
+            _ => Some(format!("  gone:    {name}")),
+        })
+        .collect();
+    if !changed.is_empty() {
+        writeln!(out, "not applied:")?;
+        for line in changed {
+            writeln!(out, "{line}")?;
         }
-        Commands::State { path } => {
-            let json_value = env.state_json(path.as_deref().unwrap_or(""))?;
-            writeln!(
-                std::io::stdout(),
-                "{}",
-                serde_json::to_string_pretty(&json_value).unwrap()
-            )?;
+    }
+    for file in missing {
+        writeln!(out, "{file} isn't here yet: sync to have it")?;
+    }
+    writeln!(out)?;
+    print_peers(here, &peer)
+}
+
+fn print_peers(here: &Here, peer: &Peer) -> anyhow::Result<()> {
+    let ledger = peer.ledger()?;
+    let me = peer.secret.public();
+    let env = ledger.env();
+    let mine: Vec<u64> = (env.raw_entries(Query::ALL)?.into_iter())
+        .filter(|raw| raw.current.from == env.peer())
+        .map(|raw| raw.current.stored_at)
+        .collect();
+    let mut out = std::io::stdout();
+    let listed = Peers::load(here)?.listed(env.config(), me.as_bytes());
+    if listed.is_empty() {
+        writeln!(out, "no peers: invite some with `alm invite`")?;
+    }
+    for peer in listed {
+        let name = match peer.name.as_str() {
+            "" => String::new(),
+            name => format!("{name} "),
+        };
+        let what = if peer.member { "" } else { ", not a member" };
+        let unsynced = mine.iter().filter(|&&at| peer.synced.is_none_or(|s| at > s)).count();
+        let synced = match peer.synced {
+            Some(at) => format!("synced {}", ago(at)),
+            None => "never synced".into(),
+        };
+        writeln!(
+            out,
+            "{name}{}{what}: {synced}, {} from here it doesn't have",
+            &to_hex(&peer.key)[..10],
+            entries(unsynced),
+        )?;
+    }
+    if here.syncing() {
+        writeln!(out, "`alm sync` is running")?;
+    }
+    Ok(())
+}
+
+fn peers(here: &Here, action: Option<PeersAction>) -> anyhow::Result<()> {
+    let Some(action) = action else {
+        return print_peers(here, &here.open()?);
+    };
+    let _lock = here.lock()?;
+    let mut peers = Peers::load(here)?;
+    match action {
+        PeersAction::Add { ticket } => {
+            let key = almanac_node::net::parse_addr(&ticket)?.id;
+            peers.known(key.as_bytes()).addr = Some(ticket);
         }
-        Commands::Entries {
-            id,
+        PeersAction::Rm { key } => {
+            let before = peers.list.len();
+            peers.list.retain(|k| !k.key.starts_with(key.trim()));
+            anyhow::ensure!(peers.list.len() < before, "there's no peer {key} added");
+        }
+    }
+    peers.save(here)
+}
+
+fn show(peer: &Peer, id: EntryId) -> anyhow::Result<()> {
+    let ledger = peer.ledger()?;
+    let env = ledger.env();
+    let versions: Vec<serde_json::Value> = (env.history(id)?.into_iter())
+        .map(|stored| {
+            let entry = &stored.entry;
+            serde_json::json!({
+                "key": to_hex(&entry.version_key()),
+                "version": entry.version.to_string(),
+                "published": entry.version.secs(),
+                "author": entry.author.to_hex(),
+                "from": stored.from.to_hex(),
+                "stored_at": stored.stored_at,
+                "deleted": entry.void,
+                "kind": entry.kind,
+                "values": values_to_json(&entry.values),
+            })
+        })
+        .collect();
+    if versions.is_empty() {
+        return Err(anyhow!("entry {id} not found"));
+    }
+    if let Some(failure) = env.failure(id)? {
+        writeln!(std::io::stderr(), "the state module rejects it: {failure}")?;
+    }
+    write!(std::io::stdout(), "{}", serde_yaml::to_string(&versions)?)?;
+    Ok(())
+}
+
+fn edit(
+    env: &mut RunEnvironment<MdbxStore>,
+    id: Vec<EntryId>,
+    last: usize,
+    since: Option<u64>,
+    format: Format,
+) -> anyhow::Result<ApplyReport> {
+    let query = if !id.is_empty() {
+        Query::ByIds(id)
+    } else {
+        Query::ByTime {
             since,
-            last,
-            format,
-            edit,
-        } => {
-            let query = if !id.is_empty() {
-                Query::ByIds(id)
-            } else {
-                Query::ByTime {
-                    since,
-                    until: None,
-                    limit: last,
+            until: None,
+            limit: Some(last),
+        }
+    };
+    let entries: Vec<EditableEntry> = env.entries(query)?.into_iter().map(Into::into).collect();
+    let edited: Vec<EditableEntry> = format.read(&edit::edit(format.write(&entries)?)?)?;
+    let mut stderr = std::io::stderr();
+    let mut report = ApplyReport::default();
+    for orig in &entries {
+        let id: EntryId = orig.id.parse()?;
+        match edited.iter().find(|e| e.id == orig.id) {
+            // this equality check ignores the is_atomic field
+            Some(changed) if changed != orig => {
+                let mut changed = changed.clone();
+                changed.is_atomic = orig.is_atomic.clone();
+                let (when, until, kind, values) = changed.to_parts();
+                if when == orig.when {
+                    let edit;
+                    (edit, report) = env.edit(id, until, kind, values)?;
+                    writeln!(stderr, "edited entry:{id}, now version {}", edit.version)?;
+                } else {
+                    // the id says when it happened: another time is another entry
+                    let (replacement, _) = env.add_with_report(kind, values, Some(when), until)?;
+                    report = env.delete(id)?;
+                    writeln!(stderr, "replaced entry:{id} with {}", replacement.id)?;
                 }
-            };
-            let entries = env.entries(query)?;
-
-            // serialize the entries in a format that can be edited as text
-            let editable_entries: Vec<EditableEntry> =
-                entries.into_iter().map(|e| e.into()).collect();
-            let serialized = match format.as_str() {
-                "toml" => toml::to_string_pretty(&editable_entries).map_err(|e| anyhow!(e))?,
-                "yaml" => serde_yaml::to_string(&editable_entries).map_err(|e| anyhow!(e))?,
-                _ => serde_json::to_string_pretty(&editable_entries).map_err(|e| anyhow!(e))?,
-            };
-
-            if !edit {
-                writeln!(std::io::stdout(), "{}", serialized)?;
-                return Ok(());
             }
-
-            // open up an editor so they can be edited, then parse back the edited ones
-            let edited = edit::edit(serialized)?;
-            let edited_entries: Vec<EditableEntry> = match format.as_str() {
-                "toml" => toml::from_str(&edited).map_err(|e| anyhow!(e))?,
-                "yaml" => serde_yaml::from_str(&edited).map_err(|e| anyhow!(e))?,
-                _ => serde_json::from_str(&edited).map_err(|e| anyhow!(e))?,
-            };
-
-            for orig in &editable_entries {
-                let id: EntryId = orig.id.parse()?;
-                match edited_entries.iter().find(|e| e.id == orig.id) {
-                    // this equality check ignores the is_atomic field
-                    Some(changed) if changed != orig => {
-                        let mut changed = changed.clone();
-                        changed.is_atomic = orig.is_atomic.clone();
-                        let (when, until, kind, values) = changed.to_parts();
-                        if when == orig.when {
-                            let (edit, report) = env.edit(id, until, kind, values)?;
-                            print_report(&report)?;
-                            writeln!(
-                                std::io::stderr(),
-                                "edited entry:{id}, now version {}",
-                                edit.version
-                            )?;
-                        } else {
-                            // the id says when it happened: another time is another entry
-                            let (replacement, report) =
-                                env.add_with_report(kind, values, Some(when), until)?;
-                            print_report(&report)?;
-                            print_report(&env.delete(id)?)?;
-                            writeln!(
-                                std::io::stderr(),
-                                "replaced entry:{id} with {}",
-                                replacement.id
-                            )?;
-                        }
-                    }
-                    Some(_) => {}
-                    None => {
-                        print_report(&env.delete(id)?)?;
-                        writeln!(std::io::stderr(), "deleted entry:{id}")?;
-                    }
-                }
+            Some(_) => {}
+            None => {
+                report = env.delete(id)?;
+                writeln!(stderr, "deleted entry:{id}")?;
             }
         }
     }
+    Ok(report)
+}
 
+fn report(
+    peer: &Peer,
+    name: String,
+    params: Vec<String>,
+    out: Option<PathBuf>,
+) -> anyhow::Result<()> {
+    let ledger = peer.ledger()?;
+    let host = almanac::ReportHost::new()?;
+    let wanted = reports::params(&host, ledger.clone(), &name)
+        .ok_or_else(|| anyhow!("the ledger has no report called {name}"))??;
+    let mut given = Params::default();
+    for param in &params {
+        let (param, value) = param
+            .split_once('=')
+            .ok_or_else(|| anyhow!("say parameters as name=value: {param}"))?;
+        given.set(param, value);
+    }
+    let mut stderr = std::io::stderr();
+    if params.is_empty() && !wanted.is_empty() {
+        writeln!(stderr, "{name} takes:")?;
+        for param in &wanted {
+            let choices: Vec<&str> = param.choices.iter().map(|c| c.value.as_str()).collect();
+            writeln!(
+                stderr,
+                "  {}: {}, {:?}{}{}{}",
+                param.name,
+                param.shown(),
+                param.kind,
+                if param.required { ", required" } else { "" },
+                param
+                    .default
+                    .as_ref()
+                    .map(|d| format!(", {d} if it's not given"))
+                    .unwrap_or_default(),
+                if choices.is_empty() {
+                    String::new()
+                } else {
+                    format!(", one of {}", choices.join(" "))
+                },
+            )?;
+        }
+        if !given.missing(&wanted).is_empty() {
+            return Ok(());
+        }
+    }
+    let file = reports::run(&host, ledger, &name, &given)
+        .ok_or_else(|| anyhow!("the ledger has no report called {name}"))??;
+    writeln!(stderr, "{} ({})", file.name, file.content_type)?;
+    match out {
+        Some(out) => {
+            let out = if out.is_dir() {
+                out.join(file.safe_name())
+            } else {
+                out
+            };
+            std::fs::write(&out, &file.body)?;
+            writeln!(stderr, "saved as {}", out.display())?;
+        }
+        None => std::io::stdout().write_all(&file.body)?,
+    }
     Ok(())
+}
+
+/// A member's key, by its name or the start of its key.
+fn member_key(members: &[almanac::Member], member: &str) -> anyhow::Result<[u8; 32]> {
+    let member = member.trim();
+    let found: Vec<&almanac::Member> = (members.iter())
+        .filter(|m| m.name == member || to_hex(&m.key).starts_with(&member.to_lowercase()))
+        .collect();
+    match found.as_slice() {
+        [one] => Ok(one.key),
+        [] => Err(anyhow!("there's no member {member}")),
+        _ => Err(anyhow!("there's more than one member {member}: say its key")),
+    }
+}
+
+pub fn print_report(report: &ApplyReport) -> anyhow::Result<()> {
+    let mut stderr = std::io::stderr();
+    if report.applied > 0 {
+        writeln!(stderr, "applied {}", entries(report.applied))?;
+    }
+    for (id, err) in &report.failed {
+        writeln!(stderr, "  entry {id} is rejected: {err}")?;
+    }
+    if let Some((id, why)) = &report.halted {
+        writeln!(stderr, "  the state module halted right before entry {id}: {why}")?;
+    }
+    Ok(())
+}
+
+fn entries(n: usize) -> String {
+    match n {
+        1 => "1 entry".into(),
+        n => format!("{n} entries"),
+    }
+}
+
+fn ago(secs: u64) -> String {
+    let elapsed = almanac::now_secs().saturating_sub(secs);
+    match elapsed {
+        0..60 => "just now".into(),
+        60..3600 => format!("{}m ago", elapsed / 60),
+        3600..86400 => format!("{}h ago", elapsed / 3600),
+        _ => format!("{}d ago", elapsed / 86400),
+    }
+}
+
+/// `key=value`, the value as JSON, or else as text.
+fn parse_value(s: &str) -> anyhow::Result<(String, rmpv::Value)> {
+    let (key, value) = s
+        .split_once('=')
+        .ok_or_else(|| anyhow!("say values as key=value: {s}"))?;
+    let json = serde_json::from_str(value).unwrap_or_else(|_| serde_json::Value::from(value));
+    Ok((key.to_string(), rmp_json::json_value_to_rmp_value(&json)))
+}
+
+/// Seconds since the unix epoch, or a date or time, here.
+fn parse_time(s: &str) -> anyhow::Result<u64> {
+    use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone};
+    let s = s.trim();
+    if let Ok(secs) = s.parse() {
+        return Ok(secs);
+    }
+    if let Ok(time) = DateTime::parse_from_rfc3339(s) {
+        return Ok(time.timestamp().try_into()?);
+    }
+    let formats = ["%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M"];
+    let naive = (formats.iter())
+        .find_map(|f| NaiveDateTime::parse_from_str(s, f).ok())
+        .or_else(|| {
+            let date = NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()?;
+            date.and_hms_opt(0, 0, 0)
+        })
+        .ok_or_else(|| anyhow!("not a time: {s} (say it as 2026-12-18, 2026-12-18 09:30, or in seconds)"))?;
+    let time = (Local.from_local_datetime(&naive).earliest())
+        .ok_or_else(|| anyhow!("{s} doesn't happen here"))?;
+    Ok(time.timestamp().try_into()?)
 }

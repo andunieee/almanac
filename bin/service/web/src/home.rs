@@ -60,8 +60,8 @@ pub fn Home(ledger: api::Ledger, reload: RwSignal<u32>) -> impl IntoView {
             <h2>"Its files"</h2>
             <p>"Everything the ledger is made of, as a directory: its programs (their sources), "
                 <code>"ledger.toml"</code>" (its name and members), "<code>"rule.cel"</code>
-                " (who may write what) and "<code>"dictation.toml"</code>". Edit them, and push them back with the \
-                Almanac CLI, as the leader: "<code>"alm push"</code>"."</p>
+                " (who may write what) and "<code>"dictation.toml"</code>". Edit them, and apply them with the \
+                Almanac CLI, in their directory, as the leader: "<code>"alm apply"</code>"."</p>
             <a class="button" href=format!("/app/api/ledgers/{id}/export") download="">"Download its files"</a>
         </section>
         <section class="panel">
@@ -109,14 +109,13 @@ pub fn Home(ledger: api::Ledger, reload: RwSignal<u32>) -> impl IntoView {
                 </li>
                 <li>"On it, take the lead, and tell the service:"
                     <pre class="mono">{move || format!(
-                        "alm --ledger {id} take-over\nrig --ledger {id} sync --peer {t}",
+                        "alm lead take\nalm peers add {t}\nalm sync",
                         t = ticket(),
-                        id = ledger.with_value(|l| l.id.clone()),
                     )}</pre>
                 </li>
                 <li>"Once it leads, delete the ledger here, in Settings: it stays on your computer, and on its other \
-                    members' devices. From then on, run "<code>"alm export"</code>" and "<code>"alm push"</code>
-                    " there to change it."</li>
+                    members' devices. From then on, change its files there, and "<code>"alm apply"</code>
+                    " them."</li>
             </ol>
         </section>
     }
