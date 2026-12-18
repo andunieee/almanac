@@ -34,6 +34,10 @@ pub const DEFAULT_RULE: &str = "true";
 /// The [`Config::format`] configs are made in.
 pub const CONFIG_FORMAT: u32 = 6;
 
+/// The oldest [`Config::format`] a lineage may have, before [`Cutoff`]s: such configs judge
+/// versions as the next ones do, and change the rule without one.
+const FIRST_FORMAT: u32 = 5;
+
 /// The log of versions made before `before` (a time, as ids have it: see [`EntryId`]) as the
 /// peer that changed the rule had it, by its fingerprint (see [`crate::sync::fingerprint`]):
 /// every peer's has to come to be it.
@@ -172,7 +176,8 @@ pub struct Config {
     /// the models the apps turn speech into text with, the same way: they use the first
     pub speech: Vec<Account>,
     /// the log that stands since the rule, or the members it sees, last changed: none until
-    /// they do
+    /// they do. Left out when there's none, as configs made before it were.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cutoff: Option<Cutoff>,
 }
 
@@ -508,7 +513,8 @@ pub fn verify_lineage(lineage: &Lineage) -> Result<&Config, InvalidConfig> {
         if config.ledger != ledger || config.seed != seed {
             return Err(InvalidConfig::OtherLedger(config.version));
         }
-        if config.format != CONFIG_FORMAT {
+        let older = before.is_some_and(|b| b.config.format > config.format);
+        if !(FIRST_FORMAT..=CONFIG_FORMAT).contains(&config.format) || older {
             return Err(InvalidConfig::OtherFormat(config.version));
         }
         let (parent, version, by) = match before {
@@ -526,6 +532,7 @@ pub fn verify_lineage(lineage: &Lineage) -> Result<&Config, InvalidConfig> {
         }
         let cutoff_right = match (before, config.cutoff) {
             (None, cutoff) => cutoff.is_none(),
+            _ if config.format < 6 => config.cutoff.is_none(),
             (Some(_), _) if by.judges_alike(config) => config.cutoff == by.cutoff,
             (Some(_), None) => false,
             (Some(_), Some(cutoff)) => by.cutoff.is_none_or(|was| was.before <= cutoff.before),
