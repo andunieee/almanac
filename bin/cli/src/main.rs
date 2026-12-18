@@ -7,7 +7,8 @@ use almanac_common::{
 use almanac_node::reports;
 use almanac_write::project;
 use anyhow::anyhow;
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
+use clap_complete::{Shell, generate};
 use mimalloc::MiMalloc;
 use std::io::Write;
 use std::path::PathBuf;
@@ -160,6 +161,11 @@ enum Command {
     /// sync the ledger with every peer, until it's stopped: it says when it seems to be in sync
     /// with those it reaches
     Sync,
+    /// print a completion script for a shell, to save where it reads them
+    Completions {
+        #[arg(value_enum)]
+        shell: Shell,
+    },
 }
 
 #[derive(Subcommand)]
@@ -203,6 +209,11 @@ fn main() -> anyhow::Result<()> {
     let command = cli.command;
     match command {
         Command::Init { dir, title, name } => return init(dir, title, name),
+        Command::Completions { shell } => {
+            let mut cmd = Cli::command();
+            generate(shell, &mut cmd, "alm", &mut std::io::stdout());
+            return Ok(());
+        }
         Command::Join {
             invite,
             dir,
@@ -217,7 +228,9 @@ fn main() -> anyhow::Result<()> {
     }
     let here = Here::find()?;
     match command {
-        Command::Init { .. } | Command::Join { .. } => unreachable!(),
+        Command::Init { .. } | Command::Join { .. } | Command::Completions { .. } => {
+            unreachable!()
+        }
         Command::Id => {
             let key = almanac_node::net::load_or_create_secret(&here.store())?.public();
             writeln!(std::io::stdout(), "{key} {}", here.name())?;
