@@ -1,7 +1,7 @@
 //! The models peers use (from nostr-relay's relayd): accounts with providers, and the model one
 //! works with ([`Ai`]), and one request with tools, or to turn speech into text. Most providers
 //! speak OpenAI's chat completions, Anthropic speaks its messages API. The admin app keeps its
-//! [`Ai`] in its data, and lends a ledger's members a model for dictation in its config.
+//! [`Ai`] in its data, and lends a ledger's members models for inference and speech in its config.
 
 use std::{sync::Arc, time::Duration};
 

@@ -13,8 +13,8 @@ the state module takes.
 - **state module**: a `.wasm` module that exports `process(entry)` and changes the state through
   host calls (`state_set`, `state_incr`, `state_push`…).
 - **ledger**: a log of entries plus a **config**: its leader, members, state module, the modules
-  that show its state (views, reports, schema), the Rust they were written in, the models its
-  members take dictation with, and a rule saying who may write what.
+  that show its state (views, reports, schema), the Rust they were written in, the models it
+  lends its members' apps (for inference and speech), and a rule saying who may write what.
 
 A ledger's programs are files of Rust, which a model writes as well as anyone: models learn how
 from a skill, [`skills/almanac-programs`](skills/almanac-programs/SKILL.md), which they read
@@ -75,7 +75,8 @@ cd groceries
 `groceries/` has the ledger's programs, which start as programs that compile and do little
 (`state.rs`, its state module; `schema.rs`; a view, `view_main.rs`; a report,
 `report_main.rs`), `ledger.toml` (its name and members), `rule.cel` (who may write what) and
-`dictation.toml` (the models the apps take dictation with). Nothing is founded yet. `alm` keeps
+`providers.toml` (the models it lends the apps: for inference, and for speech). Nothing is
+founded yet. `alm` keeps
 this peer's key and its copy of the ledger in `groceries/.almanac/`, and the files' history with
 git: a repository of its own, unless `groceries/` is in one already.
 
@@ -456,8 +457,9 @@ cargo run -p almanac_app
 The app doesn't found ledgers: it joins this one with an invite (`invite`, as in the next step,
 pasted in its Peers), as a member. Its leader adds views in the app's
 settings, in the ledger's Modules. The app renders the view (with buttons to switch, if there are several) and
-lists the entries with their times ("around 9h"). When the ledger's leader lends a model for
-dictation (see below), the app puts what's said into the view with it.
+lists the entries with their times ("around 9h"). When the ledger's leader lends models for
+inference (see below), the app puts what's said into the view with the first, or the one picked
+in the ledger's card.
 
 For Android, build the APK with `./gradlew assembleDebug` in `bin/app/android`, and copy the
 modules to the device with `adb push <file>.wasm /sdcard/Download/` to pick them there.
@@ -517,8 +519,9 @@ signs a config naming what they compiled to, with their sources, tagged `rust`: 
 the sources with the config, to read, and runs the modules, which sync on their own.
 
 Its Ledger tab has the rest of the config: the members (who join with the invites it makes
-there), the member offered to lead, the rule, and the models the members' apps take dictation
-with, which it lends them from its accounts (their keys go to every member). Its Peers tab has
+there), the member offered to lead, the rule, and the models it lends the members' apps from its
+accounts, for inference and for speech (their keys go to every member). Apps use the first of
+each, and each device may pick another of those for inference. Its Peers tab has
 its key, and joins ledgers with invites other leaders make.
 
 ## Testing

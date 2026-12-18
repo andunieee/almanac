@@ -2,7 +2,7 @@
 //! on a canvas above it, in hypereffect. It reads the ledger with tools, and draws with one too
 //! (`ui`), whose lines are checked against the canvas before they're drawn. What the user does on
 //! the canvas (a button with an action) goes back to the model like a message. The model is the
-//! one the ledger's leader lends for dictation.
+//! one of those the ledger's leader lends for inference that this device uses.
 
 use crate::{AppListener, Ledger};
 use hypereffect::{

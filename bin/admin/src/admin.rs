@@ -3,7 +3,7 @@
 //! files of its programs as they're being written (see [`almanac_write::programs`]), which a
 //! agent edits too, in a conversation, until they're published: compiled, and named in a new
 //! config with their sources. Its own accounts with providers of models are in `ai.json`, and a
-//! ledger's leader lends its members one of them for dictation, in the ledger's config.
+//! ledger's leader lends its members models of them, for inference and speech, in its config.
 //!
 //! Its data is under `DATA_DIR`, or `almanac-admin` in the platform's data directory:
 //! `ledgers/`, `iroh.key`, `ai.json`, and `drafts/<ledger>/`, the files of each ledger's programs
@@ -62,9 +62,9 @@ pub struct LedgerView {
     pub offered_to_me: bool,
     pub rule: String,
     pub members: Vec<MemberView>,
-    /// the models it lends for dictation and speech, if any
-    pub dictation: Option<Lent>,
-    pub speech: Option<Lent>,
+    /// the models it lends for inference and for speech, the first of each the one apps use
+    pub inference: Vec<Lent>,
+    pub speech: Vec<Lent>,
     /// the files of its programs, as they're being written, in their order
     pub files: Vec<FileView>,
     /// a file differs from what's published
@@ -72,6 +72,15 @@ pub struct LedgerView {
     pub chat: ChatView,
     /// what came of publishing last, or of the work publishing does now
     pub publishing: Publishing,
+}
+
+/// What a model a ledger lends is for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Lending {
+    /// asked, to put what's said into a view, say
+    Inference,
+    /// turning speech into text
+    Speech,
 }
 
 /// A model a ledger lends its members, of one of the accounts.
@@ -493,12 +502,8 @@ impl Admin {
             offered_to_me: config.offered_to == Some(me),
             rule: config.rule.clone(),
             members,
-            dictation: config.dictation.as_ref().map(|d| lent(&d.chat)),
-            speech: config
-                .dictation
-                .as_ref()
-                .and_then(|d| d.speech.as_ref())
-                .map(lent),
+            inference: config.inference.iter().map(lent).collect(),
+            speech: config.speech.iter().map(lent).collect(),
             files,
             unpublished,
             chat: ChatView {
@@ -609,27 +614,61 @@ impl Admin {
         Ok(())
     }
 
-    /// Lends the members a model for dictation, `model` of the account `account`, and one for
-    /// speech, or none (an empty account): their keys go to every member, and stay in the
-    /// configs that had them.
-    pub fn set_dictation(
+    /// Lends the members `model` of the account `account` for `what`, after those lent: its key
+    /// goes to every member, and stays in the configs that had it.
+    pub fn lend(&self, id: &str, what: Lending, account: &str, model: &str) -> Result<(), String> {
+        let lent = lock(&self.ai).lent(account, model)?;
+        self.change_lent(id, what, |models| {
+            if models.iter().any(|a| a.id == lent.id && a.model == lent.model) {
+                return Err("It's lent already.".into());
+            }
+            models.push(lent);
+            Ok(())
+        })
+    }
+
+    /// Stops lending the model `index` of those lent for `what`.
+    pub fn stop_lending(&self, id: &str, what: Lending, index: usize) -> Result<(), String> {
+        self.change_lent(id, what, |models| {
+            (index < models.len())
+                .then(|| models.remove(index))
+                .map(|_| ())
+                .ok_or_else(|| "It isn't lent anymore.".into())
+        })
+    }
+
+    /// Makes the model `index` of those lent for `what` the first, which apps use.
+    pub fn lend_first(&self, id: &str, what: Lending, index: usize) -> Result<(), String> {
+        self.change_lent(id, what, |models| {
+            (index < models.len())
+                .then(|| models[..=index].rotate_right(1))
+                .ok_or_else(|| "It isn't lent anymore.".into())
+        })
+    }
+
+    fn change_lent(
         &self,
         id: &str,
-        chat: (&str, &str),
-        speech: (&str, &str),
+        what: Lending,
+        change: impl FnOnce(&mut Vec<Account>) -> Result<(), String>,
     ) -> Result<(), String> {
-        let ai = lock(&self.ai).clone();
-        let lend = |(account, model): (&str, &str)| match account {
-            "" => Ok(None),
-            account => ai.lent(account, model).map(Some),
+        let ledger = self.ledger(id)?;
+        let mut config = ledger.config();
+        let models = match what {
+            Lending::Inference => &mut config.inference,
+            Lending::Speech => &mut config.speech,
         };
-        let dictation = match (lend(chat)?, lend(speech)?) {
-            (Some(chat), speech) => Some(almanac::Dictation { chat, speech }),
-            (None, None) => None,
-            (None, Some(_)) => return Err("Speech is only for dictation: pick its model.".into()),
-        };
-        self.reconfigure(id, |c| c.dictation = dictation, Modules::new())
-            .map(|_| ())
+        change(models)?;
+        let (inference, speech) = (config.inference, config.speech);
+        self.reconfigure(
+            id,
+            |c| {
+                c.inference = inference;
+                c.speech = speech;
+            },
+            Modules::new(),
+        )
+        .map(|_| ())
     }
 
     // programs

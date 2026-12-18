@@ -11,7 +11,7 @@ pub type Lib = Library<MdbxStore>;
 /// Where this peer keeps its key and the ledger, in the ledger's directory.
 pub const STORE: &str = ".almanac";
 
-const IGNORED: [&str; 2] = [".almanac/", "dictation.toml"];
+const IGNORED: &str = ".almanac/";
 
 /// A ledger's directory: its files, and this peer's store of it.
 pub struct Here {
@@ -48,16 +48,14 @@ impl Here {
         }
         let ignore = here.root.join(".gitignore");
         let mut ignored = std::fs::read_to_string(&ignore).unwrap_or_default();
-        for line in IGNORED {
-            if !ignored.lines().any(|l| l.trim() == line) {
-                if !ignored.is_empty() && !ignored.ends_with('\n') {
-                    ignored.push('\n');
-                }
-                ignored.push_str(line);
+        if !ignored.lines().any(|l| l.trim() == IGNORED) {
+            if !ignored.is_empty() && !ignored.ends_with('\n') {
                 ignored.push('\n');
             }
+            ignored.push_str(IGNORED);
+            ignored.push('\n');
+            std::fs::write(ignore, ignored)?;
         }
-        std::fs::write(ignore, ignored)?;
         crate::files::init_git(&here.root)?;
         Ok(here)
     }

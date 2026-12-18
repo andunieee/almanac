@@ -17,7 +17,7 @@ mod store_redb;
 pub use author::{Author, InvalidVersion, verify};
 pub use ids::{LedgerId, ModuleHash, ParseHexError};
 pub use ledger::{
-    CONFIG_FORMAT, Config, DEFAULT_RULE, Dictation, Handover, InvalidConfig, Lineage, Member,
+    CONFIG_FORMAT, Config, DEFAULT_RULE, Handover, InvalidConfig, Lineage, Member,
     Module, Role, Rule, SignedConfig, Source, supersedes, take_over, verify_lineage,
 };
 pub use report::{DEFAULT_REPORT_FUEL, ReportError, ReportHost, ReportModule, ReportSource};

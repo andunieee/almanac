@@ -14,7 +14,8 @@ with `-C <dir>`).
   only become members with invites the user makes (`alm invite`): here they're renamed or taken
   out, never added.
 - `rule.cel`: who may write what, a CEL expression (`true` lets every member write anything).
-- `dictation.toml`: the models the members' apps take dictation with.
+- `providers.toml`: the models the ledger lends the members' apps, `[[inference]]` and
+  `[[speech]]`, each as many times as there are; apps use the first.
 - `.almanac/`: this peer's own (its key, its copy of the ledger). Never change it.
 
 The directory is in git: every config of the ledger is a commit, by the member that leads it.

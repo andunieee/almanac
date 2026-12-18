@@ -2,7 +2,7 @@
 name = "almanac_admin"
 version.workspace = true
 edition.workspace = true
-description = "The desktop app that founds ledgers and leads them: their programs, written with a model, their members and leader, and the models their apps take dictation with"
+description = "The desktop app that founds ledgers and leads them: their programs, written with a model, their members and leader, and the models they lend their apps"
 
 [[bin]]
 name = "almanac-admin"

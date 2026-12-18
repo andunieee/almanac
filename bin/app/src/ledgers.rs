@@ -237,6 +237,27 @@ impl Component for LedgerCard {
                 .join(" · "),
                 p.text_muted,
             ))
+            .maybe(ledger.inference.len() == 1, |el| {
+                el.child(small(format!("Model: {}", ledger.inference[0]), p.text_muted))
+            })
+            .maybe(ledger.inference.len() > 1, |el| {
+                let used = ledger.inference_used.unwrap_or(0) as usize;
+                el.child(
+                    Select::new()
+                        .cursor(CursorIcon::Pointer)
+                        .selected_item(format!("Model: {}", ledger.inference[used]))
+                        .children(ledger.inference.iter().enumerate().map(|(i, lent)| {
+                            let (model, id) = (model.clone(), id.clone());
+                            MenuItem::new()
+                                .selected(i == used)
+                                .on_press(move |_| {
+                                    problem.set(model.choose_inference(&id, i as u32))
+                                })
+                                .child(lent.clone())
+                                .into_element()
+                        })),
+                )
+            })
             .child(code(format!("state module {}", ledger.state), p.text_muted))
             .child(code(format!("rule: {}", ledger.rule), p.text_muted))
             .child(code(

@@ -60,7 +60,7 @@ pub fn Home(ledger: api::Ledger, reload: RwSignal<u32>) -> impl IntoView {
             <h2>"Its files"</h2>
             <p>"Everything the ledger is made of, as a directory: its programs (their sources), "
                 <code>"ledger.toml"</code>" (its name and members), "<code>"rule.cel"</code>
-                " (who may write what) and "<code>"dictation.toml"</code>". Edit them, and apply them with the \
+                " (who may write what) and "<code>"providers.toml"</code>". Edit them, and apply them with the \
                 Almanac CLI, in their directory, as the leader: "<code>"alm apply"</code>"."</p>
             <a class="button" href=format!("/app/api/ledgers/{id}/export") download="">"Download its files"</a>
         </section>

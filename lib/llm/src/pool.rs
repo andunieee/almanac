@@ -1,6 +1,6 @@
 //! A peer's accounts with providers, the models it last used with each, and the model it works
-//! with. The leader of a ledger may lend one with a model to its members for dictation (see
-//! `almanac::Dictation`), which they ask through [`provider`].
+//! with. The leader of a ledger may lend models of them to its members (see
+//! `almanac::Config::inference`), which they ask through [`provider`].
 
 use crate::{Account, Provider, provider_name};
 use serde::{Deserialize, Serialize};

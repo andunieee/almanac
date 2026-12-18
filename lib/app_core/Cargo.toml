@@ -19,7 +19,7 @@ iroh = "1.3"
 qrcode = { version = "0.14", default-features = false }
 almanac = { path = "../core", default-features = false, features = ["backend-redb"] }
 almanac_common = { path = "../common" }
-# the models dictation uses, which ledgers' leaders lend
+# the models dictation and asking use, which ledgers' leaders lend
 almanac_llm = { path = "../llm" }
 almanac_node = { path = "../node" }
 rmpv = { workspace = true }

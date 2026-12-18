@@ -164,6 +164,10 @@ impl Model {
         self.attempt(|a| a.take_over(id.into()))
     }
 
+    pub fn choose_inference(&self, id: &str, index: u32) -> Option<String> {
+        self.attempt(|a| a.choose_inference(id.into(), index))
+    }
+
     pub fn rename_ledger(&self, id: &str, name: &str) -> Option<String> {
         self.attempt(|a| a.rename_ledger(id.into(), name.into()))
     }

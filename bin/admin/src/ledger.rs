@@ -1,12 +1,12 @@
 //! What a ledger's config says besides its programs: its name, its members and leader, the rule
-//! that says who may write what, and the models its members take dictation with. Only the leader
+//! that says who may write what, and the models it lends its members' apps. Only the leader
 //! changes them; a member offered to lead takes over here.
 
 use freya::prelude::*;
 use almanac_app::{theme::use_palette, widgets::*};
 
 use crate::{
-    admin::{LedgerView, MemberView},
+    admin::{LedgerView, Lending, MemberView},
     model::use_model,
     models::ModelPick,
 };
@@ -26,7 +26,8 @@ impl Component for LedgerScreen {
             .child(About(ledger.clone()))
             .child(Members(ledger.clone()))
             .child(Rule(ledger.clone()))
-            .child(Dictation(ledger))
+            .child(Lent(ledger.clone(), Lending::Inference))
+            .child(Lent(ledger, Lending::Speech))
     }
 }
 
@@ -313,80 +314,92 @@ impl Component for Rule {
     }
 }
 
-/// The models the ledger's members take dictation with, which it lends them.
+/// The models the ledger lends its members' apps for one thing, the first the one they use.
 #[derive(PartialEq)]
-struct Dictation(LedgerView);
+struct Lent(LedgerView, Lending);
 
-impl Component for Dictation {
+impl Component for Lent {
     fn render(&self) -> impl IntoElement {
         let p = use_palette();
         let model = use_model();
         let mut problem = use_state(|| None::<String>);
-        let ledger = &self.0;
+        let (ledger, what) = (&self.0, self.1);
         let accounts = model
             .read()
             .as_ref()
             .map(|s| s.ai.accounts.clone())
             .unwrap_or_default();
-        let now = |lent: &Option<crate::admin::Lent>| {
-            lent.as_ref()
-                .map(|l| (l.account.clone(), l.model.clone()))
-                .unwrap_or_default()
+        let (heading, about, lent) = match what {
+            Lending::Inference => (
+                "Inference",
+                "The members' apps ask these models: to put what's said into the ledger's \
+                 views, and about the ledger. They use the first, unless a member picks \
+                 another.",
+                &ledger.inference,
+            ),
+            Lending::Speech => (
+                "Speech",
+                "The members' apps turn what's said into text with the first of these; \
+                 without one, dictation is typed.",
+                &ledger.speech,
+            ),
         };
-        let (chat, speech) = (now(&ledger.dictation), now(&ledger.speech));
-        let set =
-            |which: &'static str| {
-                let (model, id, chat, speech) = (
-                    model.clone(),
-                    ledger.id.clone(),
-                    chat.clone(),
-                    speech.clone(),
-                );
-                EventHandler::new(move |picked: (String, String)| {
-                    let (chat, speech) = match which {
-                        "chat" => (picked, speech.clone()),
-                        _ => (chat.clone(), picked),
-                    };
-                    problem.set(model.attempt(|a| {
-                        a.set_dictation(&id, (&chat.0, &chat.1), (&speech.0, &speech.1))
-                    }));
-                })
-            };
+        let lend = {
+            let (model, id) = (model.clone(), ledger.id.clone());
+            EventHandler::new(move |(account, picked): (String, String)| {
+                problem.set(model.attempt(|a| a.lend(&id, what, &account, &picked)));
+            })
+        };
         card(&p)
-            .child(title("Dictation"))
-            .child(small(
-                "The members' apps put what's said into the ledger's views with a model it \
-                 lends them, and turn speech into text with another, or with the system's \
-                 when there's none. Their keys go to every member, and stay in the configs \
-                 that had them: revoke a key with its provider for members not to have it.",
-                p.text_muted,
-            ))
-            .map(ledger.dictation.as_ref(), |el, lent| {
-                el.child(small(format!("Dictation: {}", lent.label), p.text))
-            })
-            .map(ledger.speech.as_ref(), |el, lent| {
-                el.child(small(format!("Speech: {}", lent.label), p.text))
-            })
+            .child(title(heading))
+            .child(small(about, p.text_muted))
+            .children(lent.iter().enumerate().map(|(i, lent)| {
+                let (first, out) = (model.clone(), model.clone());
+                let (id, id2) = (ledger.id.clone(), ledger.id.clone());
+                rect()
+                    .horizontal()
+                    .width(Size::fill())
+                    .cross_align(Alignment::center())
+                    .spacing(8.)
+                    .child(
+                        label()
+                            .width(Size::flex(1.))
+                            .color(p.text)
+                            .text(if i == 0 {
+                                format!("{} (the first)", lent.label)
+                            } else {
+                                lent.label.clone()
+                            }),
+                    )
+                    .maybe(ledger.leads && i > 0, |el| {
+                        el.child(Btn::new("Make it the first").text().on_press(move |()| {
+                            problem.set(first.attempt(|a| a.lend_first(&id, what, i)))
+                        }))
+                    })
+                    .maybe(ledger.leads, |el| {
+                        el.child(Btn::new("Stop lending").text().on_press(move |()| {
+                            problem.set(out.attempt(|a| a.stop_lending(&id2, what, i)))
+                        }))
+                    })
+                    .into_element()
+            }))
             .maybe(ledger.leads, |el| {
                 el.child(ModelPick {
-                    key: format!("{}/dictation/{}", ledger.id, ledger.version),
-                    account: chat.0.clone(),
-                    model: chat.1.clone(),
-                    accounts: accounts.clone(),
-                    label: "The model that fills the views in",
-                    optional: true,
-                    on_pick: set("chat"),
-                })
-                .child(ModelPick {
-                    key: format!("{}/speech/{}", ledger.id, ledger.version),
-                    account: speech.0.clone(),
-                    model: speech.1.clone(),
+                    key: format!("{}/{what:?}/{}", ledger.id, ledger.version),
+                    account: String::new(),
+                    model: String::new(),
                     accounts,
-                    label: "The model that turns speech into text",
-                    optional: true,
-                    on_pick: set("speech"),
+                    label: "Lend another model",
+                    action: "Lend it",
+                    optional: false,
+                    on_pick: lend,
                 })
             })
+            .child(small(
+                "Their keys go to every member, and stay in the configs that had them: revoke a \
+                 key with its provider for members not to have it.",
+                p.text_muted,
+            ))
             .maybe_child(failure(&p, problem.read().clone()))
     }
 }

@@ -2,7 +2,7 @@
 name = "almanac_llm"
 version.workspace = true
 edition.workspace = true
-description = "The models the server's assistant and the app's dictation use: providers, and one request with tools"
+description = "The models the server's assistant and the apps use: providers, and one request with tools"
 
 [dependencies]
 serde = { workspace = true }

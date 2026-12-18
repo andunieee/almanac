@@ -1,5 +1,5 @@
-//! Accounts with providers of models, as a peer keeps them or a ledger's leader lends one to its
-//! members for dictation (see `almanac_llm` for using them).
+//! Accounts with providers of models, as a peer keeps them or a ledger's leader lends them to its
+//! members, for inference and speech (see `almanac_llm` for using them).
 
 use serde::{Deserialize, Serialize};
 

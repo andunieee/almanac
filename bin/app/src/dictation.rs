@@ -1,7 +1,7 @@
 //! Dictation: the user says (or types) what to put in, and a model puts it into the ledger's
-//! view, filling in its form for them to check, or adding it too. The model is the one the ledger's
-//! leader lends for dictation, and what's said is turned into text by the one it lends for
-//! speech, or else by the system's speech recognition, if it has one.
+//! view, filling in its form for them to check, or adding it too. The model is the one of those the
+//! ledger's leader lends for inference that this device uses, and what's said is turned into text
+//! by the first it lends for speech.
 
 use freya::prelude::*;
 use almanac_app_core::DictateMode;

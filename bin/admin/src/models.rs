@@ -1,5 +1,5 @@
 //! The accounts with providers of models. The agent works with a model of one of them (see
-//! [`crate::chat`]), and a ledger lends one to its members for dictation (see [`crate::ledger`]),
+//! [`crate::chat`]), and a ledger lends models of them to its members (see [`crate::ledger`]),
 //! with [`ModelPick`].
 
 use freya::prelude::*;
@@ -278,6 +278,8 @@ pub struct ModelPick {
     pub model: String,
     pub accounts: Vec<AccountView>,
     pub label: &'static str,
+    /// what its button says
+    pub action: &'static str,
     pub optional: bool,
     pub on_pick: EventHandler<(String, String)>,
 }
@@ -368,7 +370,7 @@ impl Component for ModelPick {
                 })
             })
             .maybe((picked.is_some() || none) && unsaved, |el| {
-                el.child(button_row().child(Btn::new("Use it").on_press(use_it)))
+                el.child(button_row().child(Btn::new(self.action).on_press(use_it)))
             })
     }
 

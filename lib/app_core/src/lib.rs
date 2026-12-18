@@ -51,12 +51,15 @@ pub type Ledger = almanac_node::Ledger<RedbStore>;
 /// The view of a state module the app runs.
 pub type LedgerEngine = Engine<RedbStore>;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     future::Future,
     path::PathBuf,
     sync::{Arc, Mutex, mpsc},
     thread,
 };
+
+/// The models this device picked of those the ledgers lend for inference, in its data.
+const INFERENCE: &str = "inference.json";
 
 /// Something went wrong; the exception's message says what.
 #[derive(Debug, thiserror::Error)]
@@ -113,7 +116,7 @@ pub struct AppView {
     pub tree: ViewTree,
     /// what went wrong lately, if anything
     pub status: String,
-    /// its leader lends a model to take dictation with
+    /// its leader lends a model for inference, to take dictation with
     pub dictation: bool,
     /// and one to turn speech into text
     pub speech: bool,
@@ -154,6 +157,10 @@ pub struct LedgerView {
     pub rule: String,
     /// who syncs it, the leader first
     pub members: Vec<MemberView>,
+    /// the models its leader lends for inference, as `<account> · <model>`
+    pub inference: Vec<String>,
+    /// which of them this device uses
+    pub inference_used: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -458,6 +465,27 @@ impl Shared {
         }
     }
 
+    /// The model of those `ledger` lends for inference this device picked, or else the first.
+    fn inference(&self, ledger: &Ledger) -> Option<almanac_common::ai::Account> {
+        let config = ledger.config();
+        let picked = self.picks().remove(&ledger.id.to_hex());
+        let index = picked
+            .and_then(|(account, model)| {
+                (config.inference.iter()).position(|a| a.id == account && a.model == model)
+            })
+            .unwrap_or(0);
+        config.inference.into_iter().nth(index)
+    }
+
+    /// The models of their inference this device picked, by the ledgers' ids: the account's
+    /// id, and the model.
+    fn picks(&self) -> BTreeMap<String, (String, String)> {
+        std::fs::read(self.data_dir.join(INFERENCE))
+            .ok()
+            .and_then(|json| serde_json::from_slice(&json).ok())
+            .unwrap_or_default()
+    }
+
     fn current_ledger(&self) -> Result<Arc<Ledger>, AppError> {
         self.current()
             .map(|(ledger, _)| ledger)
@@ -689,7 +717,7 @@ impl AlmanacApp {
                         time::label(id.secs(), None)
                     )
                 });
-                let dictation = ledger.config().dictation;
+                let config = ledger.config();
                 AppView {
                     ledger: Some(ledger.name()),
                     ledger_id: Some(ledger.id.to_hex()),
@@ -698,8 +726,8 @@ impl AlmanacApp {
                     halted,
                     tree,
                     status: if own.is_empty() { status } else { own },
-                    speech: dictation.as_ref().is_some_and(|d| d.speech.is_some()),
-                    dictation: dictation.is_some(),
+                    speech: !config.speech.is_empty(),
+                    dictation: !config.inference.is_empty(),
                 }
             }
             None => AppView {
@@ -788,6 +816,23 @@ impl AlmanacApp {
             .set_module(&id, &role, wasm)
             .map_err(|e| failed(format!("Couldn't run it: {e:#}")))?;
         self.shared.changed_config(&id);
+        Ok(())
+    }
+
+    /// Has this device use the model `index` of those `ledger` lends for inference.
+    pub fn choose_inference(&self, ledger: String, index: u32) -> Result<(), AppError> {
+        let ledger = self.ledger(&ledger)?;
+        let config = ledger.config();
+        let account = (config.inference.get(index as usize))
+            .ok_or_else(|| failed("The ledger doesn't lend that model anymore."))?;
+        let mut picks = self.shared.picks();
+        picks.insert(ledger.id.to_hex(), (account.id.clone(), account.model.clone()));
+        let path = self.shared.data_dir.join(INFERENCE);
+        let json = serde_json::to_vec(&picks).map_err(|e| failed(e.to_string()))?;
+        std::fs::write(&path, json).map_err(|e| failed(e.to_string()))?;
+        // a conversation goes on with the model it started with
+        lock(&self.shared.ask).take_if(|ask| ask.ledger().id == ledger.id);
+        self.shared.listener.changed();
         Ok(())
     }
 
@@ -1225,7 +1270,7 @@ impl AlmanacApp {
         let model = self
             .shared
             .current_ledger()
-            .is_ok_and(|ledger| ledger.config().dictation.is_some());
+            .is_ok_and(|ledger| !ledger.config().inference.is_empty());
         match self.asking() {
             Some(ask) => AskView {
                 model,
@@ -1248,10 +1293,8 @@ impl AlmanacApp {
             Some(ask) => ask,
             None => {
                 let ledger = self.shared.current_ledger()?;
-                let provider = ledger
-                    .config()
-                    .dictation
-                    .map(|d| almanac_llm::pool::provider(&d.chat, &d.chat.model))
+                let provider = (self.shared.inference(&ledger))
+                    .map(|a| almanac_llm::pool::provider(&a, &a.model))
                     .ok_or_else(|| failed("This ledger's leader lends no model to ask."))?;
                 let ask = ask::Ask::start(
                     ledger,
@@ -1297,10 +1340,8 @@ impl AlmanacApp {
             let (ledger, engine) = shared
                 .current()
                 .ok_or_else(|| failed("There's no ledger."))?;
-            let provider = ledger
-                .config()
-                .dictation
-                .map(|d| almanac_llm::pool::provider(&d.chat, &d.chat.model))
+            let provider = (shared.inference(&ledger))
+                .map(|a| almanac_llm::pool::provider(&a, &a.model))
                 .ok_or_else(|| failed("This ledger's leader lends no model for dictation."))?;
             Ok((said, provider, engine, ledger.name()))
         })();
@@ -1329,7 +1370,7 @@ impl AlmanacApp {
         let shared = self.shared.clone();
         let provider = shared
             .current()
-            .and_then(|(ledger, _)| ledger.config().dictation?.speech)
+            .and_then(|(ledger, _)| ledger.config().speech.into_iter().next())
             .map(|speech| almanac_llm::pool::provider(&speech, &speech.model))
             .ok_or_else(|| failed("This ledger's leader lends no model for speech."));
         async move {
@@ -1554,6 +1595,10 @@ impl AlmanacApp {
             .map(called)
             .unwrap_or_default();
         let offered_to = members.iter().find(|m| m.offered).map(called);
+        let used = self.shared.inference(ledger);
+        let inference_used = (config.inference.iter())
+            .position(|a| used.as_ref().is_some_and(|u| u.id == a.id && u.model == a.model))
+            .map(|i| i as u32);
         LedgerView {
             id: ledger.id.to_hex(),
             short: ledger.id.short(),
@@ -1572,6 +1617,10 @@ impl AlmanacApp {
             offered_to_me: config.offered_to == Some(*me.as_bytes()),
             rule: config.rule.clone(),
             members,
+            inference: (config.inference.iter())
+                .map(|a| format!("{} · {}", almanac_llm::pool::label(a), a.model))
+                .collect(),
+            inference_used,
         }
     }
 

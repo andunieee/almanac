@@ -5,7 +5,7 @@
 //! schema), who the members are (only they sync the ledger) and what they're called, and the rule
 //! that says who may write what. Every peer enforces the rule on every version, so they all reach
 //! the same state from the same log. It also names the sources the modules were written in, for
-//! the members to read, and the models the apps take dictation with.
+//! the members to read, and the providers of models it lends the members' apps.
 //!
 //! A ledger keeps only its latest config, signed by its leader, and what proves who that is: its
 //! [`Lineage`]. The founder leads first (the ledger's id is made from its key), and leadership
@@ -26,7 +26,7 @@ pub const DEFAULT_RULE: &str = "true";
 
 /// The [`Config::format`] configs are made in: a ledger keeps its latest config and the handovers
 /// of its leadership, not every config it had.
-pub const CONFIG_FORMAT: u32 = 2;
+pub const CONFIG_FORMAT: u32 = 3;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Member {
@@ -63,17 +63,6 @@ pub struct Source {
     pub language: String,
     /// its text, which is fetched from any member that has it, as modules are
     pub text: ModuleHash,
-}
-
-/// The models the apps take dictation with, which the leader lends the members: their keys go
-/// to every member.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Dictation {
-    /// what puts what's said into a view, with the account's `model`
-    pub chat: Account,
-    /// what turns what's said into text, with the account's `model`; without one, dictation is
-    /// only typed
-    pub speech: Option<Account>,
 }
 
 /// Which of a config's modules besides its state module: a view or a report, by name, or its
@@ -126,9 +115,13 @@ pub struct Config {
     pub offered_to: Option<[u8; 32]>,
     /// the sources of its modules, as they were written, one file each
     pub sources: Vec<Source>,
-    /// the models the apps take dictation with, if they do. Their keys go to every member, who
-    /// may keep them: a key a member shouldn't have anymore is to be revoked with its provider.
-    pub dictation: Option<Dictation>,
+    /// the models the members' apps ask (to put what's said into a view, say), each of an
+    /// account with its provider: the first, unless a member picks another. Their keys go to
+    /// every member, who may keep them: a key a member shouldn't have anymore is to be revoked
+    /// with its provider.
+    pub inference: Vec<Account>,
+    /// the models the apps turn speech into text with, the same way: they use the first
+    pub speech: Vec<Account>,
 }
 
 impl Config {
@@ -152,7 +145,8 @@ impl Config {
             rule: DEFAULT_RULE.into(),
             offered_to: None,
             sources: Vec::new(),
-            dictation: None,
+            inference: Vec::new(),
+            speech: Vec::new(),
         }
     }
 
@@ -238,10 +232,14 @@ impl Config {
                 return Err(format!("there are two sources called {}", source.file));
             }
         }
-        if let Some(dictation) = &self.dictation {
-            for account in std::iter::once(&dictation.chat).chain(&dictation.speech) {
+        for (what, accounts) in [("inference", &self.inference), ("speech", &self.speech)] {
+            for (i, account) in accounts.iter().enumerate() {
                 if account.base_url.trim().is_empty() || account.model.trim().is_empty() {
-                    return Err("a dictation model has no address or no model".into());
+                    return Err(format!("a model for {what} has no address or no model"));
+                }
+                let same = |a: &&Account| a.id == account.id && a.model == account.model;
+                if accounts[..i].iter().any(|a| same(&a)) {
+                    return Err(format!("{} is twice a model for {what}", account.model));
                 }
             }
         }
@@ -625,7 +623,7 @@ mod tests {
     }
 
     #[test]
-    fn configs_keep_sources_and_dictation() {
+    fn configs_keep_sources_and_models() {
         let a = Author::from_secret([1; 32]);
         let account = Account {
             id: "k1".into(),
@@ -642,10 +640,7 @@ mod tests {
             text: ModuleHash::of(b"state_app!(apply);"),
         };
         let lineage = next(&founded(&a), &a, |c| {
-            c.dictation = Some(Dictation {
-                chat: account,
-                speech: None,
-            });
+            c.inference.push(account);
             c.sources.push(source.clone());
         });
         // stored and sent as it's encoded, and read back the same

@@ -5,7 +5,7 @@
 //!   invites, so it only names, or leaves out, those that are), and once it's founded (or
 //!   exported), its `id`, and the version, leader and lead offer of its config, which only say;
 //! - `rule.cel`: the CEL expression that says who may write what (see [`almanac::Rule`]);
-//! - `dictation.toml`: the models of providers the apps take dictation with, if they do;
+//! - `providers.toml`: the models of providers it lends the apps, for inference and speech;
 //! - its programs, by file name (see [`Program`]): `state`, `schema`, `view_<name>` and
 //!   `report_<name>`, each either `.rs`, its source, compiled when it's pushed, or `.wasm`, built
 //!   elsewhere.
@@ -18,7 +18,7 @@ use crate::{
     programs::{self, Files, Program},
 };
 use almanac::{
-    ApplyReport, Config, DEFAULT_RULE, Dictation, LedgerId, Member, ModuleHash, Modules, Rule,
+    ApplyReport, Config, DEFAULT_RULE, LedgerId, Member, ModuleHash, Modules, Rule,
 };
 use almanac_common::{
     ai::{Account, Wire},
@@ -33,7 +33,7 @@ pub type Dir = BTreeMap<String, Vec<u8>>;
 
 pub const LEDGER_FILE: &str = "ledger.toml";
 pub const RULE_FILE: &str = "rule.cel";
-pub const DICTATION_FILE: &str = "dictation.toml";
+pub const PROVIDERS_FILE: &str = "providers.toml";
 
 const LEDGER_HEADER: &str = "\
 # The ledger this directory is of. `alm apply` founds it the first time, and writes its id here;
@@ -42,18 +42,22 @@ const LEDGER_HEADER: &str = "\
 # leader and offer only say what the ledger's config is: changing them changes nothing.
 ";
 
-const DICTATION_TEMPLATE: &str = "\
-# The models the apps take dictation with, from accounts with their providers. Their keys go to
-# every member of the ledger, who may keep them. Leave this file without tables for none.
+const PROVIDERS_HEADER: &str = "\
+# The models the ledger lends its members' apps, from accounts with their providers. Their keys go
+# to every member, who may keep them. Each kind may have several: the apps use the first, and a
+# member may pick another of `inference`.
+";
+
+const PROVIDERS_EXAMPLE: &str = "\
 #
-# [chat]                        # puts what's said into a view
+# [[inference]]                 # asked to put what's said into a view, and about the ledger
 # provider = \"openai\"
 # base_url = \"https://api.openai.com/v1\"
 # wire = \"openai\"               # or \"anthropic\"
 # api_key = \"...\"
 # model = \"...\"
 #
-# [speech]                      # turns what's said into text; without it, dictation is typed
+# [[speech]]                    # turns what's said into text; without one, dictation is typed
 # provider = \"openai\"
 # base_url = \"https://api.openai.com/v1\"
 # wire = \"openai\"
@@ -86,12 +90,13 @@ struct MemberFile {
     name: String,
 }
 
-/// What `dictation.toml` says.
-#[derive(Serialize, Deserialize)]
-struct DictationFile {
-    chat: AccountFile,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    speech: Option<AccountFile>,
+/// What `providers.toml` says.
+#[derive(Default, Serialize, Deserialize)]
+struct ProvidersFile {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    inference: Vec<AccountFile>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    speech: Vec<AccountFile>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -140,7 +145,8 @@ impl AccountFile {
 struct Project {
     meta: Meta,
     rule: String,
-    dictation: Option<Dictation>,
+    inference: Vec<Account>,
+    speech: Vec<Account>,
     /// the programs' sources
     files: Files,
     /// the programs built elsewhere, by the file their source would have
@@ -148,7 +154,7 @@ struct Project {
 }
 
 /// The files of a new ledger called `name`: its programs from templates, the default rule, and
-/// no dictation.
+/// no providers.
 pub fn starting(name: &str) -> Dir {
     let mut dir: Dir = (programs::starting_files().into_iter())
         .map(|(file, text)| (file, text.into_bytes()))
@@ -159,7 +165,7 @@ pub fn starting(name: &str) -> Dir {
     };
     dir.insert(LEDGER_FILE.into(), meta_file(&meta));
     dir.insert(RULE_FILE.into(), format!("{DEFAULT_RULE}\n").into_bytes());
-    dir.insert(DICTATION_FILE.into(), DICTATION_TEMPLATE.into());
+    dir.insert(PROVIDERS_FILE.into(), providers_file(&[], &[]));
     dir
 }
 
@@ -208,19 +214,8 @@ pub fn export<S: LedgerStore>(ledger: &Ledger<S>) -> (Dir, Vec<String>) {
     dir.insert(LEDGER_FILE.into(), meta_file(&meta));
     let rule = format!("{}\n", config.rule.trim_end());
     dir.insert(RULE_FILE.into(), rule.into_bytes());
-    let dictation = match &config.dictation {
-        Some(dictation) => {
-            let file = DictationFile {
-                chat: AccountFile::of(&dictation.chat),
-                speech: dictation.speech.as_ref().map(AccountFile::of),
-            };
-            toml::to_string_pretty(&file)
-                .unwrap_or_default()
-                .into_bytes()
-        }
-        None => DICTATION_TEMPLATE.into(),
-    };
-    dir.insert(DICTATION_FILE.into(), dictation);
+    let providers = providers_file(&config.inference, &config.speech);
+    dir.insert(PROVIDERS_FILE.into(), providers);
     (dir, missing)
 }
 
@@ -280,7 +275,8 @@ pub async fn push<S: LedgerStore>(
                 c.schema = published.schema;
                 c.sources = published.sources;
                 c.rule = project.rule.clone();
-                c.dictation = project.dictation.clone();
+                c.inference = project.inference.clone();
+                c.speech = project.speech.clone();
                 c.members = founded;
             })
             .map_err(fail)?;
@@ -308,7 +304,8 @@ pub async fn push<S: LedgerStore>(
     };
     next.name = project.meta.name.trim().to_string();
     next.rule = project.rule.clone();
-    next.dictation = project.dictation.clone();
+    next.inference = project.inference.clone();
+    next.speech = project.speech.clone();
     next.members = members(&project.meta, &next)?;
     if next == config {
         return Ok(Pushed::Unchanged);
@@ -368,21 +365,10 @@ fn read(dir: &Dir) -> Result<Project, String> {
     }
     let rule = text(RULE_FILE)?.map_or(DEFAULT_RULE.to_string(), |r| r.trim().to_string());
     Rule::check(&rule).map_err(|e| format!("{RULE_FILE} doesn't compile: {e}"))?;
-    let dictation = match text(DICTATION_FILE)? {
-        None => None,
-        Some(text) => {
-            let wrong = |e: toml::de::Error| format!("{DICTATION_FILE} isn't as it should be: {e}");
-            let table: toml::Table = toml::from_str(&text).map_err(wrong)?;
-            if table.is_empty() {
-                None
-            } else {
-                let file: DictationFile = table.try_into().map_err(wrong)?;
-                Some(Dictation {
-                    chat: file.chat.account(),
-                    speech: file.speech.map(AccountFile::account),
-                })
-            }
-        }
+    let providers: ProvidersFile = match text(PROVIDERS_FILE)? {
+        None => ProvidersFile::default(),
+        Some(text) => toml::from_str(&text)
+            .map_err(|e| format!("{PROVIDERS_FILE} isn't as it should be: {e}"))?,
     };
     let (mut files, mut prebuilt) = (Files::new(), BTreeMap::new());
     for (name, bytes) in dir {
@@ -398,10 +384,23 @@ fn read(dir: &Dir) -> Result<Project, String> {
     Ok(Project {
         meta,
         rule,
-        dictation,
+        inference: providers.inference.into_iter().map(AccountFile::account).collect(),
+        speech: providers.speech.into_iter().map(AccountFile::account).collect(),
         files,
         prebuilt,
     })
+}
+
+fn providers_file(inference: &[Account], speech: &[Account]) -> Vec<u8> {
+    if inference.is_empty() && speech.is_empty() {
+        return format!("{PROVIDERS_HEADER}{PROVIDERS_EXAMPLE}").into_bytes();
+    }
+    let file = ProvidersFile {
+        inference: inference.iter().map(AccountFile::of).collect(),
+        speech: speech.iter().map(AccountFile::of).collect(),
+    };
+    let toml = toml::to_string_pretty(&file).unwrap_or_default();
+    format!("{PROVIDERS_HEADER}\n{toml}").into_bytes()
 }
 
 fn meta_file(meta: &Meta) -> Vec<u8> {
@@ -421,7 +420,7 @@ pub fn version(dir: &Dir) -> Option<u64> {
 
 /// Whether a file is one of those a ledger's directory is made of.
 pub fn is_ours(name: &str) -> bool {
-    [LEDGER_FILE, RULE_FILE, DICTATION_FILE].contains(&name)
+    [LEDGER_FILE, RULE_FILE, PROVIDERS_FILE].contains(&name)
         || name.ends_with(".rs")
         || name.ends_with(".wasm")
 }

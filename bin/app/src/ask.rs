@@ -1,6 +1,6 @@
 //! Asking a model about the selected ledger, as the server's `ask` view did: it reads the ledger,
 //! answers in a chat and draws on a canvas above it, which can ask it again with its buttons.
-//! The model is the one the ledger's leader lends for dictation.
+//! The model is the one of those the ledger's leader lends for inference that this device uses.
 
 use freya::prelude::*;
 use almanac_app_core::Speaker;
@@ -26,8 +26,8 @@ impl Component for AskScreen {
         let ask = &snapshot.ask;
         if !ask.model && ask.chat.is_empty() {
             return rect().width(Size::fill()).child(small(
-                "Asking needs a model, and this ledger's leader lends none: it's the one they \
-                 lend for dictation, in the admin app.",
+                "Asking needs a model, and this ledger's leader lends none: they lend models \
+                 for inference in the admin app.",
                 p.text_muted,
             ));
         }
