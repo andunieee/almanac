@@ -23,7 +23,11 @@ use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::Path,
     str::FromStr,
-    sync::{Arc, Mutex, mpsc},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
     thread,
     time::Duration,
 };
@@ -64,6 +68,8 @@ const ADVERT_NAME_LEN: usize = 40;
 /// Almanac's from before the protocols' last change, or another app on iroh. Not this node's to
 /// fix, so it isn't reported.
 const NO_PROTOCOL: u8 = 120;
+/// How long a dial by id alone waits for local discovery before falling back to the internet.
+const LOCAL_DISCOVERY_WAIT: Duration = Duration::from_secs(2);
 
 /// A ledger a node offers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -440,10 +446,25 @@ struct Node<H: Host> {
     syncing: Arc<Mutex<HashSet<(PublicKey, LedgerId)>>>,
     /// the peers on the local network
     around: Arc<Mutex<HashMap<PublicKey, Around>>>,
+    /// dials in progress, so a peer is dialed once and a direct address can replace an
+    /// attempt by id alone
+    dialing: Dialing,
+    /// whether local discovery can find peers before a dial by id alone
+    mdns: bool,
     /// what this node goes by
     name: Arc<Mutex<String>>,
     events: mpsc::Sender<Event>,
 }
+
+type Dialing = Arc<Mutex<HashMap<PublicKey, DialingPeer>>>;
+
+struct DialingPeer {
+    seq: u64,
+    addr: EndpointAddr,
+    task: tokio::task::AbortHandle,
+}
+
+static NEXT_DIAL: AtomicU64 = AtomicU64::new(1);
 
 impl<H: Host> Clone for Node<H> {
     fn clone(&self) -> Self {
@@ -454,6 +475,8 @@ impl<H: Host> Clone for Node<H> {
             peers: self.peers.clone(),
             syncing: self.syncing.clone(),
             around: self.around.clone(),
+            dialing: self.dialing.clone(),
+            mdns: self.mdns,
             name: self.name.clone(),
             events: self.events.clone(),
         }
@@ -494,6 +517,9 @@ impl<H: Host> Node<H> {
     /// Registers a connection, answers what the peer asks on it, and syncs what's shared.
     async fn serve(self, conn: Connection) {
         let peer = conn.remote_id();
+        if let Some(dial) = lock(&self.dialing).remove(&peer) {
+            dial.task.abort();
+        }
         if !self.host.accept(&peer) {
             conn.close(1u32.into(), b"blocked");
             return;
@@ -857,7 +883,8 @@ impl<H: Host> Node<H> {
                 }
                 // serving the new connection syncs what's shared
                 None if peer.keep => {
-                    tokio::spawn(self.clone().dial(self.addr_of(id)));
+                    let addr = self.addr_of(id);
+                    self.clone().start_dial(addr);
                 }
                 None => {}
             }
@@ -914,19 +941,116 @@ impl<H: Host> Node<H> {
                 }
             }
             for key in dial {
-                tokio::spawn(node.clone().dial(node.addr_of(key)));
+                let addr = node.addr_of(key);
+                node.clone().start_dial(addr);
             }
         })
     }
 
-    async fn dial(self, addr: EndpointAddr) {
+    /// Starts dialing `addr`, unless an attempt with as much addressing is already under way.
+    /// A fuller address (say, one learned locally) replaces and cancels the older attempt.
+    fn start_dial(self, addr: EndpointAddr) {
         let peer = addr.id;
+        if lock(&self.connections).contains_key(&peer) {
+            return;
+        }
+        let mut dialing = lock(&self.dialing);
+        if let Some(current) = dialing.get(&peer)
+            && (current.addr == addr || (addr.is_empty() && !current.addr.is_empty()))
+        {
+            return;
+        }
+        if let Some(current) = dialing.remove(&peer) {
+            current.task.abort();
+        }
+        let seq = NEXT_DIAL.fetch_add(1, Ordering::Relaxed);
+        let dialed = addr.clone();
+        let node = self.clone();
+        let task = tokio::spawn(async move {
+            node.dial(addr, seq).await;
+        });
+        dialing.insert(
+            peer,
+            DialingPeer {
+                seq,
+                addr: dialed,
+                task: task.abort_handle(),
+            },
+        );
+    }
+
+    async fn dial(self, addr: EndpointAddr, seq: u64) {
+        let addr = self.wait_for_local(addr).await;
+        let peer = addr.id;
+        let current = lock(&self.dialing)
+            .get(&peer)
+            .is_some_and(|d| d.seq == seq);
+        if !current || lock(&self.connections).contains_key(&peer) {
+            self.finish_dial(peer, seq);
+            return;
+        }
         match self.endpoint.connect(addr, ALPN).await {
-            Ok(conn) => self.serve(conn).await,
-            Err(err) => self.emit(Event::Unreachable {
-                peer,
-                error: unreachable(&err),
-            }),
+            Ok(conn) => {
+                let current = {
+                    let mut dialing = lock(&self.dialing);
+                    if dialing.get(&peer).is_some_and(|d| d.seq == seq) {
+                        dialing.remove(&peer);
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if !current || lock(&self.connections).contains_key(&peer) {
+                    conn.close(0u32.into(), b"replaced");
+                    return;
+                }
+                self.serve(conn).await;
+            }
+            Err(err) => {
+                let current = lock(&self.dialing)
+                    .get(&peer)
+                    .is_some_and(|d| d.seq == seq);
+                self.finish_dial(peer, seq);
+                if current && !lock(&self.connections).contains_key(&peer) {
+                    self.emit(Event::Unreachable {
+                        peer,
+                        error: unreachable(&err),
+                    });
+                }
+            }
+        }
+    }
+
+    fn finish_dial(&self, peer: PublicKey, seq: u64) {
+        let mut dialing = lock(&self.dialing);
+        if dialing.get(&peer).is_some_and(|d| d.seq == seq) {
+            dialing.remove(&peer);
+        }
+    }
+
+    /// A dial by id alone prefers local addresses: give local discovery a chance to find the
+    /// peer before falling back to the internet.
+    async fn wait_for_local(&self, addr: EndpointAddr) -> EndpointAddr {
+        if !self.mdns || !addr.is_empty() {
+            return addr;
+        }
+        let peer = addr.id;
+        let deadline = tokio::time::Instant::now() + LOCAL_DISCOVERY_WAIT;
+        loop {
+            let found = lock(&self.around)
+                .get(&peer)
+                .map(|around| around.addr.clone())
+                .or_else(|| lock(&self.peers).get(&peer).and_then(|p| p.addr.clone()));
+            if let Some(found) = found
+                && !found.is_empty()
+            {
+                return found;
+            }
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                return addr;
+            }
+            tokio::time::sleep((deadline - now).min(Duration::from_millis(50))).await;
         }
     }
 
@@ -956,7 +1080,7 @@ impl<H: Host> Node<H> {
         let existing = lock(&self.connections).get(&id).cloned();
         match existing {
             Some(conn) => self.refresh(conn).await,
-            None => self.dial(addr).await,
+            None => self.start_dial(addr),
         }
     }
 
@@ -1002,6 +1126,9 @@ impl<H: Host> Node<H> {
 
     fn disconnect(&self, peer: PublicKey) {
         lock(&self.peers).remove(&peer);
+        if let Some(dial) = lock(&self.dialing).remove(&peer) {
+            dial.task.abort();
+        }
         if let Some(conn) = lock(&self.connections).remove(&peer) {
             conn.close(0u32.into(), b"forgotten");
             self.emit(Event::PeerDisconnected(peer));
@@ -1103,9 +1230,13 @@ impl<H: Host> Node<H> {
         mdns: bool,
     ) {
         // dialing it later can go straight to its local addresses
-        if let Some(known) = lock(&self.peers).get_mut(&peer) {
-            known.addr = Some(addr.clone());
-        }
+        let kept = match lock(&self.peers).get_mut(&peer) {
+            Some(known) => {
+                known.addr = Some(addr.clone());
+                known.keep
+            }
+            None => false,
+        };
         {
             let mut around = lock(&self.around);
             let entry = around.entry(peer).or_insert(Around {
@@ -1114,7 +1245,7 @@ impl<H: Host> Node<H> {
                 greeted: None,
                 addr: addr.clone(),
             });
-            entry.addr = addr;
+            entry.addr = addr.clone();
             if mdns {
                 entry.mdns = true;
             } else {
@@ -1127,6 +1258,9 @@ impl<H: Host> Node<H> {
             name,
             ledgers,
         });
+        if kept && !lock(&self.connections).contains_key(&peer) {
+            self.clone().start_dial(addr);
+        }
         if mdns {
             tokio::spawn(self.clone().greet(peer));
         }
@@ -1431,6 +1565,8 @@ async fn run<H: Host>(
         peers: Arc::default(),
         syncing: Arc::default(),
         around: Arc::default(),
+        dialing: Arc::default(),
+        mdns: options.mdns,
         name: Arc::new(Mutex::new(options.name.trim().to_string())),
         events,
     };
@@ -1447,7 +1583,6 @@ async fn run<H: Host>(
         });
     }
     node.advertise().await;
-    node.keep_members().await;
     if options.mdns
         && let Err(err) = watch_mdns(&node)
     {
@@ -1456,6 +1591,7 @@ async fn run<H: Host>(
     if let Some(ble) = ble {
         watch_ble(&node, ble);
     }
+    node.keep_members().await;
 
     // the first tick would fire right away, racing the commands sent on startup
     let first = tokio::time::Instant::now() + RESYNC_INTERVAL;
@@ -1567,6 +1703,8 @@ mod tests {
             peers: Arc::default(),
             syncing: Arc::default(),
             around: Arc::default(),
+            dialing: Arc::default(),
+            mdns: false,
             name: Arc::new(Mutex::new("Node".into())),
             events,
         };
