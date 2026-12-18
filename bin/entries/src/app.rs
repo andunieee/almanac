@@ -139,6 +139,8 @@ struct FilterBox {
     /// The entry last changed here, shown even if the filter would hide it, so it doesn't
     /// vanish as it's saved.
     kept: Option<EntryId>,
+    /// The row selected when the filter hid it, selected again once the filter shows it.
+    hidden: Option<Place>,
     focus_pending: bool,
     has_focus: bool,
 }
@@ -491,7 +493,7 @@ impl App {
 
     /// Shows the entries the filter lets through, keeping the cursor where it was.
     fn show_matching(&mut self, at: Option<Place>) {
-        let unselected = !self.has_cursor();
+        let unselected = at.is_none();
         let (filter, kept) = (&self.filter.parsed, self.filter.kept);
         self.shown = (self.rows.iter().enumerate())
             .filter(|(_, r)| Some(r.id) == kept || filter.matches(&r.entry))
@@ -539,11 +541,12 @@ impl App {
     }
 
     fn set_filter(&mut self) {
-        let at = self.cursor_place();
+        let at = self.cursor_place().or(self.filter.hidden);
         self.filter.parsed = Filter::parse(&self.filter.query);
         self.filter.kept = None;
         self.anchor = None;
         self.show_matching(at);
+        self.filter.hidden = at.filter(|_| self.cursor_place() != at);
         // an edit is of the row under the cursor, which is another one now
         if self.cursor_place() != at {
             self.edit = None;

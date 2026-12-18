@@ -196,16 +196,18 @@ async fn users_make_ledgers_reach_them_and_pay_for_them() {
     assert_eq!(form["kinds"][0]["name"], "expense");
 
     // the source is kept, and copying the state module makes another ledger running it
-    let (status, source) = service
+    let (status, programs) = service
         .call(
             &ana,
             "GET",
-            &format!("/app/api/ledgers/{id}/modules/state/source"),
+            &format!("/app/api/ledgers/{id}/programs"),
             None,
         )
         .await;
     assert_eq!(status, StatusCode::OK);
-    assert!(source.as_str().unwrap().contains("Shared expenses"));
+    let files = programs["files"].as_array().unwrap();
+    let state = files.iter().find(|f| f["name"] == "state.rs").unwrap();
+    assert!(state["text"].as_str().unwrap().contains("Shared expenses"));
     let (status, copy) = service
         .call(
             &ana,

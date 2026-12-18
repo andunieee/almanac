@@ -36,7 +36,10 @@ impl Component for JoinScreen {
         };
         let typed = {
             let mut join = join.clone();
-            move |()| join(invite.peek().clone())
+            move |()| {
+                let code = invite.peek().clone();
+                join(code)
+            }
         };
         let paste = move |()| {
             let mut join = join.clone();

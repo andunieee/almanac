@@ -179,7 +179,7 @@ fn counts_through_rust() {
     wait_for(&mut test, "Score (open)", false);
     snapshot(&mut test, "ledgers");
     assert!(shows(&test, "Update state module…"));
-    assert!(shows(&test, "This device (Big desk) leads it."));
+    assert!(shows(&test, "Led by Big desk. This device is one of its leaders."));
     assert!(shows(&test, "No other members."));
     // the rule, members taken out and new ledgers are the admin app's
     assert!(!shows(&test, "Rule") && !shows(&test, "New ledger…"));
