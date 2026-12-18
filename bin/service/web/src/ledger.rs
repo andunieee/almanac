@@ -435,7 +435,7 @@ fn Settings(ledger: api::Ledger, reload: RwSignal<u32>) -> impl IntoView {
                     <legend>"Members"</legend>
                     <p class="muted small">"Peers that hold the ledger and may write to it: the Almanac apps, other servers. Add one by its node id, which the app shows."</p>
                     {move || members.get().into_iter().enumerate().map(|(n, m)| {
-                        let leader = m.key == ledger.leader;
+                        let leader = m.role == "leader";
                         view! {
                             <div class="row">
                                 <input class="mono grow" placeholder="node id" prop:value=m.key.clone() disabled=leader
@@ -443,14 +443,14 @@ fn Settings(ledger: api::Ledger, reload: RwSignal<u32>) -> impl IntoView {
                                 <input placeholder="name" prop:value=m.name.clone()
                                     on:change=move |e| members.update(|ms| ms[n].name = event_target_value(&e))/>
                                 {if leader {
-                                    view! { <span class="muted small">"this service, which leads it"</span> }.into_any()
+                                    view! { <span class="muted small">"a leader"</span> }.into_any()
                                 } else {
                                     view! { <button type="button" class="plain danger" on:click=move |_| members.update(|ms| { ms.remove(n); })>"Remove"</button> }.into_any()
                                 }}
                             </div>
                         }
                     }).collect_view()}
-                    <button type="button" class="plain" on:click=move |_| members.update(|ms| ms.push(api::Member { key: String::new(), name: String::new() }))>"+ member"</button>
+                    <button type="button" class="plain" on:click=move |_| members.update(|ms| ms.push(api::Member { key: String::new(), name: String::new(), role: "member".into() }))>"+ member"</button>
                 </fieldset>
                 {move || note.get().map(|n| view! { <p class="success">{n}</p> })}
                 <Problem error=error/>

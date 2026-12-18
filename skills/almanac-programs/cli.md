@@ -10,8 +10,10 @@ with `-C <dir>`).
 - `state.rs`, `schema.rs`, `view_<name>.rs`, `report_<name>.rs`: the programs, as the other files
   of this skill say. Any of them may be a `.wasm` built elsewhere instead.
 - `ledger.toml`: the ledger's name, its id once it's founded (leave it as it is), and its
-  members, by their keys (node ids, in hex): `members = [{ key = "…", name = "phone" }]`. Devices
-  only become members with invites the user makes (`alm invite`): here they're renamed or taken
+  members, by their keys (node ids, in hex), with their roles:
+  `members = [{ key = "…", name = "phone", role = "member" }]` (`leader` changes anything, `admin`
+  only takes out and invites members). Devices only become members with invites the user makes
+  (`alm invite`): here they're renamed, given roles or taken
   out, never added.
 - `rule.cel`: who may write what, a CEL expression (`true` lets every member write anything).
 - `providers.toml`: the models the ledger lends the members' apps, `[[inference]]` and
@@ -25,7 +27,7 @@ Don't commit the ledger's files yourself; `alm apply` does.
 
 `alm apply` compiles every program, saying what rustc says of those that don't compile, and makes
 the ledger what the directory says: it founds it the first time (writing its id in
-`ledger.toml`), and updates it after, as its leader, committing the files (`-m` gives the
+`ledger.toml`), and updates it after, as one of its leaders, committing the files (`-m` gives the
 message). `alm status` says which files aren't applied yet. It compiles with the SDK it embeds, which
 the Rust that built `alm` built: if it says rustc changed since, ask the user to install `alm`
 again.

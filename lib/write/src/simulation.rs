@@ -16,7 +16,8 @@ use hypereffect::client::{Client, ResolvedTree};
 use hypereffect::component::{AttrType, Component};
 use hypereffect::{Map, RendererMessage, Value};
 use almanac::{
-    ApplyReport, Author, Config, LedgerId, Lineage, Member, ModuleHash, Modules, OverlayStore,
+    ApplyReport, Author, Config, LedgerId, Lineage, Member, MemberRole, ModuleHash, Modules,
+    OverlayStore,
     Query, ReportSource, Row, RunEnvironment, ViewOutput, ViewSession,
 };
 use almanac_common::{
@@ -93,6 +94,7 @@ fn configured(programs: &Programs) -> (Config, Modules) {
         Member {
             key: [0; 32],
             name: String::new(),
+            role: MemberRole::Leader,
         },
         "Simulation",
         state,
@@ -126,17 +128,15 @@ impl Simulation {
             Member {
                 key: author.public(),
                 name: String::new(),
+                role: MemberRole::Leader,
             },
             "Simulation",
             config.state,
         );
-        (config.ledger, config.seed, config.leader, config.members) =
-            (first.ledger, first.seed, first.leader, first.members);
+        (config.ledger, config.seed, config.signer, config.members) =
+            (first.ledger, first.seed, first.signer, first.members);
         let ledger = config.ledger;
-        let lineage = Lineage {
-            handovers: Vec::new(),
-            config: author.sign_config(config),
-        };
+        let lineage = Lineage::founded(author.sign_config(config));
         let mut env = RunEnvironment::<OverlayStore>::join(
             std::path::Path::new(""),
             &modules,
@@ -218,6 +218,7 @@ impl Simulation {
         config.members.push(Member {
             key: author.public(),
             name: "simulation".into(),
+            role: MemberRole::Member,
         });
         let (programs_config, modules) = configured(programs);
         config.state = state;

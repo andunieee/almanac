@@ -156,12 +156,12 @@ impl Model {
         self.attempt(|a| a.set_module(id.into(), role, wasm))
     }
 
-    pub fn hand_over(&self, id: &str, peer: &str) -> Option<String> {
-        self.attempt(|a| a.hand_over(id.into(), peer.into()))
+    pub fn set_role(&self, id: &str, peer: &str, role: &str) -> Option<String> {
+        self.attempt(|a| a.set_role(id.into(), peer.into(), role.into()))
     }
 
-    pub fn take_over(&self, id: &str) -> Option<String> {
-        self.attempt(|a| a.take_over(id.into()))
+    pub fn remove_member(&self, id: &str, peer: &str) -> Option<String> {
+        self.attempt(|a| a.remove_member(id.into(), peer.into()))
     }
 
     pub fn choose_inference(&self, id: &str, index: u32) -> Option<String> {

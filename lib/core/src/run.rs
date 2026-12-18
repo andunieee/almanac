@@ -48,8 +48,7 @@ const META_FAILED: &[u8] = b"failed:";
 const META_HALTED: &[u8] = b"halted";
 /// the newest id made or seen here, which the clock that makes ids starts from
 const META_CLOCK: &[u8] = b"clock";
-/// the ledger's [`Lineage`], messagepack: its config, and the handovers that prove it's its
-/// leader's
+/// the ledger's [`Lineage`], messagepack: every config it had
 const META_LINEAGE: &[u8] = b"lineage";
 /// the version of the config the state was built under, which is rebuilt under another
 const META_BUILT: &[u8] = b"built";
@@ -83,7 +82,7 @@ pub struct RunEnvironment<S: Store + 'static> {
     pub(crate) views: Vec<(String, Compiled)>,
     /// what describes its entries
     pub(crate) schema: Option<Compiled>,
-    /// the ledger's config in effect, and what proves it's its leader's
+    /// every config the ledger had, the last in effect
     lineage: Lineage,
     /// its rule
     rule: Rule,
@@ -972,8 +971,8 @@ impl<S: Store + 'static> RunEnvironment<S> {
         Self::start_with(db, modules, author, lineage, DEFAULT_MAX_SNAPSHOTS)
     }
 
-    /// Puts a ledger in a new store in `db_path`: `lineage` is its config and the handovers
-    /// that prove it (its first config alone, to found it, or what a member had, to join it),
+    /// Puts a ledger in a new store in `db_path`: `lineage` is every config it had (its first
+    /// alone, to found it, or what a member had, to join it),
     /// and `modules` the state module its config names.
     pub fn join(
         db_path: &std::path::Path,
@@ -1004,13 +1003,10 @@ impl<S: Store + 'static> RunEnvironment<S> {
         author: Author,
         config: Config,
     ) -> Result<Self, RunError> {
-        let lineage = Lineage {
-            handovers: Vec::new(),
-            config: SignedConfig {
-                config,
-                signature: [0; 64],
-            },
-        };
+        let lineage = Lineage::founded(SignedConfig {
+            config,
+            signature: [0; 64],
+        });
         Self::start_with(db, modules, author, lineage, SIMULATED_SNAPSHOTS)
     }
 
@@ -1018,7 +1014,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
     /// state module before opening it; `None` if there's no ledger there.
     pub fn config_in(db_path: &std::path::Path) -> Result<Option<Config>, RunError> {
         let db = S::open(db_path).map_err(RunError::Store)?;
-        Ok(stored_lineage(&db)?.map(|l| l.config.config))
+        Ok(stored_lineage(&db)?.map(|l| l.config().clone()))
     }
 
     fn start_with(
@@ -1028,7 +1024,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
         lineage: Lineage,
         max_snapshots: usize,
     ) -> Result<Self, RunError> {
-        let config = &lineage.config.config;
+        let config = lineage.config();
         let mut wasm_config = wasmtime::Config::new();
         wasm_config.consume_fuel(true);
         let engine = Engine::new(&wasm_config).map_err(RunError::Wasm)?;
@@ -1114,71 +1110,56 @@ impl<S: Store + 'static> RunEnvironment<S> {
 
     /// The ledger's config in effect.
     pub fn config(&self) -> &Config {
-        &self.lineage.config.config
+        self.lineage.config()
     }
 
-    /// The ledger's config, and the handovers of its leadership, which prove it's its leader's.
+    /// Every config the ledger had, which prove the one in effect is its leaders'.
     pub fn lineage(&self) -> &Lineage {
         &self.lineage
     }
 
-    /// Whether this device leads the ledger.
+    /// Whether this device is one of the ledger's leaders.
     pub fn leads(&self) -> bool {
-        self.config().leader == self.author.public()
+        self.config().leads(&self.author.public())
     }
 
-    /// Changes the ledger's config, as its leader, with `change`; `modules` has the WASM of
-    /// the state module it names if it isn't here yet. Rebuilds the state under it.
+    /// The role this device has in the ledger, if it's a member.
+    pub fn role(&self) -> Option<ledger::MemberRole> {
+        self.config().role_of(&self.author.public())
+    }
+
+    /// Changes the ledger's config with `change`, as one of its leaders (or an admin, adding and
+    /// taking out members); `modules` has the WASM of the state module it names if it isn't here
+    /// yet. Rebuilds the state under it.
     pub fn reconfigure(
         &mut self,
         change: impl FnOnce(&mut Config),
         modules: &Modules,
     ) -> Result<ApplyReport, RunError> {
-        if !self.leads() {
-            return Err(RunError::Rejected(
-                "only the ledger's leader changes its config".into(),
-            ));
-        }
-        let mut config = self.config().clone();
+        let before = self.config();
+        let mut config = before.clone();
         change(&mut config);
-        if config.leader != self.config().leader {
-            return Err(RunError::Rejected(
-                "nobody is made the leader: offer it to a member, who takes it over".into(),
-            ));
-        }
-        config.version = self.config().version + 1;
+        config.version = before.version + 1;
+        config.parent = Some(self.lineage.latest().hash());
+        config.signer = self.author.public();
+        config.made = ledger::now_millis().max(before.made + 1);
         config.format = ledger::CONFIG_FORMAT;
         config.name = config.name.trim().to_string();
+        if !before.allows(&config.signer, &config) {
+            return Err(RunError::Rejected(match self.role() {
+                Some(ledger::MemberRole::Admin) => {
+                    "an admin only adds and takes out members".into()
+                }
+                _ => "only the ledger's leaders change its config".into(),
+            }));
+        }
         config.check().map_err(RunError::Rejected)?;
-        let lineage = Lineage {
-            handovers: self.lineage.handovers.clone(),
-            config: self.author.sign_config(config),
-        };
+        let lineage = self.lineage.then(self.author.sign_config(config));
         Ok(self.follow(lineage, modules)?.unwrap_or_default())
     }
 
-    /// Whether the leader offers this device to lead the ledger.
-    pub fn offered(&self) -> bool {
-        self.config().offered_to == Some(self.author.public())
-    }
-
-    /// Takes over the ledger, as the member its leader offers to lead: this device leads it
-    /// from then on, and signs its configs.
-    pub fn take_over(&mut self) -> Result<ApplyReport, RunError> {
-        let config = ledger::take_over(self.config(), &self.author.public()).ok_or_else(|| {
-            RunError::Rejected("the leader doesn't offer this device to lead".into())
-        })?;
-        let mut handovers = self.lineage.handovers.clone();
-        handovers.push(self.author.take(self.lineage.config.clone()));
-        let lineage = Lineage {
-            handovers,
-            config: self.author.sign_config(config),
-        };
-        Ok(self.follow(lineage, &Modules::new())?.unwrap_or_default())
-    }
-
-    /// Follows the ledger's newer config, as a peer handed it: `lineage` must go on from the
-    /// one here (see [`ledger::supersedes`]), and `modules` have the WASM of the modules its
+    /// Follows the ledger's newer config, as a peer handed it: `lineage` must be the one to keep
+    /// (see [`ledger::supersedes`]), and `modules` have the WASM of the modules its
     /// config names that aren't compiled here yet. Rebuilds the state under it, unless it builds
     /// it as the one before did (see [`Config::same_state`]). Returns `None` if it isn't newer.
     pub fn follow(
@@ -1189,7 +1170,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
         if !ledger::supersedes(&self.lineage, &lineage)? {
             return Ok(None);
         }
-        let config = &lineage.config.config;
+        let config = lineage.config();
         let compiled: Vec<&Compiled> = std::iter::once(&self.state)
             .chain(self.views.iter().map(|(_, view)| view))
             .chain(&self.schema)
@@ -2297,7 +2278,7 @@ mod tests {
     }
 
     fn signed(mut entry: Entry, by: &Author) -> Entry {
-        by.sign(&mut entry, &ledger().config.config.ledger);
+        by.sign(&mut entry, &ledger().config().ledger);
         entry
     }
 
@@ -2372,14 +2353,12 @@ mod tests {
             crate::Member {
                 key: founder.public(),
                 name: String::new(),
+                role: crate::MemberRole::Leader,
             },
             "Other",
             ModuleHash::of(COUNTER_WAT.as_bytes()),
         );
-        let lineage = Lineage {
-            handovers: Vec::new(),
-            config: founder.sign_config(first),
-        };
+        let lineage = Lineage::founded(founder.sign_config(first));
         let founded = RunEnvironment::<MemStore>::join(
             std::path::Path::new(""),
             &modules(&[COUNTER_WAT]),

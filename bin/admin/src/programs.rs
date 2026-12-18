@@ -360,8 +360,8 @@ impl Component for Files {
             .maybe(!ledger.leads, |el| {
                 el.child(small(
                     format!(
-                        "{} leads this ledger: only it changes its programs.",
-                        ledger.leader
+                        "Only its leaders change its programs: {}.",
+                        ledger.leaders.join(", ")
                     ),
                     p.text_muted,
                 ))

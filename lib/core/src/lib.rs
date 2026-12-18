@@ -17,8 +17,8 @@ mod store_redb;
 pub use author::{Author, InvalidVersion, verify};
 pub use ids::{LedgerId, ModuleHash, ParseHexError};
 pub use ledger::{
-    CONFIG_FORMAT, Config, DEFAULT_RULE, Handover, InvalidConfig, Lineage, Member,
-    Module, Role, Rule, SignedConfig, Source, supersedes, take_over, verify_lineage,
+    CONFIG_FORMAT, Config, DEFAULT_RULE, InvalidConfig, Lineage, Member, MemberRole, Module,
+    Role, Rule, SignedConfig, Source, now_millis, supersedes, verify_lineage,
 };
 pub use report::{DEFAULT_REPORT_FUEL, ReportError, ReportHost, ReportModule, ReportSource};
 pub use run::{
@@ -65,16 +65,14 @@ pub mod testing {
                 Member {
                     key: founder.public(),
                     name: String::new(),
+                    role: crate::MemberRole::Leader,
                 },
                 "Test",
                 ModuleHash::of(wasm),
             )
         };
         change(&mut config);
-        Lineage {
-            handovers: Vec::new(),
-            config: founder.sign_config(config),
-        }
+        Lineage::founded(founder.sign_config(config))
     }
 
     /// A tiny state module for tests: on every entry it increments `c` and sets `last` to the size

@@ -1,6 +1,6 @@
 //! What a ledger's config says besides its programs: its name, its members and leader, the rule
-//! that says who may write what, and the models it lends its members' apps. Only the leader
-//! changes them; a member offered to lead takes over here.
+//! that says who may write what, and the models it lends its members' apps. Only its leaders
+//! change them, and its admins who's a member.
 
 use freya::prelude::*;
 use almanac_app::{theme::use_palette, widgets::*};
@@ -48,10 +48,6 @@ impl Component for About {
             let (model, id) = (model.clone(), id.clone());
             move |()| problem.set(model.attempt(|a| a.rename(&id, &name.peek())))
         };
-        let take_over = {
-            let (model, id) = (model.clone(), id.clone());
-            move |()| problem.set(model.attempt(|a| a.take_over(&id)))
-        };
         let remove = {
             let (model, id) = (model.clone(), id.clone());
             move |()| problem.set(model.attempt(|a| a.remove(&id)))
@@ -59,23 +55,17 @@ impl Component for About {
         card(&p)
             .child(title(ledger.name.clone()))
             .child(small(
-                if ledger.leads {
-                    "This device leads it.".to_string()
-                } else {
-                    format!("Led by {}.", ledger.leader)
-                },
+                format!(
+                    "Led by {}.{}",
+                    ledger.leaders.join(", "),
+                    match ledger.role.as_str() {
+                        "leader" => " This device is one of its leaders.",
+                        "admin" => " This device is an admin of it: it invites and takes out members.",
+                        _ => "",
+                    }
+                ),
                 p.text_muted,
             ))
-            .maybe(ledger.offered_to_me, |el| {
-                el.child(
-                    button_row()
-                        .child(small(
-                            format!("{} offers this device to lead it.", ledger.leader),
-                            p.text,
-                        ))
-                        .child(Btn::new("Take over").on_press(take_over)),
-                )
-            })
             .child(code(
                 format!("{} · config {}", ledger.id, ledger.version),
                 p.text_muted,
@@ -116,7 +106,8 @@ impl Component for About {
     }
 }
 
-/// Who syncs it: the leader, and the members it names, who join with the invites it makes.
+/// Who syncs it: its leaders and admins, and the members they name, who join with the invites
+/// they make.
 #[derive(PartialEq)]
 struct Members(LedgerView);
 
@@ -147,11 +138,12 @@ impl Component for Members {
                 MemberRow {
                     ledger: ledger.id.clone(),
                     leads: ledger.leads,
+                    admin: ledger.role == "admin",
                     member: member.clone(),
                 }
                 .into_element()
             }))
-            .maybe(ledger.leads, |el| {
+            .maybe(ledger.leads || ledger.role == "admin", |el| {
                 el.child(divider(&p))
                     .maybe_child(invite.read().clone().map(|invite| code(invite, p.text)))
                     .child(button_row().child(Btn::new("Make an invite").on_press(make)))
@@ -160,11 +152,13 @@ impl Component for Members {
     }
 }
 
-/// A member, and what the leader can do with it: rename it, offer it to lead, take it out.
+/// A member, and what a leader can do with it: rename it, give it a role, take it out; and an
+/// admin, take it out if it's neither a leader nor an admin.
 #[derive(PartialEq)]
 struct MemberRow {
     ledger: String,
     leads: bool,
+    admin: bool,
     member: MemberView,
 }
 
@@ -196,8 +190,8 @@ impl Component for MemberRow {
             name => name.to_string(),
         };
         let marks: Vec<&str> = [
-            (member.leader, "leads it"),
-            (member.offered, "offered to lead it"),
+            (member.role == "leader", "a leader"),
+            (member.role == "admin", "an admin"),
             (member.me, "this device"),
         ]
         .into_iter()
@@ -232,27 +226,41 @@ impl Component for MemberRow {
                                 .text()
                                 .on_press(move |()| renaming.set(true)),
                         )
-                        .maybe(!member.leader && !member.offered, |row| {
+                        .maybe(member.role != "leader", |row| {
                             row.child(
-                                Btn::new("Offer to lead")
+                                Btn::new("Make a leader")
                                     .text()
-                                    .on_press(act(|a, id, key| a.offer_lead(id, Some(key)))),
+                                    .on_press(act(|a, id, key| a.set_role(id, key, "leader"))),
                             )
                         })
-                        .maybe(member.offered, |row| {
+                        .maybe(member.role != "admin", |row| {
                             row.child(
-                                Btn::new("Take the offer back")
+                                Btn::new("Make an admin")
                                     .text()
-                                    .on_press(act(|a, id, _| a.offer_lead(id, None))),
+                                    .on_press(act(|a, id, key| a.set_role(id, key, "admin"))),
                             )
                         })
-                        .maybe(!member.leader, |row| {
+                        .maybe(member.role != "member", |row| {
                             row.child(
-                                Btn::new("Take out")
+                                Btn::new("Make a member")
                                     .text()
-                                    .on_press(act(|a, id, key| a.remove_member(id, key))),
+                                    .on_press(act(|a, id, key| a.set_role(id, key, "member"))),
                             )
-                        }),
+                        })
+                        .child(
+                            Btn::new("Take out")
+                                .text()
+                                .on_press(act(|a, id, key| a.remove_member(id, key))),
+                        ),
+                )
+            })
+            .maybe(self.admin && member.role == "member" && !renaming(), |el| {
+                el.child(
+                    button_row().child(
+                        Btn::new("Take out")
+                            .text()
+                            .on_press(act(|a, id, key| a.remove_member(id, key))),
+                    ),
                 )
             })
             .maybe_child(failure(&p, problem.read().clone()))
@@ -289,7 +297,7 @@ impl Component for Rule {
             .child(title("Who may write what"))
             .child(small(
                 "A CEL expression every version of every entry is checked with: `entry` (its \
-                 kind, values, when), `previous`, `author` (key, name, member, leader) and \
+                 kind, values, when), `previous`, `author` (key, name, member, leader, role) and \
                  `creator`. `true` lets anyone who has the ledger write.",
                 p.text_muted,
             ))

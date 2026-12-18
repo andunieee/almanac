@@ -12,7 +12,7 @@ the state module takes.
   Editing or deleting one adds a new signed *version* of it.
 - **state module**: a `.wasm` module that exports `process(entry)` and changes the state through
   host calls (`state_set`, `state_incr`, `state_push`…).
-- **ledger**: a log of entries plus a **config**: its leader, members, state module, the modules
+- **ledger**: a log of entries plus a **config**: its members (leaders, admins and the rest), state module, the modules
   that show its state (views, reports, schema), the Rust they were written in, the models it
   lends its members' apps (for inference and speech), and a rule saying who may write what.
 
@@ -108,7 +108,7 @@ leads it. Every `apply` after updates it: change the files (or have the agent ch
 apply them again, and members get the new programs when they sync. `alm status` says which files
 aren't applied yet.
 
-Each config is committed with git, as its leader's (`apply -m` gives the message): a member
+Each config is committed with git, as who made it's (`apply -m` gives the message): a member
 added with an invite, or a config made elsewhere, is committed too when it comes in, so `git log`
 is the ledger's history, on every member's copy.
 
@@ -228,7 +228,7 @@ alm status
 founded ledger 026678ea01304b42…
 tally 026678ea01304b42…
 config v1, led by <your host name> (3f26a1d2fc)
-this peer: <your host name> (3f26a1d2fc), its leader
+this peer: <your host name> (3f26a1d2fc), leader
 
 no peers: invite some with `alm invite`
 ```
@@ -243,11 +243,12 @@ Commands from now on run in `tmp/tally` (or under it), and act on its ledger.
 3. The first config is written and signed by the founder, who leads the ledger and is its only
    member. The ledger is named after the directory (its `ledger.toml` says). The rule `true`
    lets members write anything.
-4. The ledger's id is derived from the founder's key, so anyone can check the config is the
-   founder's. A ledger keeps only its latest config, with what proves who leads it: the
-   founder, until it offers the lead to a member, who takes it by signing that offer (a
-   *handover*). Each leadership is a *term*, and the config names its own, so it's checked
-   against the handovers alone, however many configs came before it.
+4. The ledger's id is derived from the founder's key, so anyone can check the first config is
+   the founder's. A ledger keeps every config it had, each naming the one it was made from
+   and signed by who made it: a leader of that one, who may change anything, or an admin,
+   who only adds and takes out members. Members get roles in `ledger.toml` (`role = "leader"`,
+   `"admin"` or `"member"`). Two leaders may change the same config at once: the change made
+   first stands, by when they say they made it, everywhere, and the other is dropped.
 5. `.almanac/ledgers/<ledger id>/` holds what the config names by hash, the module here, in
    `files/`, and `store/`, an MDBX database of entries, states, snapshots and bookkeeping.
 6. `ledger.toml` gets the ledger's id and its config's version, and the files are committed
@@ -485,8 +486,8 @@ names it, so it's accepted without the leader around.
 
 **Inside:**
 
-1. The joining peer fetches the config and the handovers of its leadership, and checks every
-   signature from the founder's on, then fetches what the config names (its modules, and its
+1. The joining peer fetches every config the ledger had, and checks each against the one
+   before it, from the founder's on, then fetches what the config names (its modules, and its
    sources) and checks it against their hashes.
 2. The two logs are compared by fingerprints of key ranges, narrowing down to the versions each
    side lacks, and only those are sent.
@@ -519,7 +520,7 @@ signs a config naming what they compiled to, with their sources, tagged `rust`: 
 the sources with the config, to read, and runs the modules, which sync on their own.
 
 Its Ledger tab has the rest of the config: the members (who join with the invites it makes
-there), the member offered to lead, the rule, and the models it lends the members' apps from its
+there) and their roles, the rule, and the models it lends the members' apps from its
 accounts, for inference and for speech (their keys go to every member). Apps use the first of
 each, and each device may pick another of those for inference. Its Peers tab has
 its key, and joins ledgers with invites other leaders make.

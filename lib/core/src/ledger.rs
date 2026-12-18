@@ -1,18 +1,18 @@
-//! What a ledger's members agree on besides its log: its [`Config`], set by its leader.
+//! What a ledger's members agree on besides its log: its [`Config`], set by its leaders.
 //!
-//! The leader picks the state module everybody runs (which builds the ledger's state from its
+//! Its leaders pick the state module everybody runs (which builds the ledger's state from its
 //! entries) and the modules that show the state and ask for entries (views, reports and its
 //! schema), who the members are (only they sync the ledger) and what they're called, and the rule
 //! that says who may write what. Every peer enforces the rule on every version, so they all reach
 //! the same state from the same log. It also names the sources the modules were written in, for
 //! the members to read, and the providers of models it lends the members' apps.
 //!
-//! A ledger keeps only its latest config, signed by its leader, and what proves who that is: its
-//! [`Lineage`]. The founder leads first (the ledger's id is made from its key), and leadership
-//! only changes hands when the leader offers it to a member ([`Config::offered_to`]), who takes it
-//! by signing that offer: a [`Handover`]. Each leadership is a term, and a config names the term
-//! it's of, so its signer can be checked against the handovers alone, however many configs came
-//! before it. Modules and sources are named by their hashes, and fetched apart from it.
+//! A ledger keeps every config it had, each signed by who made it and naming the one it was
+//! made from: its [`Lineage`]. The first is its founder's (the ledger's id is made from its key),
+//! and each after it is checked against the one before: a leader may change anything, and an
+//! admin only add and take out members. Two leaders may change the same config at once: then
+//! the change made first stands, by when they say they made it, and the other is dropped. Modules
+//! and sources are named by their hashes, and fetched apart from it.
 
 use crate::author::signed_by;
 use crate::ids::{LedgerId, ModuleHash};
@@ -24,15 +24,47 @@ use serde::{Deserialize, Serialize};
 /// The rule of a new ledger: anyone who has it may write.
 pub const DEFAULT_RULE: &str = "true";
 
-/// The [`Config::format`] configs are made in: a ledger keeps its latest config and the handovers
-/// of its leadership, not every config it had.
-pub const CONFIG_FORMAT: u32 = 4;
+/// The [`Config::format`] configs are made in.
+pub const CONFIG_FORMAT: u32 = 5;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Member {
     #[serde(with = "serde_bytes")]
     pub key: [u8; 32],
     pub name: String,
+    pub role: MemberRole,
+}
+
+/// What a member may change in the config.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MemberRole {
+    /// anything
+    Leader,
+    /// only who's a member: it adds and takes out members, not leaders nor admins
+    Admin,
+    /// nothing
+    #[default]
+    Member,
+}
+
+impl MemberRole {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            MemberRole::Leader => "leader",
+            MemberRole::Admin => "admin",
+            MemberRole::Member => "member",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<MemberRole> {
+        match s.trim() {
+            "leader" => Some(MemberRole::Leader),
+            "admin" => Some(MemberRole::Admin),
+            "member" => Some(MemberRole::Member),
+            _ => None,
+        }
+    }
 }
 
 /// A module a ledger's config names besides its state module, by a name of its own.
@@ -85,14 +117,18 @@ pub struct Config {
     pub seed: [u8; 16],
     /// the rules it follows, which never go back (see [`CONFIG_FORMAT`])
     pub format: u32,
-    /// the leadership it's of: 0 for the founder's, one more with every handover
-    pub term: u64,
-    /// from 1, one more with every change, whoever leads
+    /// from 1, one more with every change
     pub version: u64,
-    pub name: String,
-    /// who leads it, and signs it: the founder, or who took it over last
+    /// the config it was made from (see [`SignedConfig::hash`]): none for the first
     #[serde(with = "serde_bytes")]
-    pub leader: [u8; 32],
+    pub parent: Option<[u8; 32]>,
+    /// who made it, and signs it: a leader of the config it was made from, or an admin of it
+    #[serde(with = "serde_bytes")]
+    pub signer: [u8; 32],
+    /// when it was made, in milliseconds since the unix epoch, as its signer says: of two made
+    /// from the same config, the earlier stands
+    pub made: u64,
+    pub name: String,
     /// the build of the state module everybody runs over the entries, which builds the ledger's
     /// state from them: its WASM is fetched from any member that has it
     pub state: ModuleHash,
@@ -105,14 +141,10 @@ pub struct Config {
     /// what describes the entries the state module takes and suggests values for them, for apps
     /// that edit entries themselves (see [`almanac_common::schema`])
     pub schema: Option<ModuleHash>,
-    /// who syncs the ledger, the leader among them, by the names the leader gave them
+    /// who syncs the ledger, its leaders and admins among them, by the names they were given
     pub members: Vec<Member>,
     /// a CEL expression: whether a version may be in effect (see [`Rule`])
     pub rule: String,
-    /// the member the leader offers to lead, which it does once it takes over (see
-    /// [`take_over`])
-    #[serde(with = "serde_bytes")]
-    pub offered_to: Option<[u8; 32]>,
     /// the sources of its modules, as they were written, one file each
     pub sources: Vec<Source>,
     /// the models the members' apps ask (to put what's said into a view, say), each of an
@@ -133,31 +165,78 @@ impl Config {
             ledger: LedgerId::founded(&founder.key, &seed),
             seed,
             format: CONFIG_FORMAT,
-            term: 0,
             version: 1,
+            parent: None,
+            signer: founder.key,
+            made: now_millis(),
             name: name.trim().to_string(),
-            leader: founder.key,
             state,
             views: Vec::new(),
             reports: Vec::new(),
             schema: None,
-            members: vec![founder],
+            members: vec![Member {
+                role: MemberRole::Leader,
+                ..founder
+            }],
             rule: DEFAULT_RULE.into(),
-            offered_to: None,
             sources: Vec::new(),
             inference: Vec::new(),
             speech: Vec::new(),
         }
     }
 
-    /// What the leader signs, after a tag that keeps it from passing for anything else.
+    /// What its signer signs, after a tag that keeps it from passing for anything else.
     pub(crate) fn signed_bytes(&self) -> Vec<u8> {
         rmp_serde::to_vec(&("almanac config", self)).expect("configs always encode")
     }
 
-    /// Whether `key` syncs the ledger: it's the leader or a member.
+    /// Whether `key` syncs the ledger: it's a member, of any role.
     pub fn is_member(&self, key: &[u8; 32]) -> bool {
-        self.leader == *key || self.members.iter().any(|m| m.key == *key)
+        self.members.iter().any(|m| m.key == *key)
+    }
+
+    /// The role of the member `key`, if it's one.
+    pub fn role_of(&self, key: &[u8; 32]) -> Option<MemberRole> {
+        self.members.iter().find(|m| m.key == *key).map(|m| m.role)
+    }
+
+    /// Whether `key` is one of its leaders.
+    pub fn leads(&self, key: &[u8; 32]) -> bool {
+        self.role_of(key) == Some(MemberRole::Leader)
+    }
+
+    pub fn leaders(&self) -> impl Iterator<Item = &Member> {
+        self.members.iter().filter(|m| m.role == MemberRole::Leader)
+    }
+
+    /// Whether `key` may make `next` from it: a leader anything, and an admin only add or take
+    /// out members that are neither leaders nor admins.
+    pub fn allows(&self, key: &[u8; 32], next: &Config) -> bool {
+        match self.role_of(key) {
+            Some(MemberRole::Leader) => true,
+            Some(MemberRole::Admin) => {
+                let plain = |m: &&Member| m.role == MemberRole::Member;
+                let kept = |a: &Config, b: &Config| {
+                    (a.members.iter())
+                        .filter(|m| !plain(m) || b.is_member(&m.key))
+                        .all(|m| b.members.contains(m))
+                };
+                let but_members = |c: &Config| Config {
+                    members: Vec::new(),
+                    version: 0,
+                    parent: None,
+                    signer: [0; 32],
+                    made: 0,
+                    ..c.clone()
+                };
+                but_members(self) == but_members(next)
+                    && kept(self, next)
+                    && (next.members.iter())
+                        .filter(|m| !self.is_member(&m.key))
+                        .all(|m| plain(&m))
+            }
+            _ => false,
+        }
     }
 
     /// What it names by hash, which its members fetch: its modules' WASM, and its sources.
@@ -203,13 +282,10 @@ impl Config {
     }
 
     /// Whether it builds the state as `other` does: the same state module, over the entries the
-    /// same rule lets in, which may tell members and the leader apart. It may differ in
+    /// same rule lets in, which may tell members and their roles apart. It may differ in
     /// anything else, like the modules that only read the state.
     pub fn same_state(&self, other: &Config) -> bool {
-        self.state == other.state
-            && self.rule == other.rule
-            && self.leader == other.leader
-            && self.members == other.members
+        self.state == other.state && self.rule == other.rule && self.members == other.members
     }
 
     /// Why the config can't be a ledger's next one, if it can't.
@@ -243,15 +319,18 @@ impl Config {
                 }
             }
         }
-        if let Some(key) = self.offered_to
-            && (key == self.leader || self.name_of(&key).is_none())
-        {
-            return Err("only another member can be offered to lead".into());
+        if self.leaders().next().is_none() {
+            return Err("it has no leader".into());
+        }
+        for (i, member) in self.members.iter().enumerate() {
+            if self.members[..i].iter().any(|m| m.key == member.key) {
+                return Err(format!("{} is a member twice", to_hex(&member.key)));
+            }
         }
         Rule::check(&self.rule).map_err(|e| format!("the rule doesn't compile: {e}"))
     }
 
-    /// The name the leader gave a member (or itself), if `key` is one.
+    /// The name a member was given, if `key` is one.
     pub fn name_of(&self, key: &[u8; 32]) -> Option<&str> {
         self.members
             .iter()
@@ -267,69 +346,80 @@ pub struct SignedConfig {
     pub signature: [u8; 64],
 }
 
-/// A member taking the leadership a config offers it ([`Config::offered_to`]): the term after
-/// that config's is the member's.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Handover {
-    /// the config that offers it, signed by the leader that offers it
-    pub offer: SignedConfig,
-    /// the member's signature of the offer (see [`Handover::signed_bytes`])
-    #[serde(with = "serde_bytes")]
-    pub taken: [u8; 64],
-}
+impl SignedConfig {
+    /// What the configs made from it name it by.
+    pub fn hash(&self) -> [u8; 32] {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(&self.config.signed_bytes());
+        hasher.update(&self.signature);
+        *hasher.finalize().as_bytes()
+    }
 
-impl Handover {
-    /// What the member signs to take an offer, after a tag that keeps it from passing for
-    /// anything else.
-    pub(crate) fn signed_bytes(offer: &SignedConfig) -> Vec<u8> {
-        rmp_serde::to_vec(&("almanac handover", offer)).expect("configs always encode")
+    /// Whether it was made before `other`, made from the same config: the earlier stands.
+    fn first(&self, other: &SignedConfig) -> bool {
+        (self.config.made, self.hash()) < (other.config.made, other.hash())
     }
 }
 
-/// A ledger's latest config, and what proves it's its leader's: the handovers of its leadership,
-/// from the founder's on, one per term.
+/// Every config a ledger had, the first first, each made from the one before it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Lineage {
-    pub handovers: Vec<Handover>,
-    pub config: SignedConfig,
+    pub configs: Vec<SignedConfig>,
 }
 
-/// Why a lineage isn't a ledger's, or doesn't go on from the one known.
+impl Lineage {
+    /// A ledger's lineage, of its first config.
+    pub fn founded(first: SignedConfig) -> Lineage {
+        Lineage {
+            configs: vec![first],
+        }
+    }
+
+    pub fn latest(&self) -> &SignedConfig {
+        self.configs.last().expect("a lineage has a config")
+    }
+
+    /// The config in effect.
+    pub fn config(&self) -> &Config {
+        &self.latest().config
+    }
+
+    /// The lineage with `next`, made from its latest config, after it.
+    pub fn then(&self, next: SignedConfig) -> Lineage {
+        let mut configs = self.configs.clone();
+        configs.push(next);
+        Lineage { configs }
+    }
+}
+
+/// Why a lineage isn't a ledger's.
 #[derive(thiserror::Error, Debug, PartialEq)]
 pub enum InvalidConfig {
+    #[error("there's no config")]
+    Empty,
     #[error("config {0} isn't of this ledger")]
     OtherLedger(u64),
-    #[error("config {0} is of another term than its handovers say")]
-    OutOfOrder(u64),
-    #[error("config {0} isn't signed by the leader")]
-    NotTheLeader(u64),
-    #[error("config {0} hands the ledger over to a member that didn't take it")]
-    NotTaken(u64),
+    #[error("config {0} wasn't made from the one before it")]
+    Unlinked(u64),
+    #[error("config {0} isn't signed by who made it, or they may not make it")]
+    NotAllowed(u64),
     #[error("config {0} follows other rules than this peer's")]
     OtherFormat(u64),
-    #[error("config {0} differs from the one known here")]
-    Forked(u64),
-    #[error("config {0} was handed over by an offer the leader took back")]
-    TakenBack(u64),
+    #[error("config {0} can't be a ledger's: {1}")]
+    Wrong(u64, String),
 }
 
 /// Checks that `lineage` is a ledger's: its first config is its founder's (whose key the ledger's
-/// id is made from), each handover's offer is signed by the leader of its term and taken by the
-/// member it offers it to, who leads the next term, and the config is signed by the leader of
-/// the last term. Returns the config.
+/// id is made from), and each after it is made from the one before, by someone who may (see
+/// [`Config::allows`]). Returns the config in effect.
 pub fn verify_lineage(lineage: &Lineage) -> Result<&Config, InvalidConfig> {
-    let first = &lineage
-        .handovers
-        .first()
-        .map_or(&lineage.config, |h| &h.offer)
-        .config;
+    let first = &lineage.configs.first().ok_or(InvalidConfig::Empty)?.config;
     let (ledger, seed) = (first.ledger, first.seed);
-    if LedgerId::founded(&first.leader, &seed) != ledger {
+    if LedgerId::founded(&first.signer, &seed) != ledger {
         return Err(InvalidConfig::OtherLedger(first.version));
     }
-    let mut leader = first.leader;
-    let mut version = 0;
-    let signed = |signed: &SignedConfig, term: usize, leader: &[u8; 32], after: u64| {
+    let mut before: Option<&SignedConfig> = None;
+    for signed in &lineage.configs {
         let config = &signed.config;
         if config.ledger != ledger || config.seed != seed {
             return Err(InvalidConfig::OtherLedger(config.version));
@@ -337,78 +427,51 @@ pub fn verify_lineage(lineage: &Lineage) -> Result<&Config, InvalidConfig> {
         if config.format != CONFIG_FORMAT {
             return Err(InvalidConfig::OtherFormat(config.version));
         }
-        if config.term != term as u64 || config.version <= after {
-            return Err(InvalidConfig::OutOfOrder(config.version));
+        let (parent, version, by) = match before {
+            Some(before) => (Some(before.hash()), before.config.version + 1, &before.config),
+            None => (None, 1, config),
+        };
+        if config.parent != parent || config.version != version {
+            return Err(InvalidConfig::Unlinked(config.version));
         }
-        if config.leader != *leader || !signed_by(leader, &config.signed_bytes(), &signed.signature)
+        let signed_bytes = config.signed_bytes();
+        if !by.allows(&config.signer, config)
+            || !signed_by(&config.signer, &signed_bytes, &signed.signature)
         {
-            return Err(InvalidConfig::NotTheLeader(config.version));
+            return Err(InvalidConfig::NotAllowed(config.version));
         }
-        Ok(())
-    };
-    for (term, handover) in lineage.handovers.iter().enumerate() {
-        signed(&handover.offer, term, &leader, version)?;
-        let offer = &handover.offer.config;
-        let to = offer
-            .offered_to
-            .ok_or(InvalidConfig::NotTaken(offer.version))?;
-        let bytes = Handover::signed_bytes(&handover.offer);
-        if !signed_by(&to, &bytes, &handover.taken) {
-            return Err(InvalidConfig::NotTaken(offer.version));
-        }
-        (leader, version) = (to, offer.version);
+        config
+            .check()
+            .map_err(|e| InvalidConfig::Wrong(config.version, e))?;
+        before = Some(signed);
     }
-    signed(&lineage.config, lineage.handovers.len(), &leader, version)?;
-    Ok(&lineage.config.config)
+    Ok(lineage.config())
 }
 
-/// The config a member that's offered to lead takes over with: the next term's, which it leads.
-/// `None` if `config` doesn't offer it to `key`.
-pub fn take_over(config: &Config, key: &[u8; 32]) -> Option<Config> {
-    if config.offered_to != Some(*key) {
-        return None;
+/// Checks that `newer` is a lineage of the same ledger as `known` (which is checked already),
+/// and whether it's the one to keep: it goes on from `known`, or where they part, its config was
+/// made first.
+pub fn supersedes(known: &Lineage, newer: &Lineage) -> Result<bool, InvalidConfig> {
+    let config = verify_lineage(newer)?;
+    if config.ledger != known.config().ledger {
+        return Err(InvalidConfig::OtherLedger(config.version));
     }
-    Some(Config {
-        term: config.term + 1,
-        version: config.version + 1,
-        leader: *key,
-        offered_to: None,
-        ..config.clone()
+    let same = (known.configs.iter().zip(&newer.configs))
+        .take_while(|(a, b)| a == b)
+        .count();
+    Ok(match (known.configs.get(same), newer.configs.get(same)) {
+        (_, None) => false,
+        (None, Some(_)) => true,
+        (Some(ours), Some(theirs)) => theirs.first(ours),
     })
 }
 
-/// Checks that `newer` is a lineage of the same ledger as `known` (which is checked already)
-/// that agrees with it: the same handovers as far as both go, and not one the leader of
-/// `known`'s term took back. Returns whether it's newer: a later term, or a later version of
-/// the same one.
-pub fn supersedes(known: &Lineage, newer: &Lineage) -> Result<bool, InvalidConfig> {
-    let config = verify_lineage(newer)?;
-    let ours = &known.config.config;
-    if config.ledger != ours.ledger {
-        return Err(InvalidConfig::OtherLedger(config.version));
-    }
-    for (a, b) in known.handovers.iter().zip(&newer.handovers) {
-        if a != b {
-            return Err(InvalidConfig::Forked(b.offer.config.version));
-        }
-    }
-    let (terms, newer_terms) = (known.handovers.len(), newer.handovers.len());
-    if newer_terms < terms {
-        return Ok(false);
-    }
-    if newer_terms > terms {
-        // the leader here may have changed its config since it offered it: the offer stands
-        // if it's still made
-        let offer = &newer.handovers[terms].offer.config;
-        if ours.version > offer.version && ours.offered_to != offer.offered_to {
-            return Err(InvalidConfig::TakenBack(offer.version));
-        }
-        return Ok(true);
-    }
-    if config.version == ours.version && newer.config != known.config {
-        return Err(InvalidConfig::Forked(config.version));
-    }
-    Ok(config.version > ours.version)
+/// Milliseconds since the unix epoch.
+pub fn now_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
 }
 
 /// A config's rule, compiled. It's evaluated for every version of every entry, oldest first,
@@ -417,8 +480,8 @@ pub fn supersedes(known: &Lineage, newer: &Lineage) -> Result<bool, InvalidConfi
 /// - `entry`: the version, as `kind`, `values` (a map), `void`, `when` (when the event
 ///   happened) and `published` (seconds)
 /// - `previous`: the version in effect before it, the same way, or `null` for a new entry
-/// - `author`: who made it, as `key` (hex), `name` (the member's, or empty), `member` and
-///   `leader`
+/// - `author`: who made it, as `key` (hex), `name` (the member's, or empty), `member`, `leader`
+///   and `role` (`leader`, `admin` or `member`; null if it isn't one)
 /// - `creator`: the key (hex) of who made the first version in effect
 ///
 /// Versions it allows go into effect; the others are skipped. A rule that doesn't compile, or
@@ -461,7 +524,8 @@ impl Rule {
             "key": to_hex(&key),
             "name": config.name_of(&key).unwrap_or(""),
             "member": config.is_member(&key),
-            "leader": config.leader == key,
+            "leader": config.leads(&key),
+            "role": config.role_of(&key).map(|r| r.as_str()),
         });
         let creator = creator.or(previous.is_none().then_some(&key));
         let mut context = cel::Context::default();
@@ -512,114 +576,103 @@ mod tests {
     use almanac_common::entry::EntryId;
 
     fn founded(leader: &Author) -> Lineage {
-        let founder = Member {
-            key: leader.public(),
-            name: "Al".into(),
-        };
-        let first = Config::first(founder, "L", ModuleHash([0; 32]));
-        Lineage {
-            handovers: Vec::new(),
-            config: leader.sign_config(first),
-        }
+        let first = Config::first(member(leader, "Al", MemberRole::Leader), "L", ModuleHash([0; 32]));
+        Lineage::founded(leader.sign_config(first))
     }
 
-    /// The lineage with the next version of its config, changed by `f`, signed by `by`.
-    fn next(lineage: &Lineage, by: &Author, f: impl FnOnce(&mut Config)) -> Lineage {
-        let mut config = lineage.config.config.clone();
+    /// The lineage with the next config, changed by `f`, made by `by` at `made`.
+    fn next_at(lineage: &Lineage, by: &Author, made: u64, f: impl FnOnce(&mut Config)) -> Lineage {
+        let mut config = lineage.config().clone();
         config.version += 1;
+        config.parent = Some(lineage.latest().hash());
+        config.signer = by.public();
+        config.made = made;
         f(&mut config);
-        Lineage {
-            handovers: lineage.handovers.clone(),
-            config: by.sign_config(config),
-        }
+        lineage.then(by.sign_config(config))
     }
 
-    /// The lineage `by` leads, taking what it offers it.
-    fn taken(lineage: &Lineage, by: &Author) -> Lineage {
-        let config = take_over(&lineage.config.config, &by.public()).unwrap();
-        let mut handovers = lineage.handovers.clone();
-        handovers.push(by.take(lineage.config.clone()));
-        Lineage {
-            handovers,
-            config: by.sign_config(config),
-        }
+    fn next(lineage: &Lineage, by: &Author, f: impl FnOnce(&mut Config)) -> Lineage {
+        let made = lineage.config().made + 1;
+        next_at(lineage, by, made, f)
     }
 
-    fn member(author: &Author, name: &str) -> Member {
+    fn member(author: &Author, name: &str, role: MemberRole) -> Member {
         Member {
             key: author.public(),
             name: name.into(),
+            role,
         }
     }
 
     #[test]
-    fn only_the_leader_signs_the_config() {
-        let (a, b) = (Author::from_secret([1; 32]), Author::from_secret([2; 32]));
+    fn leaders_change_anything_and_admins_only_members() {
+        let [a, b, cy, d] = [1, 2, 3, 4].map(|n| Author::from_secret([n; 32]));
         let first = founded(&a);
         assert!(verify_lineage(&first).is_ok());
-        let joined = next(&first, &a, |c| c.members.push(member(&b, "Bea")));
+        let joined = next(&first, &a, |c| c.members.push(member(&b, "Bea", MemberRole::Member)));
         assert_eq!(supersedes(&first, &joined), Ok(true));
         assert_eq!(supersedes(&joined, &first), Ok(false));
 
-        // b can't make itself the leader, nor can a make b the leader without b taking it: in
-        // the founder's term, the leader is who the ledger's id is made from
-        let forged = next(&joined, &b, |c| c.leader = b.public());
-        assert_eq!(verify_lineage(&forged), Err(InvalidConfig::OtherLedger(3)));
-        let given = next(&joined, &a, |c| c.leader = b.public());
-        assert_eq!(verify_lineage(&given), Err(InvalidConfig::OtherLedger(3)));
-        let signed_by_b = next(&joined, &b, |_| {});
-        assert_eq!(
-            verify_lineage(&signed_by_b),
-            Err(InvalidConfig::NotTheLeader(3))
-        );
-        // nor can b take what isn't offered to it
-        assert!(take_over(&joined.config.config, &b.public()).is_none());
-        let mut grabbed = next(&joined, &b, |c| {
-            c.term = 1;
-            c.leader = b.public();
-        });
-        grabbed.handovers.push(b.take(joined.config.clone()));
-        assert_eq!(verify_lineage(&grabbed), Err(InvalidConfig::NotTaken(2)));
+        // a member changes nothing, nor makes itself more
+        let grabbed = next(&joined, &b, |c| c.members[1].role = MemberRole::Leader);
+        assert_eq!(verify_lineage(&grabbed), Err(InvalidConfig::NotAllowed(3)));
+        // nor can a config be another's than its signer's
+        let mut forged = next(&joined, &a, |c| c.rule = "false".into());
+        forged.configs[2].config.signer = b.public();
+        assert_eq!(verify_lineage(&forged), Err(InvalidConfig::NotAllowed(3)));
+        // nor be made from another than the one before
+        let mut unlinked = next(&joined, &a, |_| {});
+        unlinked.configs.remove(1);
+        assert_eq!(verify_lineage(&unlinked), Err(InvalidConfig::Unlinked(3)));
 
-        // a offers it to b, who takes it, and signs from then on
-        let offered = next(&joined, &a, |c| c.offered_to = Some(b.public()));
-        let led = taken(&offered, &b);
-        assert_eq!(verify_lineage(&led).unwrap().leader, b.public());
-        assert_eq!(led.config.config.term, 1);
-        assert_eq!(supersedes(&offered, &led), Ok(true));
-        assert_eq!(supersedes(&joined, &led), Ok(true));
-        assert_eq!(supersedes(&led, &offered), Ok(false));
-        // a doesn't lead anymore
-        let after = next(&led, &a, |c| c.rule = "false".into());
-        assert_eq!(verify_lineage(&after), Err(InvalidConfig::NotTheLeader(5)));
-        let ruled = next(&led, &b, |c| c.rule = "false".into());
-        assert_eq!(supersedes(&led, &ruled), Ok(true));
+        // a makes b an admin, who adds and takes out members, and nothing else
+        let admin = next(&joined, &a, |c| c.members[1].role = MemberRole::Admin);
+        let added = next(&admin, &b, |c| c.members.push(member(&cy, "Cy", MemberRole::Member)));
+        assert!(verify_lineage(&added).is_ok());
+        let out = next(&added, &b, |c| c.members.pop().map(|_| ()).unwrap());
+        assert!(verify_lineage(&out).is_ok());
+        let ruled = next(&admin, &b, |c| c.rule = "false".into());
+        assert_eq!(verify_lineage(&ruled), Err(InvalidConfig::NotAllowed(4)));
+        let made_admin = next(&admin, &b, |c| c.members.push(member(&d, "Di", MemberRole::Admin)));
+        assert_eq!(verify_lineage(&made_admin), Err(InvalidConfig::NotAllowed(4)));
+        let took_out_a = next(&admin, &b, |c| {
+            c.members.remove(0);
+        });
+        assert_eq!(verify_lineage(&took_out_a), Err(InvalidConfig::NotAllowed(4)));
+
+        // a makes c a leader too, which changes anything
+        let two = next(&joined, &a, |c| c.members.push(member(&cy, "Cy", MemberRole::Leader)));
+        let by_cy = next(&two, &cy, |c| c.rule = "false".into());
+        assert!(verify_lineage(&by_cy).is_ok());
+        // but a ledger keeps a leader
+        let none = next(&joined, &a, |c| c.members[0].role = MemberRole::Member);
+        assert!(matches!(verify_lineage(&none), Err(InvalidConfig::Wrong(3, _))));
 
         // nor can anyone make up a ledger with the same id
-        let mut first = first.config.config.clone();
-        first.leader = b.public();
-        let made_up = Lineage {
-            handovers: Vec::new(),
-            config: b.sign_config(first),
-        };
+        let mut first = first.config().clone();
+        first.signer = b.public();
+        first.members[0].key = b.public();
+        let made_up = Lineage::founded(b.sign_config(first));
         assert_eq!(verify_lineage(&made_up), Err(InvalidConfig::OtherLedger(1)));
-        // nor sign another config of a version known here
-        let fork = next(&led, &b, |c| c.rule = "true || false".into());
-        assert_eq!(supersedes(&ruled, &fork), Err(InvalidConfig::Forked(5)));
     }
 
     #[test]
-    fn an_offer_taken_back_is_not_taken() {
+    fn of_two_changes_of_one_config_the_first_made_stands() {
         let (a, b) = (Author::from_secret([1; 32]), Author::from_secret([2; 32]));
-        let joined = next(&founded(&a), &a, |c| c.members.push(member(&b, "Bea")));
-        let offered = next(&joined, &a, |c| c.offered_to = Some(b.public()));
-        let led = taken(&offered, &b);
-        // a changes something else: the offer stands
-        let renamed = next(&offered, &a, |c| c.name = "M".into());
-        assert_eq!(supersedes(&renamed, &led), Ok(true));
-        // a takes it back: b took it too late for a peer that knows
-        let back = next(&offered, &a, |c| c.offered_to = None);
-        assert_eq!(supersedes(&back, &led), Err(InvalidConfig::TakenBack(3)));
+        let two = next(&founded(&a), &a, |c| c.members.push(member(&b, "Bea", MemberRole::Leader)));
+        let made = two.config().made;
+        let by_a = next_at(&two, &a, made + 10, |c| c.rule = "false".into());
+        let by_b = next_at(&two, &b, made + 5, |c| c.name = "M".into());
+        assert_eq!(supersedes(&by_a, &by_b), Ok(true));
+        assert_eq!(supersedes(&by_b, &by_a), Ok(false));
+        // however much the other went on after
+        let after_a = next(&by_a, &a, |c| c.name = "N".into());
+        assert_eq!(supersedes(&by_b, &after_a), Ok(false));
+        assert_eq!(supersedes(&after_a, &by_b), Ok(true));
+        // and what was made from the one that stands goes on from it
+        let after_b = next(&by_b, &a, |c| c.rule = "false".into());
+        assert_eq!(supersedes(&by_b, &after_b), Ok(true));
+        assert_eq!(supersedes(&after_a, &after_b), Ok(true));
     }
 
     #[test]
@@ -655,11 +708,8 @@ mod tests {
     #[test]
     fn rules_see_the_version_its_author_and_what_it_replaces() {
         let (a, b) = (Author::from_secret([1; 32]), Author::from_secret([2; 32]));
-        let mut config = founded(&a).config.config;
-        config.members.push(Member {
-            key: b.public(),
-            name: "Bea".into(),
-        });
+        let mut config = founded(&a).config().clone();
+        config.members.push(member(&b, "Bea", MemberRole::Member));
         let version = |by: &Author, kind: &str| {
             let id = EntryId::new(1000, 0, 1);
             let mut entry = Entry {

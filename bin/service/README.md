@@ -45,10 +45,10 @@ tab:
 
 - downloads its files, as `almanac_write::project` lays them out (`ledger.toml`, `rule.cel`,
   `providers.toml`, and its programs, as sources or built): the CLI applies them (`alm apply`) to
-  found a ledger of the user's own elsewhere, or to change this one as its leader;
+  found a ledger of the user's own elsewhere, or to change this one as one of its leaders;
 - hands it over to a peer of the user's (a computer at home): it joins with an invite the
-  service makes (`alm join <invite>`), is offered the lead, and takes over with the CLI
-  (`alm lead take`, `alm sync`). It keeps the
+  service makes (`alm join <invite>`), the service makes it a leader, and it syncs with the CLI
+  (`alm sync`), then takes the service out. It keeps the
   same ledger, with all its entries, and its members follow it; the user deletes it from the
   service then, and stops paying for it.
 

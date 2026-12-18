@@ -1,9 +1,9 @@
 //! A ledger as the files of a directory, to edit by hand and push to a ledger, founding it the
 //! first time, without the admin app; or to take a ledger elsewhere (out of a service, home):
 //!
-//! - `ledger.toml`: its name, its members (by their keys, in hex: devices become members with
-//!   invites, so it only names, or leaves out, those that are), and once it's founded (or
-//!   exported), its `id`, and the version, leader and lead offer of its config, which only say;
+//! - `ledger.toml`: its name, its members (by their keys, in hex, with their roles: devices
+//!   become members with invites, so it only names, or leaves out, those that are), and once it's
+//!   founded (or exported), its `id` and the version of its config, which only says;
 //! - `rule.cel`: the CEL expression that says who may write what (see [`almanac::Rule`]);
 //! - `providers.toml`: the models of providers it lends the apps, for inference and speech;
 //! - its programs, by file name (see [`Program`]): `state`, `schema`, `view_<name>` and
@@ -18,7 +18,7 @@ use crate::{
     programs::{self, Files, Program},
 };
 use almanac::{
-    ApplyReport, Config, DEFAULT_RULE, LedgerId, Member, ModuleHash, Modules, Rule,
+    ApplyReport, Config, DEFAULT_RULE, LedgerId, Member, MemberRole, ModuleHash, Modules, Rule,
 };
 use almanac_common::{
     ai::{Account, Wire},
@@ -37,9 +37,10 @@ pub const PROVIDERS_FILE: &str = "providers.toml";
 
 const LEDGER_HEADER: &str = "\
 # The ledger this directory is of. `alm apply` founds it the first time, and writes its id here;
-# from then on it updates it, as its leader. Members are by their keys (node ids), in hex: devices
-# become members with invites (`alm invite`), and here they're renamed or taken out. The version,
-# leader and offer only say what the ledger's config is: changing them changes nothing.
+# from then on it updates it, as one of its leaders. Members are by their keys (node ids), in hex:
+# devices become members with invites (`alm invite`), and here they're renamed, given roles or
+# taken out. A `leader` changes anything, an `admin` only takes out (and invites) members, and a
+# `member` nothing. The version only says what the ledger's config is: changing it changes nothing.
 ";
 
 const PROVIDERS_HEADER: &str = "\
@@ -72,11 +73,6 @@ struct Meta {
     id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     version: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    leader: Option<String>,
-    /// the member the leader offers to lead it
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    offered_to: Option<String>,
     name: String,
     #[serde(default)]
     members: Vec<MemberFile>,
@@ -88,6 +84,13 @@ struct MemberFile {
     key: String,
     #[serde(default)]
     name: String,
+    /// `leader`, `admin` or `member`
+    #[serde(default = "member")]
+    role: String,
+}
+
+fn member() -> String {
+    MemberRole::Member.as_str().into()
 }
 
 /// What `providers.toml` says.
@@ -192,13 +195,12 @@ pub fn export<S: LedgerStore>(ledger: &Ledger<S>) -> (Dir, Vec<String>) {
         .map(|m| MemberFile {
             key: to_hex(&m.key),
             name: m.name.clone(),
+            role: m.role.as_str().into(),
         })
         .collect();
     let meta = Meta {
         id: Some(ledger.id.to_string()),
         version: Some(config.version),
-        leader: Some(to_hex(&config.leader)),
-        offered_to: config.offered_to.as_ref().map(|key| to_hex(key)),
         name: config.name.clone(),
         members,
     };
@@ -220,7 +222,7 @@ pub enum Pushed {
 
 /// Makes the ledger `dir` is of what it says, compiling its sources with the wasm SDK in `sdk`:
 /// founds it, which `me` leads, if its `ledger.toml` has no id yet, or else updates it, which
-/// this peer must lead.
+/// this peer must lead, or be an admin of, changing only its members.
 pub async fn push<S: LedgerStore>(
     library: &Library<S>,
     me: &str,
@@ -247,11 +249,13 @@ pub async fn push<S: LedgerStore>(
         let nobody = Member {
             key: [0; 32],
             name: String::new(),
+            role: MemberRole::Leader,
         };
         let first = Config::first(nobody, &project.meta.name, ModuleHash::of(b""));
         let founder = Member {
             key: library.author().public(),
             name: me.to_string(),
+            role: MemberRole::Leader,
         };
         let founded = members(&project.meta, &Config::first(founder, "", first.state))?;
         let publication = (publish(&first, &Modules::new()).await?)
@@ -283,12 +287,37 @@ pub async fn push<S: LedgerStore>(
              another"
         )
     })?;
-    if !ledger.env().leads() {
+    let config = ledger.config();
+    let role = ledger.env().role();
+    if role == Some(MemberRole::Admin) {
+        let (exported, _) = export(&ledger);
+        let names = dir.keys().chain(exported.keys());
+        let renamed = project.meta.name.trim() != config.name;
+        let mut changed = names
+            .filter(|n| n.as_str() != LEDGER_FILE && dir.get(*n) != exported.get(*n))
+            .cloned()
+            .chain(renamed.then(|| LEDGER_FILE.to_string()));
+        if let Some(file) = changed.next() {
+            return Err(format!(
+                "{file} isn't as the ledger has it: an admin only changes who's a member, in \
+                 {LEDGER_FILE}"
+            ));
+        }
+        let mut next = config.clone();
+        next.members = members(&project.meta, &config)?;
+        if next == config {
+            return Ok(Pushed::Unchanged);
+        }
+        let report = library
+            .reconfigure(&id, move |c| *c = next, Modules::new())
+            .map_err(fail)?;
+        return Ok(Pushed::Updated(report));
+    }
+    if role != Some(MemberRole::Leader) {
         return Err(format!(
-            "this peer doesn't lead ledger {id}: only its leader changes it"
+            "this peer doesn't lead ledger {id}: only its leaders change it"
         ));
     }
-    let config = ledger.config();
     let (mut next, modules) = match publish(&config, &ledger.modules()).await? {
         Some(publication) => (publication.config, publication.modules),
         None => (config.clone(), Modules::new()),
@@ -308,9 +337,12 @@ pub async fn push<S: LedgerStore>(
     Ok(Pushed::Updated(report))
 }
 
-/// The members `meta` names, which `config` must have already, and its leader first if it
-/// doesn't name it.
+/// The members `meta` names, with their roles, which `config` must have already; those of
+/// `config` if it names none.
 fn members(meta: &Meta, config: &Config) -> Result<Vec<Member>, String> {
+    if meta.members.is_empty() {
+        return Ok(config.members.clone());
+    }
     let mut members = Vec::new();
     for member in &meta.members {
         let key = parse_key(&member.key).ok_or_else(|| format!("{} isn't a key", member.key))?;
@@ -321,20 +353,17 @@ fn members(meta: &Meta, config: &Config) -> Result<Vec<Member>, String> {
                 member.key
             ));
         }
+        let role = MemberRole::parse(&member.role).ok_or_else(|| {
+            format!(
+                "{LEDGER_FILE} gives {} the role {}: it's leader, admin or member",
+                member.key, member.role
+            )
+        })?;
         members.push(Member {
             key,
             name: member.name.trim().to_string(),
+            role,
         });
-    }
-    if !members.iter().any(|m| m.key == config.leader) {
-        let leader = (config.members.iter())
-            .find(|m| m.key == config.leader)
-            .cloned()
-            .unwrap_or(Member {
-                key: config.leader,
-                name: String::new(),
-            });
-        members.insert(0, leader);
     }
     Ok(members)
 }
@@ -401,12 +430,6 @@ fn meta_file(meta: &Meta) -> Vec<u8> {
 
 fn parse_key(hex: &str) -> Option<[u8; 32]> {
     from_hex(hex.trim())?.try_into().ok()
-}
-
-/// The version of the config `dir`'s `ledger.toml` says it has, if it says.
-pub fn version(dir: &Dir) -> Option<u64> {
-    let meta = String::from_utf8(dir.get(LEDGER_FILE)?.clone()).ok()?;
-    toml::from_str::<Meta>(&meta).ok()?.version
 }
 
 /// Whether a file is one of those a ledger's directory is made of.

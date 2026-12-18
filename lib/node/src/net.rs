@@ -72,6 +72,9 @@ pub struct LedgerInfo {
     pub name: String,
     /// the version of its config the node has
     pub version: u64,
+    /// the hash of that config: two of one version may differ, the first made standing
+    #[serde(with = "serde_bytes")]
+    pub head: [u8; 32],
     /// bytes of WASM of the modules that config names
     pub size: u64,
 }
@@ -110,7 +113,7 @@ pub enum Request {
     /// the ledgers offered to it (those it's a member of), and the node's name; answered with
     /// a [`Catalog`]
     Catalog,
-    /// a ledger's config and the handovers that prove it; answered with a `Result<Lineage, String>`
+    /// every config a ledger had; answered with a `Result<Lineage, String>`
     Config { ledger: LedgerId },
     /// what a ledger's config names by hash (a module's WASM, or a source); answered with a
     /// `Result<serde_bytes::ByteBuf, String>`
@@ -505,11 +508,11 @@ impl<H: Host> Node<H> {
             peer,
             catalog: catalog.clone(),
         });
-        // a newer config may make the peer a member here: it's signed by the ledger's leader
+        // another config may make the peer a member here: it's signed by a leader or an admin
         let held = self.blocking(move |h| {
             let ledgers = h.library().list();
-            let held: HashMap<LedgerId, u64> =
-                ledgers.iter().map(|l| (l.id, l.info().version)).collect();
+            let held: HashMap<LedgerId, [u8; 32]> =
+                ledgers.iter().map(|l| (l.id, l.info().head)).collect();
             held
         });
         let held = match held.await {
@@ -517,13 +520,13 @@ impl<H: Host> Node<H> {
             Err(err) => return self.error(format!("{err:#}")),
         };
         for theirs in catalog.ledgers {
-            let Some(&version) = held.get(&theirs.id) else {
+            let Some(&head) = held.get(&theirs.id) else {
                 continue;
             };
             let node = self.clone();
             let conn = conn.clone();
             tokio::spawn(async move {
-                if theirs.version > version {
+                if theirs.head != head {
                     node.follow(&conn, theirs.id).await;
                 }
                 node.sync_with(conn, theirs.id).await;
@@ -1555,6 +1558,7 @@ mod tests {
                     c.members.push(Member {
                         key,
                         name: name.into(),
+                        role: almanac::MemberRole::Member,
                     })
                 },
                 Modules::new(),

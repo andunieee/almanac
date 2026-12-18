@@ -1,5 +1,5 @@
 //! Holds ledgers on a peer (an app or a server, the same way) and keeps them in sync with the
-//! other members of each, following its leader's config.
+//! other members of each, following its leaders' config.
 
 pub mod invite;
 pub mod library;

@@ -1,4 +1,4 @@
-//! The ledger's files written as its config says, each config committed with git by its leader.
+//! The ledger's files written as its config says, each config committed with git by who made it.
 
 use crate::here::{Here, STORE};
 use almanac::{Config, MdbxStore};
@@ -29,10 +29,14 @@ pub fn init_git(root: &Path) -> anyhow::Result<()> {
     }
 }
 
+/// Where the hash of the config the files were last written as is kept: two configs of one
+/// version may differ.
+const WRITTEN: &str = "written";
+
 /// Whether the files are of the config the ledger has now.
 pub fn current(here: &Here, ledger: &Ledger<MdbxStore>) -> anyhow::Result<bool> {
-    let files = project::read_dir(&here.root)?;
-    Ok(project::version(&files) == Some(ledger.config().version))
+    let written = std::fs::read_to_string(here.store().join(WRITTEN)).unwrap_or_default();
+    Ok(written == to_hex(&ledger.lineage().latest().hash()))
 }
 
 /// [`record`]s the ledger's config if the files aren't of it yet, merging what was changed here.
@@ -43,7 +47,7 @@ pub fn catch_up(here: &Here, ledger: &Ledger<MdbxStore>) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Writes the files of the config `ledger` has, and commits them as its leader's. With `merge`,
+/// Writes the files of the config `ledger` has, and commits them as who made it's. With `merge`,
 /// what was changed here in files the config doesn't change stays, and changes to the same file
 /// are merged; else the files are the config's.
 pub fn record(
@@ -96,6 +100,8 @@ pub fn record(
             }
         }
     }
+    let head = to_hex(&ledger.lineage().latest().hash());
+    std::fs::write(here.store().join(WRITTEN), head)?;
     let Some(git) = git else {
         return Ok(());
     };
@@ -149,10 +155,7 @@ pub fn commit_new(here: &Here, dir: &Dir, me: &str, key: &[u8; 32]) -> anyhow::R
 }
 
 fn signer(config: &Config) -> (String, String) {
-    let name = (config.members.iter())
-        .find(|m| m.key == config.leader)
-        .map_or("", |m| m.name.as_str());
-    author(name, &config.leader)
+    author(config.name_of(&config.signer).unwrap_or(""), &config.signer)
 }
 
 /// A member's name and an address made of its key, as git has its commits' authors.

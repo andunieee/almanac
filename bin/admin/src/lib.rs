@@ -4,7 +4,7 @@
 //!
 //! - its programs, as files of Rust, which a model edits too, in a conversation beside them, until
 //!   they're published (see [`programs`]);
-//! - its members, its leader, its rule, and the models it lends its apps (see [`ledger`]);
+//! - its members and their roles, its rule, and the models it lends its apps (see [`ledger`]);
 //! - the accounts with providers of models (see [`models`]) and the peers (see [`peers`]).
 //!
 //! It's drawn with the apps' widgets but in a look of its own (see [`palette`]): cool slate around

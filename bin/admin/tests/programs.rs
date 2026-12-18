@@ -90,7 +90,7 @@ fn programs_are_published_as_they_are_written() {
         "It's published as it is already."
     );
 
-    // its members, who join with its invites, used once, and the one it offers to lead
+    // its members, who join with its invites, used once, and their roles
     let key = "ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6";
     let invite: almanac_node::Invite = admin.invite(&id).unwrap().parse().unwrap();
     let bytes: [u8; 32] = almanac_common::entry::from_hex(key)
@@ -104,14 +104,15 @@ fn programs_are_published_as_they_are_written() {
     };
     redeem().unwrap();
     assert!(redeem().is_err());
-    admin.offer_lead(&id, Some(key)).unwrap();
+    admin.set_role(&id, key, "admin").unwrap();
     assert_eq!(admin.set_rule(&id, "author.member"), Ok(0));
     assert!(admin.set_rule(&id, "entry.kind ==").is_err());
     let ledger = admin.ledger_view(&id).unwrap();
-    assert_eq!(ledger.offered_to.as_deref(), Some("Bea"));
+    assert_eq!(ledger.members[1].role, "admin");
     assert_eq!(ledger.rule, "author.member");
+    // a ledger keeps a leader
     assert!(admin.remove_member(&id, &ledger.members[0].key).is_err());
     admin.remove_member(&id, key).unwrap();
     let ledger = admin.ledger_view(&id).unwrap();
-    assert_eq!((ledger.members.len(), ledger.offered_to), (1, None));
+    assert_eq!(ledger.members.len(), 1);
 }

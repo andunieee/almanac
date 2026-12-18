@@ -5,8 +5,8 @@
 
 use crate::ApiError;
 use almanac::{
-    ApplyReport, LedgerId, MdbxStore, Member, Modules, Query as EntriesQuery, Role, Rule,
-    RunEnvironment, RunError,
+    ApplyReport, LedgerId, MdbxStore, Member, MemberRole, Modules, Query as EntriesQuery, Role,
+    Rule, RunEnvironment, RunError,
 };
 use almanac_common::{
     entry::{EntryId, EntryOutput, entry_to_json, from_hex, to_hex},
@@ -64,12 +64,12 @@ pub struct LedgerOutput {
     /// it has a schema, which describes the entries its state module takes
     #[serde(default)]
     pub schema: bool,
-    /// the leader's key
-    pub leader: String,
-    /// whether the server leads it
+    /// its leaders' keys
+    pub leaders: Vec<String>,
+    /// whether the server is one of its leaders
     pub leads: bool,
-    /// the member the leader offers to lead, if it offers it to one
-    pub offered_to: Option<String>,
+    /// the server's role in it: `leader`, `admin` or `member`
+    pub role: String,
     pub members: Vec<MemberOutput>,
     pub rule: String,
 }
@@ -78,6 +78,13 @@ pub struct LedgerOutput {
 pub struct MemberOutput {
     pub key: String,
     pub name: String,
+    /// `leader`, `admin` (which adds and takes out members) or `member`
+    #[serde(default = "member")]
+    pub role: String,
+}
+
+fn member() -> String {
+    MemberRole::Member.as_str().into()
 }
 
 pub fn ledger_output(ledger: &Ledger<MdbxStore>) -> LedgerOutput {
@@ -92,15 +99,16 @@ pub fn ledger_output(ledger: &Ledger<MdbxStore>) -> LedgerOutput {
         views: config.views.iter().map(|m| m.name.clone()).collect(),
         reports: config.reports.iter().map(|m| m.name.clone()).collect(),
         schema: config.schema.is_some(),
-        leader: to_hex(&config.leader),
+        leaders: config.leaders().map(|m| to_hex(&m.key)).collect(),
         leads: env.leads(),
-        offered_to: config.offered_to.map(|k| to_hex(&k)),
+        role: env.role().map_or("", |r| r.as_str()).into(),
         members: config
             .members
             .iter()
             .map(|m| MemberOutput {
                 key: to_hex(&m.key),
                 name: m.name.clone(),
+                role: m.role.as_str().into(),
             })
             .collect(),
         rule: config.rule.clone(),
@@ -112,14 +120,9 @@ pub fn ledger_output(ledger: &Ledger<MdbxStore>) -> LedgerOutput {
 pub struct ConfigRequest {
     pub name: Option<String>,
     pub rule: Option<String>,
-    /// the members it keeps, renamed: devices become members with invites, never here
+    /// the members it keeps, renamed and with their roles: devices become members with invites,
+    /// never here
     pub members: Option<Vec<MemberOutput>>,
-    /// a member's key, offered to lead it: it leads once it takes over; empty takes the offer
-    /// back
-    pub leader: Option<String>,
-    /// take over the ledger, which its leader offers this server to lead, before the rest
-    #[serde(default)]
-    pub take_over: bool,
 }
 
 #[derive(Serialize)]
@@ -296,34 +299,26 @@ impl Peer {
                         Ok(Member {
                             key: key(&m.key)?,
                             name: m.name,
+                            role: MemberRole::parse(&m.role).ok_or_else(|| {
+                                ApiError::bad_request(format!("{} isn't a role", m.role))
+                            })?,
                         })
                     })
                     .collect::<Result<Vec<_>, ApiError>>()
             })
             .transpose()?;
-        let offer = match request.leader.as_deref().map(str::trim) {
-            None => None,
-            Some("") => Some(None),
-            Some(hex) => Some(Some(key(hex)?)),
-        };
         let found = self.ledger(ledger)?;
         let (id, library) = (found.id, self.library.clone());
-        let (name, rule, take_over) = (request.name, request.rule, request.take_over);
+        let (name, rule) = (request.name, request.rule);
         let report = blocking(move || {
-            if take_over {
-                library.take_over(&id).map_err(library_error)?;
-            }
-            let changes = name.is_some() || rule.is_some() || members.is_some() || offer.is_some();
-            if !changes {
+            if name.is_none() && rule.is_none() && members.is_none() {
                 return Ok(ApplyReport::default());
             }
             let config = library.get(&id).map(|l| l.config());
             let known = |key: &[u8; 32]| config.as_ref().is_some_and(|c| c.is_member(key));
-            let named = members.iter().flatten().map(|m| &m.key);
-            if named.chain(offer.iter().flatten()).any(|key| !known(key)) {
+            if members.iter().flatten().any(|m| !known(&m.key)) {
                 return Err(ApiError::bad_request(
-                    "only members are named or offered to lead: devices become members with \
-                     invites",
+                    "only members are named: devices become members with invites",
                 ));
             }
             library
@@ -338,18 +333,6 @@ impl Peer {
                         }
                         if let Some(members) = members {
                             c.members = members;
-                        }
-                        if let Some(offer) = offer {
-                            c.offered_to = offer;
-                        }
-                        // the leader, and whoever it's offered to, stay members
-                        for key in [Some(c.leader), c.offered_to].into_iter().flatten() {
-                            if !c.members.iter().any(|m| m.key == key) {
-                                c.members.push(Member {
-                                    key,
-                                    name: String::new(),
-                                });
-                            }
                         }
                     },
                     Modules::new(),

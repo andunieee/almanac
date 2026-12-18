@@ -1,6 +1,6 @@
-//! Invites to a ledger, which only its leader makes: the ledger, a nonce the leader keeps until
-//! it's used, and where to reach the leader. Whoever reads one asks the leader to make it a
-//! member ([`crate::net::Cmd::Join`]), and joins the ledger from it.
+//! Invites to a ledger, which only its leaders and admins make: the ledger, a nonce the one that
+//! made it (its `leader`) keeps until it's used, and where to reach it. Whoever reads one asks it
+//! to make it a member ([`crate::net::Cmd::Join`]), and joins the ledger from it.
 
 use iroh::{EndpointAddr, PublicKey, RelayUrl};
 use iroh_tickets::{ParseError, Ticket};

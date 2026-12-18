@@ -4,7 +4,8 @@
 //! the admin app. It runs one of the selected ledger's views, resolving the hypereffect elements
 //! it sends into widgets for the app to draw, keeps every ledger in sync with its other members,
 //! and changes some of the configs of those this device leads: their names, modules, members
-//! added, and who's offered to lead. The admin app changes the rest. The UI draws [`AppView`]s and the other views, and reports what the user does
+//! added and their roles. The admin app changes the rest. The UI draws [`AppView`]s and the other
+//! views, and reports what the user does
 //! with [`AlmanacApp::input`] and the rest. What the user says can be put into the state module's
 //! view by a model, with [`AlmanacApp::dictate`], when the ledger's leader lends one for it, and
 //! that model answers questions about the ledger, with [`AlmanacApp::ask`]. Its state and entries
@@ -32,7 +33,7 @@ pub use view::{Input, ViewTree, Widget};
 use iroh::PublicKey;
 use peers::{PeerBook, SourceKind};
 use almanac::{
-    LedgerId, Member, ModuleHash, Modules, Query, RedbStore, RunError, ViewError, ViewSession,
+    LedgerId, MemberRole, ModuleHash, Modules, Query, RedbStore, RunError, ViewError, ViewSession,
     entry_values, now_secs,
 };
 use almanac_common::entry::{EntryId, PeerPrefix, StoredEntry};
@@ -144,18 +145,16 @@ pub struct LedgerView {
     pub entries: u64,
     /// the version of its config
     pub version: u64,
-    /// this device leads it: it changes its config
+    /// this device is one of its leaders: it changes its config
     pub leads: bool,
-    /// who does, by name or a few characters of its id
-    pub leader: String,
-    /// the member the leader offers to lead, the same way, if it offers it to one; it leads
-    /// once it takes over
-    pub offered_to: Option<String>,
-    /// that's this device, which can take over
-    pub offered_to_me: bool,
+    /// this device's role in it: `leader`, `admin` (which adds and takes out members) or
+    /// `member`
+    pub role: String,
+    /// who leads it, by name or a few characters of their ids
+    pub leaders: Vec<String>,
     /// the CEL expression that says who may write what
     pub rule: String,
-    /// who syncs it, the leader first
+    /// who syncs it, its leaders first, then its admins
     pub members: Vec<MemberView>,
     /// the models its leader lends for inference, as `<account> · <model>`
     pub inference: Vec<String>,
@@ -167,11 +166,10 @@ pub struct LedgerView {
 pub struct MemberView {
     pub id: String,
     pub short: String,
-    /// the name the leader gave it, or else what it calls itself; empty if neither is known
+    /// the name a leader gave it, or else what it calls itself; empty if neither is known
     pub name: String,
-    pub leader: bool,
-    /// the leader offers it to lead
-    pub offered: bool,
+    /// `leader`, `admin` or `member`
+    pub role: String,
     pub is_me: bool,
 }
 
@@ -885,30 +883,30 @@ impl AlmanacApp {
         self.shared.cmd(net::Cmd::Join { invite })
     }
 
-    /// Offers to hand a ledger to one of its members, who leads it once it takes over (see
-    /// [`Self::take_over`]); this device leads until then, and stays a member after. An offer
-    /// to another member, or none (`peer` empty), takes it back.
-    pub fn hand_over(&self, id: String, peer: String) -> Result<(), AppError> {
+    /// Gives a member of a ledger this device leads the role `role`: `leader`, `admin` or
+    /// `member`.
+    pub fn set_role(&self, id: String, peer: String, role: String) -> Result<(), AppError> {
         let ledger = self.ledger(&id)?;
-        let key = match peer.trim() {
-            "" => None,
-            peer => Some(*parse_peer(peer)?.as_bytes()),
-        };
-        if let Some(key) = key
-            && ledger.config().name_of(&key).is_none()
-        {
-            return Err(failed("Only a member can lead it."));
+        let key = *parse_peer(&peer)?.as_bytes();
+        let role = MemberRole::parse(&role).ok_or_else(|| failed("That isn't a role."))?;
+        if !ledger.config().is_member(&key) {
+            return Err(failed("Only a member has a role."));
         }
-        self.shared
-            .reconfigure(&ledger.id, |c| c.offered_to = key, Modules::new())?;
+        self.shared.reconfigure(
+            &ledger.id,
+            |c| c.members.iter_mut().filter(|m| m.key == key).for_each(|m| m.role = role),
+            Modules::new(),
+        )?;
         Ok(())
     }
 
-    /// Leads a ledger whose leader offers it to this device: it changes its config from then on.
-    pub fn take_over(&self, id: String) -> Result<(), AppError> {
-        let ledger = parse_ledger(&id)?;
-        self.shared.library.take_over(&ledger)?;
-        self.shared.changed_config(&ledger);
+    /// Takes a member out of a ledger this device leads, or is an admin of (which takes out
+    /// only members that are neither leaders nor admins).
+    pub fn remove_member(&self, id: String, peer: String) -> Result<(), AppError> {
+        let ledger = self.ledger(&id)?;
+        let key = *parse_peer(&peer)?.as_bytes();
+        self.shared
+            .reconfigure(&ledger.id, |c| c.members.retain(|m| m.key != key), Modules::new())?;
         Ok(())
     }
 
@@ -928,12 +926,12 @@ impl AlmanacApp {
             .into_iter()
             .filter(|l| {
                 let config = l.config();
-                config.leader == me && config.is_member(&key)
+                config.leads(&me) && config.is_member(&key)
             })
             .collect::<Vec<_>>();
         if led.is_empty() {
             return Err(failed(
-                "Only the leader of a ledger it's a member of names it.",
+                "Only a leader of a ledger it's a member of names it.",
             ));
         }
         for ledger in led {
@@ -942,13 +940,10 @@ impl AlmanacApp {
             }
             self.shared.reconfigure(
                 &ledger.id,
-                |c| match c.members.iter_mut().find(|m| m.key == key) {
-                    Some(member) => member.name = name.clone(),
-                    // the leader, where the config doesn't list it as a member too
-                    None => c.members.push(Member {
-                        key,
-                        name: name.clone(),
-                    }),
+                |c| {
+                    (c.members.iter_mut())
+                        .filter(|m| m.key == key)
+                        .for_each(|m| m.name = name.clone())
                 },
                 Modules::new(),
             )?;
@@ -978,7 +973,7 @@ impl AlmanacApp {
             .library
             .list()
             .iter()
-            .any(|l| l.config().leader == *self.shared.node.node_id.as_bytes())
+            .any(|l| l.config().leads(self.shared.node.node_id.as_bytes()))
         {
             self.name_peer(me, name)?;
         }
@@ -1440,7 +1435,7 @@ impl AlmanacApp {
                 let key = id.as_bytes();
                 let via = connected.get(&id);
                 let member_of = config.as_ref().filter(|c| c.is_member(key));
-                let leads = config.as_ref().filter(|c| c.leader == *me.as_bytes());
+                let leads = config.as_ref().filter(|c| c.leads(me.as_bytes()));
                 let given = member_of.and_then(|c| c.name_of(key).filter(|n| !n.is_empty()));
                 PeerView {
                     id: id.to_string(),
@@ -1501,7 +1496,12 @@ impl AlmanacApp {
         PeersView {
             name: lock(&shared.name).clone(),
             node_id: shared.node.node_id.to_string(),
-            can_invite: config.as_ref().is_some_and(|c| c.leader == *me.as_bytes()),
+            can_invite: config.as_ref().is_some_and(|c| {
+                matches!(
+                    c.role_of(me.as_bytes()),
+                    Some(MemberRole::Leader | MemberRole::Admin)
+                )
+            }),
             known,
             nearby,
             bluetooth: shared.bluetooth,
@@ -1555,15 +1555,9 @@ impl AlmanacApp {
             .map_or(0, |e| e.len() as u64);
         let names = |modules: &[almanac::Module]| modules.iter().map(|m| m.name.clone()).collect();
         let me = self.shared.node.node_id;
-        // the leader, even where the config doesn't list it as a member too
-        let leader_too = config.name_of(&config.leader).is_none().then(|| Member {
-            key: config.leader,
-            name: String::new(),
-        });
         let mut members: Vec<MemberView> = config
             .members
             .iter()
-            .chain(leader_too.as_ref())
             .filter_map(|m| {
                 let key = PublicKey::from_bytes(&m.key).ok()?;
                 let name = match m.name.as_str() {
@@ -1575,13 +1569,13 @@ impl AlmanacApp {
                     id: key.to_string(),
                     short: key.fmt_short().to_string(),
                     name,
-                    leader: m.key == config.leader,
-                    offered: config.offered_to == Some(m.key),
+                    role: m.role.as_str().into(),
                     is_me: key == me,
                 })
             })
             .collect();
-        members.sort_by_key(|m| !m.leader);
+        let rank = |role: &str| ["leader", "admin"].iter().position(|r| *r == role).unwrap_or(2);
+        members.sort_by_key(|m| rank(&m.role));
         let called = |m: &MemberView| {
             if m.name.is_empty() {
                 m.short.clone()
@@ -1589,12 +1583,7 @@ impl AlmanacApp {
                 m.name.clone()
             }
         };
-        let leader = members
-            .iter()
-            .find(|m| m.leader)
-            .map(called)
-            .unwrap_or_default();
-        let offered_to = members.iter().find(|m| m.offered).map(called);
+        let leaders = (members.iter()).filter(|m| m.role == "leader").map(called).collect();
         let used = self.shared.inference(ledger);
         let inference_used = (config.inference.iter())
             .position(|a| used.as_ref().is_some_and(|u| u.id() == a.id() && u.model == a.model))
@@ -1611,10 +1600,9 @@ impl AlmanacApp {
             selected,
             entries,
             version: config.version,
-            leads: config.leader == *me.as_bytes(),
-            leader,
-            offered_to,
-            offered_to_me: config.offered_to == Some(*me.as_bytes()),
+            leads: config.leads(me.as_bytes()),
+            role: (config.role_of(me.as_bytes())).map_or("", |r| r.as_str()).into(),
+            leaders,
             rule: config.rule.clone(),
             members,
             inference: (config.inference.iter())

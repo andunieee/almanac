@@ -1,6 +1,6 @@
 //! This app as a almanac peer: the ledgers it holds, kept in sync with their other members
-//! over iroh. It's only ever a member: ledgers are founded and led in the almanac apps, so it
-//! never changes a config, nor takes over a ledger it's offered to lead.
+//! over iroh. It only acts as a member: ledgers are founded and led in the almanac apps, so it
+//! never changes a config.
 
 use std::collections::{HashSet, VecDeque};
 use std::path::Path;

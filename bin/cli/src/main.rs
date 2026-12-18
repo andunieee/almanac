@@ -1,4 +1,4 @@
-use almanac::{ApplyReport, MdbxStore, Modules, Query, RunEnvironment};
+use almanac::{ApplyReport, MdbxStore, Query, RunEnvironment};
 use almanac_common::report::Params;
 use almanac_common::{
     entry::{EntryId, from_hex, to_hex, values_to_json},
@@ -67,8 +67,8 @@ enum Command {
     /// the ledger, the files changed since the config they're of, and the peers, with what
     /// each doesn't have yet
     Status,
-    /// as the ledger's leader: compile the programs, and make the files its config (founding it,
-    /// the first time), committed
+    /// as one of the ledger's leaders: compile the programs, and make the files its config
+    /// (founding it, the first time), committed; as an admin, only its members change
     Apply {
         /// the commit's message (default: the version, and the files changed)
         #[arg(long, short)]
@@ -147,14 +147,9 @@ enum Command {
         #[arg(long)]
         unapplied: bool,
     },
-    /// as the ledger's leader: print an invite to it, used once, which makes the device that
-    /// uses it a member while `alm sync` runs here
+    /// as one of the ledger's leaders or admins: print an invite to it, used once, which makes
+    /// the device that uses it a member while `alm sync` runs here
     Invite,
-    /// hand the ledger's leadership over
-    Lead {
-        #[command(subcommand)]
-        action: Lead,
-    },
     /// the peers the ledger is synced with: its members, and those added
     Peers {
         #[command(subcommand)]
@@ -163,17 +158,6 @@ enum Command {
     /// sync the ledger with every peer, until it's stopped: it says when it seems to be in sync
     /// with those it reaches
     Sync,
-}
-
-#[derive(Subcommand)]
-enum Lead {
-    /// as its leader: offer a member (by its name, or key) to lead it, which it does once it
-    /// takes over
-    Offer { member: String },
-    /// as its leader: take the offer back
-    Cancel,
-    /// take over the ledger, which its leader offers this peer to lead
-    Take,
 }
 
 #[derive(Subcommand)]
@@ -270,10 +254,7 @@ fn main() -> anyhow::Result<()> {
             let _lock = here.lock()?;
             let peer = here.open()?;
             let ledger = peer.ledger()?;
-            let report = match command {
-                Command::Lead { action } => lead(&peer, &ledger, action)?,
-                command => change(&mut ledger.env(), command)?,
-            };
+            let report = change(&mut ledger.env(), command)?;
             print_report(&report)?;
             files::catch_up(&here, &ledger)
         }
@@ -329,27 +310,6 @@ fn change(
         _ => unreachable!(),
     };
     Ok(report)
-}
-
-fn lead(
-    peer: &Peer,
-    ledger: &almanac_node::Ledger<MdbxStore>,
-    action: Lead,
-) -> anyhow::Result<ApplyReport> {
-    let offer = match action {
-        Lead::Take => {
-            let report = peer.library.take_over(&ledger.id)?;
-            writeln!(
-                std::io::stderr(),
-                "this peer leads the ledger now: sync it for the others to know"
-            )?;
-            return Ok(report);
-        }
-        Lead::Cancel => None,
-        Lead::Offer { member } => Some(member_key(&ledger.config().members, &member)?),
-    };
-    peer.library
-        .reconfigure(&ledger.id, |c| c.offered_to = offer, Modules::new())
 }
 
 fn init(dir: Option<PathBuf>, title: Option<String>, name: Option<String>) -> anyhow::Result<()> {
@@ -429,16 +389,10 @@ fn status(here: &Here) -> anyhow::Result<()> {
         format!("{name} ({})", &to_hex(key)[..10])
     };
     writeln!(out, "{} {}", config.name, ledger.id)?;
-    writeln!(out, "config v{}, led by {}", config.version, named(&config.leader))?;
-    let role = if config.leader == *me.as_bytes() {
-        "its leader"
-    } else {
-        "a member"
-    };
+    let leaders: Vec<String> = config.leaders().map(|m| named(&m.key)).collect();
+    writeln!(out, "config v{}, led by {}", config.version, leaders.join(", "))?;
+    let role = config.role_of(me.as_bytes()).map_or("not a member", |r| r.as_str());
     writeln!(out, "this peer: {}, {role}", named(me.as_bytes()))?;
-    if let Some(offered) = config.offered_to {
-        writeln!(out, "the lead is offered to {}", named(&offered))?;
-    }
 
     let working = project::read_dir(&here.root)?;
     let (applied, missing) = project::export(&ledger);
@@ -666,19 +620,6 @@ fn report(
         None => std::io::stdout().write_all(&file.body)?,
     }
     Ok(())
-}
-
-/// A member's key, by its name or the start of its key.
-fn member_key(members: &[almanac::Member], member: &str) -> anyhow::Result<[u8; 32]> {
-    let member = member.trim();
-    let found: Vec<&almanac::Member> = (members.iter())
-        .filter(|m| m.name == member || to_hex(&m.key).starts_with(&member.to_lowercase()))
-        .collect();
-    match found.as_slice() {
-        [one] => Ok(one.key),
-        [] => Err(anyhow!("there's no member {member}")),
-        _ => Err(anyhow!("there's more than one member {member}: say its key")),
-    }
 }
 
 pub fn print_report(report: &ApplyReport) -> anyhow::Result<()> {

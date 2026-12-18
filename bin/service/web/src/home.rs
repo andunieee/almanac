@@ -1,6 +1,6 @@
-//! Taking a ledger elsewhere: its files, to edit and push with the CLI, and handing it over to a
+//! Taking a ledger elsewhere: its files, to edit and apply with the CLI, and handing it over to a
 //! peer of the user's own (a computer at home), which keeps it running, with everything it holds,
-//! for free, once it leads it and the service lets it go.
+//! for free, once it's one of its leaders and the service lets it go.
 
 use crate::{Problem, api};
 use leptos::{prelude::*, task::spawn_local};
@@ -14,11 +14,10 @@ pub fn Home(ledger: api::Ledger, reload: RwSignal<u32>) -> impl IntoView {
     let busy = RwSignal::new(false);
     let ledger = StoredValue::new(ledger);
     let id = ledger.with_value(|l| l.id.clone());
-    let offered = ledger.with_value(|l| l.offered_to.clone());
     let others: Vec<api::Member> = ledger.with_value(|l| {
         l.members
             .iter()
-            .filter(|m| m.key != l.leader)
+            .filter(|m| m.role != "leader")
             .cloned()
             .collect()
     });
@@ -35,12 +34,14 @@ pub fn Home(ledger: api::Ledger, reload: RwSignal<u32>) -> impl IntoView {
             busy.set(false);
         });
     };
-    let offer = move |key: String| {
+    let make_leader = move |key: String| {
         error.set(None);
         let url = format!("/api/{}/config", ledger.with_value(|l| l.id.clone()));
+        let mut members = ledger.with_value(|l| l.members.clone());
+        members.iter_mut().filter(|m| m.key == key).for_each(|m| m.role = "leader".into());
         busy.set(true);
         spawn_local(async move {
-            match api::put::<Value>(&url, &json!({ "leader": key })).await {
+            match api::put::<Value>(&url, &json!({ "members": members })).await {
                 Ok(_) => reload.update(|n| *n += 1),
                 Err(err) => error.set(Some(err)),
             }
@@ -61,13 +62,13 @@ pub fn Home(ledger: api::Ledger, reload: RwSignal<u32>) -> impl IntoView {
             <p>"Everything the ledger is made of, as a directory: its programs (their sources), "
                 <code>"ledger.toml"</code>" (its name and members), "<code>"rule.cel"</code>
                 " (who may write what) and "<code>"providers.toml"</code>". Edit them, and apply them with the \
-                Almanac CLI, in their directory, as the leader: "<code>"alm apply"</code>"."</p>
+                Almanac CLI, in their directory, as one of its leaders: "<code>"alm apply"</code>"."</p>
             <a class="button" href=format!("/app/api/ledgers/{id}/export") download="">"Download its files"</a>
         </section>
         <section class="panel">
             <h2>"Keep it running at home"</h2>
-            <p>"A ledger runs on any of its members, and its leader is who changes it. A computer of yours that \
-                leads it keeps it, with all its entries, at no cost: the service can let it go then, \
+            <p>"A ledger runs on any of its members, and its leaders are who change it. A computer of yours \
+                that leads it keeps it, with all its entries, at no cost: the service can let it go then, \
                 and your apps sync with it instead."</p>
             {(!leads).then(|| view! {
                 <p class="muted">"The service doesn't lead this ledger, so it can't hand it over."</p>
@@ -80,7 +81,7 @@ pub fn Home(ledger: api::Ledger, reload: RwSignal<u32>) -> impl IntoView {
                         <pre class="mono">{format!("alm join {code}")}</pre>
                     })}
                 </li>
-                <li>"Once it's a member, offer it the lead:"
+                <li>"Once it's a member, make it a leader:"
                     {if others.is_empty() {
                         view! { <p class="muted small">"No other member yet."</p> }.into_any()
                     } else {
@@ -97,7 +98,7 @@ pub fn Home(ledger: api::Ledger, reload: RwSignal<u32>) -> impl IntoView {
                                         <li class="row">
                                             <span class="grow">{label}</span>
                                             <button type="button" disabled=move || busy.get() || !leads
-                                                on:click=move |_| offer(key.clone())>"Offer it the lead"</button>
+                                                on:click=move |_| make_leader(key.clone())>"Make it a leader"</button>
                                         </li>
                                     }
                                 }).collect_view()}
@@ -105,17 +106,14 @@ pub fn Home(ledger: api::Ledger, reload: RwSignal<u32>) -> impl IntoView {
                         }.into_any()
                     }}
                     <Problem error=error/>
-                    {offered.map(|to| view! { <p class="muted small">"Offered to "<span class="mono">{to}</span>"."</p> })}
                 </li>
-                <li>"On it, take the lead, and tell the service:"
-                    <pre class="mono">{move || format!(
-                        "alm lead take\nalm peers add {t}\nalm sync",
-                        t = ticket(),
-                    )}</pre>
+                <li>"On it, sync with the service, to know it leads:"
+                    <pre class="mono">{move || format!("alm peers add {t}\nalm sync", t = ticket())}</pre>
                 </li>
-                <li>"Once it leads, delete the ledger here, in Settings: it stays on your computer, and on its other \
-                    members' devices. From then on, change its files there, and "<code>"alm apply"</code>
-                    " them."</li>
+                <li>"Once it leads, take the service out of the ledger's members there (in "<code>"ledger.toml"</code>
+                    ", then "<code>"alm apply"</code>"), and delete the ledger here, in Settings: it stays on your \
+                    computer, and on its other members' devices. From then on, change its files there, and "
+                    <code>"alm apply"</code>" them."</li>
             </ol>
         </section>
     }

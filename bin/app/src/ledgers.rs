@@ -119,17 +119,19 @@ impl Component for LedgerCard {
                             nav.show_view();
                         }))
                     })
+                    .maybe(ledger.leads || ledger.role == "admin", |el| {
+                        el.child(
+                            Btn::new("Members")
+                                .text()
+                                .on_press(move |()| editing.set(Editing::Members)),
+                        )
+                    })
                     .maybe(ledger.leads, |el| {
                         let current = current.clone();
                         el.child(Btn::new("Rename").text().on_press(move |()| {
                             name.set(current.clone());
                             editing.set(Editing::Name);
                         }))
-                        .child(
-                            Btn::new("Members")
-                                .text()
-                                .on_press(move |()| editing.set(Editing::Members)),
-                        )
                         .child(Btn::new("Update state module…").text().on_press(update))
                         .child(
                             Btn::new("Modules")
@@ -148,12 +150,12 @@ impl Component for LedgerCard {
         let members = ledger
             .members
             .iter()
-            .filter(|m| !m.leader)
+            .filter(|m| m.role != "leader")
             .map(|m| {
-                if m.name.is_empty() {
-                    m.short.clone()
-                } else {
-                    m.name.clone()
+                let name = if m.name.is_empty() { &m.short } else { &m.name };
+                match m.role.as_str() {
+                    "admin" => format!("{name} (admin)"),
+                    _ => name.clone(),
                 }
             })
             .collect::<Vec<_>>();
@@ -178,35 +180,17 @@ impl Component for LedgerCard {
                 p.text_muted,
             ))
             .child(small(
-                if ledger.leads {
-                    format!("This device ({}) leads it.", ledger.leader)
-                } else {
-                    format!("Led by {}.", ledger.leader)
-                },
+                format!(
+                    "Led by {}.{}",
+                    ledger.leaders.join(", "),
+                    match ledger.role.as_str() {
+                        "leader" => " This device is one of its leaders.",
+                        "admin" => " This device is an admin of it: it adds and takes out members.",
+                        _ => "",
+                    }
+                ),
                 p.text_muted,
             ))
-            .maybe(ledger.offered_to_me, |el| {
-                let (model, id) = (model.clone(), id.clone());
-                el.child(
-                    button_row()
-                        .child(small(
-                            format!("{} offers this device to lead it.", ledger.leader),
-                            p.text,
-                        ))
-                        .child(
-                            Btn::new("Take over")
-                                .text()
-                                .on_press(move |()| problem.set(model.take_over(&id))),
-                        ),
-                )
-            })
-            .maybe_child(
-                ledger
-                    .offered_to
-                    .as_ref()
-                    .filter(|_| !ledger.offered_to_me)
-                    .map(|to| small(format!("Offered to {to}."), p.text_muted)),
-            )
             .child(small(
                 if members.is_empty() {
                     "No other members.".to_string()
@@ -418,8 +402,16 @@ fn label_text(p: &crate::theme::Palette, text: String) -> impl IntoElement {
     label().font_size(12.).color(p.text).text(text)
 }
 
-/// A ledger's members, as its leader sees them: they can be offered to lead. Devices become
-/// members with invites (see the Peers tab). Only the admin app takes them out.
+/// The roles a leader gives members, and what's pressed to give each.
+const ROLES: [(&str, &str); 3] = [
+    ("leader", "Make a leader"),
+    ("admin", "Make an admin"),
+    ("member", "Make a member"),
+];
+
+/// A ledger's members, as its leaders and admins see them: leaders give them roles, and take them
+/// out, and admins take out members that are neither. Devices become members with invites (see
+/// the Peers tab).
 #[derive(PartialEq)]
 struct Members(LedgerView);
 
@@ -433,28 +425,40 @@ impl Component for Members {
         rect()
             .width(Size::fill())
             .spacing(6.)
-            .children(ledger.members.iter().filter(|m| !m.leader).map(|member| {
-                let (lead_model, lead_id, peer) =
-                    (model.clone(), ledger.id.clone(), member.id.clone());
-                // offering it again takes the offer back
-                let (lead_peer, lead_label) = match member.offered {
-                    true => (String::new(), "Take back the offer"),
-                    false => (peer.clone(), "Offer to lead"),
+            .children(ledger.members.iter().filter(|m| !m.is_me).map(|member| {
+                let name = if member.name.is_empty() {
+                    member.short.clone()
+                } else {
+                    format!("{} ({})", member.name, member.short)
                 };
+                let removable = ledger.leads || member.role == "member";
                 button_row()
                     .child(
                         label()
                             .font_size(12.)
                             .color(p.text)
-                            .text(if member.name.is_empty() {
-                                member.short.clone()
-                            } else {
-                                format!("{} ({})", member.name, member.short)
-                            }),
+                            .text(format!("{name} · {}", member.role)),
                     )
-                    .child(Btn::new(lead_label).text().on_press(move |()| {
-                        problem.set(lead_model.hand_over(&lead_id, &lead_peer))
-                    }))
+                    .maybe(ledger.leads, |row| {
+                        let others = ROLES.into_iter().filter(|(r, _)| *r != member.role);
+                        row.children(others.map(|(role, label)| {
+                            let (model, id) = (model.clone(), ledger.id.clone());
+                            let peer = member.id.clone();
+                            Btn::new(label)
+                                .text()
+                                .on_press(move |()| problem.set(model.set_role(&id, &peer, role)))
+                                .into_element()
+                        }))
+                    })
+                    .maybe(removable, |row| {
+                        let (model, id) = (model.clone(), ledger.id.clone());
+                        let peer = member.id.clone();
+                        row.child(
+                            Btn::new("Take out")
+                                .text()
+                                .on_press(move |()| problem.set(model.remove_member(&id, &peer))),
+                        )
+                    })
                     .into_element()
             }))
             .maybe_child(failure(&p, problem.read().clone()))

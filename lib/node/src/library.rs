@@ -1,7 +1,8 @@
 //! The ledgers a peer holds, the same way on every peer (apps and servers). Each is known by its
 //! id, and has its own entries, states and config: they're independent of each other. A ledger
 //! is founded here (this peer leads it) or joined from a member that has it, and its config is
-//! changed by its leader, here, or followed from peers that have a newer one.
+//! changed by its leaders, here, or followed from peers that have another (see
+//! [`almanac::supersedes`]).
 //!
 //! On disk, `<dir>/<id>/` holds the store (`store/`) and what the config names by hash, its
 //! modules' WASM and its sources (`files/<hash>`). `<dir>/invites.json` has the nonces of the
@@ -10,7 +11,7 @@
 use crate::net::LedgerInfo;
 use crate::session::SharedEnv;
 use almanac::{
-    ApplyReport, Author, Config, LedgerId, Lineage, Member, ModuleHash, Modules, Role,
+    ApplyReport, Author, Config, LedgerId, Lineage, Member, MemberRole, ModuleHash, Modules, Role,
     RunEnvironment, Store,
 };
 use std::{
@@ -36,7 +37,7 @@ impl<S: Store + 'static> Ledger<S> {
         self.env().config().clone()
     }
 
-    /// Its config, and what proves it's its leader's.
+    /// Every config it had, which prove the one in effect is its leaders'.
     pub fn lineage(&self) -> Lineage {
         self.env().lineage().clone()
     }
@@ -61,6 +62,7 @@ impl<S: Store + 'static> Ledger<S> {
             id: self.id,
             name: self.name(),
             version: config.version,
+            head: self.env().lineage().latest().hash(),
             size: self.modules().values().map(|w| w.len() as u64).sum(),
         }
     }
@@ -122,12 +124,15 @@ impl<S: Store + Send + 'static> Library<S> {
         &self.author
     }
 
-    /// The nonce of a new invite to a ledger this peer leads.
+    /// The nonce of a new invite to a ledger this peer leads, or is an admin of.
     pub fn invite(&self, id: &LedgerId) -> anyhow::Result<[u8; 16]> {
         let ledger = self.ledger(id)?;
         anyhow::ensure!(
-            ledger.config().leader == self.author.public(),
-            "only its leader invites to a ledger"
+            matches!(
+                ledger.env().role(),
+                Some(MemberRole::Leader | MemberRole::Admin)
+            ),
+            "only its leaders and admins invite to a ledger"
         );
         let mut nonce = [0; 16];
         getrandom::fill(&mut nonce).map_err(|e| anyhow::anyhow!("no randomness: {e}"))?;
@@ -153,7 +158,12 @@ impl<S: Store + Send + 'static> Library<S> {
         anyhow::ensure!(pending.len() < before, "that invite isn't valid");
         if !self.ledger(id)?.config().is_member(&key) {
             let name = name.trim().to_string();
-            self.reconfigure(id, |c| c.members.push(Member { key, name }), Modules::new())?;
+            let member = Member {
+                key,
+                name,
+                role: MemberRole::Member,
+            };
+            self.reconfigure(id, |c| c.members.push(member), Modules::new())?;
         }
         self.keep_pending(&pending)
     }
@@ -212,17 +222,14 @@ impl<S: Store + Send + 'static> Library<S> {
         let founder = Member {
             key: self.author.public(),
             name: me.trim().to_string(),
+            role: MemberRole::Leader,
         };
         let state = ModuleHash::of(&wasm);
         modules.insert(state, wasm);
         let mut first = Config::first(founder, name, state);
         change(&mut first);
         first.check().map_err(anyhow::Error::msg)?;
-        let lineage = Lineage {
-            handovers: Vec::new(),
-            config: self.author.sign_config(first),
-        };
-        self.join(lineage, modules)
+        self.join(Lineage::founded(self.author.sign_config(first)), modules)
     }
 
     /// Adds a ledger from a member that has it: its lineage, and what its config names.
@@ -263,7 +270,8 @@ impl<S: Store + Send + 'static> Library<S> {
             .ok_or_else(|| anyhow::anyhow!("no such ledger"))
     }
 
-    /// Changes a ledger's config, as its leader; `modules` has the WASM of the modules it names
+    /// Changes a ledger's config, as one of its leaders (or an admin, adding and taking out
+    /// members); `modules` has the WASM of the modules it names
     /// that aren't here yet. Rebuilds its state, reporting the entries rejected under it.
     pub fn reconfigure(
         &self,
@@ -281,11 +289,6 @@ impl<S: Store + Send + 'static> Library<S> {
         drop(env);
         self.keep_modules(&ledger, modules, &config);
         Ok(report?)
-    }
-
-    /// Takes over a ledger whose leader offers this peer to lead it.
-    pub fn take_over(&self, id: &LedgerId) -> anyhow::Result<ApplyReport> {
-        Ok(self.ledger(id)?.env().take_over()?)
     }
 
     /// Runs another build of a ledger's state module, as its leader: its state is rebuilt with it.
@@ -319,8 +322,8 @@ impl<S: Store + Send + 'static> Library<S> {
             .collect()
     }
 
-    /// Follows a ledger's newer config from a peer, with what it names that isn't here yet.
-    /// Returns `None` if it isn't newer.
+    /// Follows a ledger's configs from a peer, with what they name that isn't here yet, if
+    /// they're the ones to keep (see [`almanac::supersedes`]). Returns `None` if they aren't.
     pub fn follow(
         &self,
         id: &LedgerId,

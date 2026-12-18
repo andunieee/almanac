@@ -52,14 +52,13 @@ pub struct LedgerView {
     pub id: String,
     pub name: String,
     pub version: u64,
-    /// this device leads it: it changes its config
+    /// this device is one of its leaders: it changes its config
     pub leads: bool,
-    /// who does, by name or a few characters of its key
-    pub leader: String,
-    /// the member the leader offers to lead, by name, if it offers it to one
-    pub offered_to: Option<String>,
-    /// that's this device, which can take over
-    pub offered_to_me: bool,
+    /// this device's role in it: `leader`, `admin` (which adds and takes out members) or
+    /// `member`
+    pub role: String,
+    /// who leads it, by name or a few characters of their keys
+    pub leaders: Vec<String>,
     pub rule: String,
     pub members: Vec<MemberView>,
     /// the models it lends for inference and for speech, the first of each the one apps use
@@ -99,8 +98,8 @@ pub struct MemberView {
     pub key: String,
     pub short: String,
     pub name: String,
-    pub leader: bool,
-    pub offered: bool,
+    /// `leader`, `admin` or `member`
+    pub role: String,
     pub me: bool,
 }
 
@@ -353,19 +352,20 @@ impl Admin {
     fn led(&self, id: &str) -> Result<Arc<Ledger<RedbStore>>, String> {
         let ledger = self.ledger(id)?;
         if !ledger.env().leads() {
-            return Err("Only its leader changes a ledger.".into());
+            return Err("Only its leaders change a ledger.".into());
         }
         Ok(ledger)
     }
 
-    /// Changes the config of a ledger it leads, and tells its peers.
+    /// Changes the config of a ledger it leads (or is an admin of, adding and taking out
+    /// members), and tells its peers.
     fn reconfigure(
         &self,
         id: &str,
         change: impl FnOnce(&mut Config),
         modules: Modules,
     ) -> Result<almanac::ApplyReport, String> {
-        let ledger = self.led(id)?;
+        let ledger = self.ledger(id)?;
         let report = self
             .library
             .reconfigure(&ledger.id, change, modules)
@@ -465,12 +465,11 @@ impl Admin {
                 key: to_hex(&m.key),
                 short: short(&m.key),
                 name: m.name.clone(),
-                leader: m.key == config.leader,
-                offered: config.offered_to == Some(m.key),
+                role: m.role.as_str().into(),
                 me: m.key == me,
             })
             .collect();
-        members.sort_by_key(|m| !m.leader);
+        members.sort_by_key(|m| ["leader", "admin", "member"].iter().position(|r| *r == m.role));
         let lent = |account: &Account| Lent {
             account: account.id(),
             model: account.model.clone(),
@@ -495,10 +494,9 @@ impl Admin {
             id: ledger.id.to_hex(),
             name: config.name.clone(),
             version: config.version,
-            leads: config.leader == me,
-            leader: called(&config.leader),
-            offered_to: config.offered_to.as_ref().map(called),
-            offered_to_me: config.offered_to == Some(me),
+            leads: config.leads(&me),
+            role: config.role_of(&me).map_or("", |r| r.as_str()).into(),
+            leaders: config.leaders().map(|m| called(&m.key)).collect(),
             rule: config.rule.clone(),
             members,
             inference: config.inference.iter().map(lent).collect(),
@@ -532,8 +530,8 @@ impl Admin {
 
     // members
 
-    /// An invite to a ledger this device leads, used once: the device that uses it becomes a
-    /// member.
+    /// An invite to a ledger this device leads, or is an admin of, used once: the device that
+    /// uses it becomes a member.
     pub fn invite(&self, id: &str) -> Result<String, String> {
         let ledger = self.ledger(id)?;
         let nonce = self
@@ -566,51 +564,24 @@ impl Admin {
     /// Takes the member `key` (hex) out. It stops syncing the ledger.
     pub fn remove_member(&self, id: &str, key: &str) -> Result<(), String> {
         let key = key.to_string();
-        let config = self.ledger(id)?.config();
-        if to_hex(&config.leader) == key {
-            return Err("The leader can't be taken out: offer it to another member first.".into());
-        }
+        self.reconfigure(id, |c| c.members.retain(|m| to_hex(&m.key) != key), Modules::new())
+            .map(|_| ())
+    }
+
+    /// Gives the member `key` (hex) the role `role`: `leader`, `admin` or `member`.
+    pub fn set_role(&self, id: &str, key: &str, role: &str) -> Result<(), String> {
+        let role = almanac::MemberRole::parse(role).ok_or("That isn't a role.")?;
+        let key = key.to_string();
         self.reconfigure(
             id,
             |c| {
-                c.members.retain(|m| to_hex(&m.key) != key);
-                if c.offered_to.is_some_and(|k| to_hex(&k) == key) {
-                    c.offered_to = None;
-                }
+                (c.members.iter_mut())
+                    .filter(|m| to_hex(&m.key) == key)
+                    .for_each(|m| m.role = role)
             },
             Modules::new(),
         )
         .map(|_| ())
-    }
-
-    /// Offers the member `key` (hex) to lead the ledger, which it does once it takes over; or,
-    /// without one, takes the offer back.
-    pub fn offer_lead(&self, id: &str, key: Option<&str>) -> Result<(), String> {
-        let config = self.ledger(id)?.config();
-        let to = match key {
-            Some(key) => Some(
-                config
-                    .members
-                    .iter()
-                    .find(|m| to_hex(&m.key) == key)
-                    .ok_or("That's not a member.")?
-                    .key,
-            ),
-            None => None,
-        };
-        self.reconfigure(id, |c| c.offered_to = to, Modules::new())
-            .map(|_| ())
-    }
-
-    /// Leads a ledger whose leader offers this device to lead it.
-    pub fn take_over(&self, id: &str) -> Result<(), String> {
-        let ledger = self.ledger(id)?;
-        self.library
-            .take_over(&ledger.id)
-            .map_err(|e| format!("{e:#}"))?;
-        self.spread(&ledger.id);
-        self.changed();
-        Ok(())
     }
 
     /// Lends the members `model` of the account `account` for `what`, after those lent: its key

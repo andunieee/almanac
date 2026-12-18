@@ -35,10 +35,10 @@ pub(crate) async fn index(
                         @let config = ledger.config();
                         li {
                             (ledger.name()) " · " (ledger.id) br;
-                            @if config.leader == *state.peer.node.node_id.as_bytes() {
-                                "led by this server"
+                            @if config.leads(state.peer.node.node_id.as_bytes()) {
+                                "led by this server, among others"
                             } @else {
-                                "led by " (to_hex(&config.leader))
+                                "led by " (config.leaders().map(|m| to_hex(&m.key)).collect::<Vec<_>>().join(", "))
                             }
                             " · " (config.members.len()) " members · rule " code { (config.rule) }
                         }
@@ -55,8 +55,8 @@ pub(crate) async fn index(
                     li { code { "GET /api/ledgers" } }
                     li { code { "POST /api/ledgers?name=<name>" } ", with a state module's WASM: founds a ledger this server leads, running it" }
                     li { code { "POST /api/join" } ", with " code { "{\"invite\": <an invite its leader made>}" } }
-                    li { code { "POST /api/<ledger>/invite" } ", as its leader: " code { "{\"invite\": …}" } ", used once" }
-                    li { code { "PUT /api/<ledger>/config" } ", with any of " code { "name" } ", " code { "rule" } ", " code { "members" } ", " code { "leader" } " (offered to lead; it leads once it takes over), " code { "take_over" } }
+                    li { code { "POST /api/<ledger>/invite" } ", as one of its leaders or admins: " code { "{\"invite\": …}" } ", used once" }
+                    li { code { "PUT /api/<ledger>/config" } ", with any of " code { "name" } ", " code { "rule" } ", " code { "members" } " (each with its " code { "role" } ": leader, admin or member)" }
                     li { code { "PUT /api/<ledger>/modules/state" } ", with another build of its state module, which rebuilds its state" }
                     li { code { "GET /api/<ledger>/state?path=<path>" } }
                     li { code { "GET /api/<ledger>/entries" } }

@@ -127,11 +127,9 @@ pub struct Ledger {
     /// the names of its views, which its config calls reports
     #[serde(default, rename = "reports")]
     pub views: Vec<String>,
-    pub leader: String,
+    /// its leaders' keys
+    pub leaders: Vec<String>,
     pub leads: bool,
-    /// the member it's offered to lead, if it's offered to one
-    #[serde(default)]
-    pub offered_to: Option<String>,
     pub members: Vec<Member>,
     pub rule: String,
 }
@@ -140,6 +138,13 @@ pub struct Ledger {
 pub struct Member {
     pub key: String,
     pub name: String,
+    /// `leader`, `admin` or `member`
+    #[serde(default = "member")]
+    pub role: String,
+}
+
+fn member() -> String {
+    "member".into()
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]

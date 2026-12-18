@@ -2524,23 +2524,20 @@ impl App {
                 let config = book.ledger.config();
                 ui.label(format!("Members of {}:", config.name));
                 for m in &config.members {
-                    let role = if m.key == config.leader {
-                        " (leader)"
-                    } else if config.offered_to == Some(m.key) {
-                        " (offered to lead)"
-                    } else {
-                        ""
+                    let role = match m.role {
+                        almanac::MemberRole::Member => String::new(),
+                        role => format!(" ({})", role.as_str()),
                     };
                     let id = iroh::PublicKey::from_bytes(&m.key)
                         .map(|k| k.fmt_short().to_string())
                         .unwrap_or_default();
                     ui.label(format!("{id} {}{role}", m.name));
                 }
-                // this app never leads: the leader changes the config, in a almanac app
-                if config.offered_to == Some(*node.id().as_bytes()) {
+                // this app never changes the config: its leaders do, in the almanac apps
+                if config.role_of(node.id().as_bytes()) != Some(almanac::MemberRole::Member) {
                     ui.weak(
-                        "The leader offers this peer to lead the ledger, which it doesn't do: \
-                         it stays a member, and the leader goes on leading.",
+                        "This peer is a leader or an admin of the ledger, which this app doesn't \
+                         act as: change the ledger in the almanac apps.",
                     );
                 }
             }

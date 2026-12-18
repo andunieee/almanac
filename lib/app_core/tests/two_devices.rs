@@ -78,7 +78,7 @@ fn two_devices_sync() {
     let (b, b_counter) = open_leading(dir_b.path(), "phone");
     assert!(counter.leads && counter.name == "Score" && counter.selected);
     assert_eq!(counter.views, ["Counter"]);
-    assert_eq!(counter.leader, "Al's laptop");
+    assert_eq!(counter.leaders, ["Al's laptop"]);
     assert_eq!(counter.members.len(), 1);
     assert_ne!(counter.id, b_counter.id);
     let shown = a.view();
@@ -106,7 +106,7 @@ fn two_devices_sync() {
     assert_eq!(joined.state, counter.state);
     assert!(!joined.leads);
     assert_eq!(joined.members[1].name, "Bea's phone");
-    assert!(joined.members[1].is_me && joined.members[0].leader);
+    assert!(joined.members[1].is_me && joined.members[0].role == "leader");
     assert_eq!(b.peers().known[0].shared, vec!["Score".to_string()]);
     assert!(!b.peers().can_invite);
 
@@ -204,18 +204,14 @@ fn two_devices_sync() {
 
     let entry = &b.entries(10).unwrap()[0];
 
-    // a offers it to b, which leads it once it takes it; a stays a member
-    a.hand_over(counter.id.clone(), b_id).unwrap();
-    wait_for("b to be offered it", || {
-        ledger(&b, &counter.id).unwrap().offered_to_me
-    });
-    assert!(!ledger(&b, &counter.id).unwrap().leads);
-    assert!(ledger(&a, &counter.id).unwrap().leads);
-    b.take_over(counter.id.clone()).unwrap();
-    assert!(ledger(&b, &counter.id).unwrap().leads);
+    // a makes b a leader too, then b makes a a member: b leads it alone
+    a.set_role(counter.id.clone(), b_id, "leader".into()).unwrap();
+    wait_for("b to lead it", || ledger(&b, &counter.id).unwrap().leads);
+    let a_id = a.peers().node_id;
+    b.set_role(counter.id.clone(), a_id, "member".into()).unwrap();
     wait_for("a to follow", || !ledger(&a, &counter.id).unwrap().leads);
     let led = ledger(&b, &counter.id).unwrap();
-    assert_eq!((led.leader.as_str(), led.members.len()), ("Bea", 2));
+    assert_eq!((led.leaders.clone(), led.members.len()), (vec!["Bea".to_string()], 2));
     b.delete_entry(entry.id.clone()).unwrap();
     wait_for("a to get the delete", || a.entries(10).unwrap()[0].deleted);
 }

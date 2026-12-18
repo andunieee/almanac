@@ -420,7 +420,7 @@ impl Dashboard {
         for ledger in ledgers {
             let config = ledger.config();
             let id = ledger.id.to_hex();
-            let leads = config.leader == *state.peer.node.node_id.as_bytes();
+            let leads = config.leads(state.peer.node.node_id.as_bytes());
             nodes.push(
                 vtree::card(format!("ledger-{id}"))
                     .title(config.name.clone())
