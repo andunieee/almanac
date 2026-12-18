@@ -64,6 +64,8 @@ enum Command {
         #[arg(long, default_value_t = 60)]
         timeout: u64,
     },
+    /// print this peer's iroh public key and name
+    Id,
     /// the ledger, the files changed since the config they're of, and the peers, with what
     /// each doesn't have yet
     Status,
@@ -216,6 +218,11 @@ fn main() -> anyhow::Result<()> {
     let here = Here::find()?;
     match command {
         Command::Init { .. } | Command::Join { .. } => unreachable!(),
+        Command::Id => {
+            let key = almanac_node::net::load_or_create_secret(&here.store())?.public();
+            writeln!(std::io::stdout(), "{key} {}", here.name())?;
+            Ok(())
+        }
         Command::Status => status(&here),
         Command::Apply { message, sdk } => apply(&here, message, sdk),
         Command::Sync => sync::sync(&here, here.open()?),
