@@ -471,7 +471,7 @@ impl Shared {
         let picked = self.picks().remove(&ledger.id.to_hex());
         let index = picked
             .and_then(|(account, model)| {
-                (config.inference.iter()).position(|a| a.id == account && a.model == model)
+                (config.inference.iter()).position(|a| a.id() == account && a.model == model)
             })
             .unwrap_or(0);
         config.inference.into_iter().nth(index)
@@ -826,7 +826,7 @@ impl AlmanacApp {
         let account = (config.inference.get(index as usize))
             .ok_or_else(|| failed("The ledger doesn't lend that model anymore."))?;
         let mut picks = self.shared.picks();
-        picks.insert(ledger.id.to_hex(), (account.id.clone(), account.model.clone()));
+        picks.insert(ledger.id.to_hex(), (account.id(), account.model.clone()));
         let path = self.shared.data_dir.join(INFERENCE);
         let json = serde_json::to_vec(&picks).map_err(|e| failed(e.to_string()))?;
         std::fs::write(&path, json).map_err(|e| failed(e.to_string()))?;
@@ -1597,7 +1597,7 @@ impl AlmanacApp {
         let offered_to = members.iter().find(|m| m.offered).map(called);
         let used = self.shared.inference(ledger);
         let inference_used = (config.inference.iter())
-            .position(|a| used.as_ref().is_some_and(|u| u.id == a.id && u.model == a.model))
+            .position(|a| used.as_ref().is_some_and(|u| u.id() == a.id() && u.model == a.model))
             .map(|i| i as u32);
         LedgerView {
             id: ledger.id.to_hex(),

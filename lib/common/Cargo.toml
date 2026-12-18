@@ -8,6 +8,7 @@ rmpv = { workspace = true, features = ["with-serde"] }
 serde = { workspace = true }
 rmp-serde = { workspace = true }
 serde_bytes = "0.11"
+blake3 = "1"
 thiserror = { workspace = true }
 log = { workspace = true }
 num_enum = { workspace = true }

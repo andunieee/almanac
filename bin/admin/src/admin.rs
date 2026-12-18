@@ -151,10 +151,9 @@ pub enum Publishing {
 /// An account with a provider, as the settings show it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AccountView {
+    /// its API's host, and the start of its key's hash
     pub id: String,
-    /// what it's called: its name, or its provider's
     pub label: String,
-    pub name: String,
     /// the preset it was made from (see [`llm::PRESETS`])
     pub preset: String,
     /// the preset's name, or the API's host
@@ -473,7 +472,7 @@ impl Admin {
             .collect();
         members.sort_by_key(|m| !m.leader);
         let lent = |account: &Account| Lent {
-            account: account.id.clone(),
+            account: account.id(),
             model: account.model.clone(),
             label: format!("{} · {}", llm::pool::label(account), account.model),
         };
@@ -619,7 +618,7 @@ impl Admin {
     pub fn lend(&self, id: &str, what: Lending, account: &str, model: &str) -> Result<(), String> {
         let lent = lock(&self.ai).lent(account, model)?;
         self.change_lent(id, what, |models| {
-            if models.iter().any(|a| a.id == lent.id && a.model == lent.model) {
+            if models.iter().any(|a| a.id() == lent.id() && a.model == lent.model) {
                 return Err("It's lent already.".into());
             }
             models.push(lent);
@@ -926,9 +925,8 @@ impl Admin {
             .pool()
             .into_iter()
             .map(|listed| AccountView {
-                id: listed.account.id.clone(),
+                id: listed.account.id(),
                 label: listed.label(),
-                name: listed.account.name.clone(),
                 provider: llm::provider_name(&listed.account.preset, &listed.account.base_url),
                 preset: listed.account.preset.clone(),
                 base_url: listed.account.base_url.clone(),
@@ -967,7 +965,6 @@ impl Admin {
     pub fn save_account(
         self: &Arc<Self>,
         id: String,
-        name: String,
         preset: String,
         base_url: String,
         wire: String,
@@ -992,19 +989,18 @@ impl Admin {
                 "" => had.map(|h| h.api_key).unwrap_or_default(),
                 key => key.to_string(),
             };
-            Ok(Account {
-                id,
-                name: name.trim().to_string(),
+            let account = Account {
                 preset: preset.id.to_string(),
                 base_url,
                 wire,
                 api_key,
                 model: String::new(),
-            })
+            };
+            Ok((id, account))
         })();
         let admin = self.clone();
         async move {
-            let account = account?;
+            let (id, account) = account?;
             let listed = admin.list(&account).await?;
             let (models, note) = match listed {
                 Ok(models) if !models.is_empty() => {
@@ -1021,7 +1017,7 @@ impl Admin {
                 .as_ref()
                 .and_then(|m| m.first().cloned())
                 .unwrap_or_default();
-            admin.change_ai(|ai| Ok(ai.save(account, models, &first)))?;
+            admin.change_ai(|ai| Ok(ai.save(&id, account, models, &first)))?;
             Ok(note)
         }
     }

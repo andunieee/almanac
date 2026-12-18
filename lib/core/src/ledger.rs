@@ -26,7 +26,7 @@ pub const DEFAULT_RULE: &str = "true";
 
 /// The [`Config::format`] configs are made in: a ledger keeps its latest config and the handovers
 /// of its leadership, not every config it had.
-pub const CONFIG_FORMAT: u32 = 3;
+pub const CONFIG_FORMAT: u32 = 4;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Member {
@@ -237,8 +237,8 @@ impl Config {
                 if account.base_url.trim().is_empty() || account.model.trim().is_empty() {
                     return Err(format!("a model for {what} has no address or no model"));
                 }
-                let same = |a: &&Account| a.id == account.id && a.model == account.model;
-                if accounts[..i].iter().any(|a| same(&a)) {
+                let same = |a: &Account| a.id() == account.id() && a.model == account.model;
+                if accounts[..i].iter().any(same) {
                     return Err(format!("{} is twice a model for {what}", account.model));
                 }
             }
@@ -626,8 +626,6 @@ mod tests {
     fn configs_keep_sources_and_models() {
         let a = Author::from_secret([1; 32]);
         let account = Account {
-            id: "k1".into(),
-            name: "team".into(),
             preset: "ppq".into(),
             base_url: "https://api.ppq.ai/v1".into(),
             wire: almanac_common::ai::Wire::OpenAi,

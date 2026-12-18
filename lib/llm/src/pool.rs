@@ -2,7 +2,7 @@
 //! with. The leader of a ledger may lend models of them to its members (see
 //! `almanac::Config::inference`), which they ask through [`provider`].
 
-use crate::{Account, Provider, provider_name};
+use crate::{Account, Provider};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -28,18 +28,15 @@ pub struct Listed {
 }
 
 impl Listed {
-    /// What it's called: its name, or its provider's.
+    /// What it's called (see [`label`]).
     pub fn label(&self) -> String {
         label(&self.account)
     }
 }
 
-/// What an account is called: its name, or its provider's.
+/// What an account is called: its id, its API's host and the start of its key's hash.
 pub fn label(account: &Account) -> String {
-    match account.name.trim() {
-        "" => provider_name(&account.preset, &account.base_url),
-        name => name.to_string(),
-    }
+    account.id()
 }
 
 /// A peer's accounts, and the model it works with.
@@ -68,9 +65,9 @@ impl Ai {
     }
 
     fn listed(&self, account: Account) -> Listed {
-        let listed = self.models.get(&account.id);
+        let listed = self.models.get(&account.id());
         let mut suggestions: Vec<String> = Vec::new();
-        let recent = self.recent.get(&account.id).into_iter().flatten();
+        let recent = self.recent.get(&account.id()).into_iter().flatten();
         for model in recent
             .chain(Some(&account.model))
             .chain(listed.into_iter().flatten())
@@ -88,7 +85,7 @@ impl Ai {
 
     /// Its account `id`.
     pub fn account(&self, id: &str) -> Option<&Account> {
-        self.accounts.iter().find(|a| a.id == id)
+        self.accounts.iter().find(|a| a.id() == id)
     }
 
     /// The account `id` with `model` as its model, to lend it.
@@ -133,27 +130,34 @@ impl Ai {
         recent.truncate(RECENT);
     }
 
-    /// Adds `account`, or changes the one with its id (an empty key keeping the one it had), with
-    /// the models it listed if it did. It works with `model` of it if it has no model yet.
-    /// Returns its id.
+    /// Adds `account`, or changes the one that was `was` (an empty key keeping the one it had),
+    /// with the models it listed if it did. What's kept of the account by its id follows it to
+    /// its new one. It works with `model` of it if it has no model yet. Returns its id.
     pub fn save(
         &mut self,
+        was: &str,
         mut account: Account,
         models: Option<Vec<String>>,
         model: &str,
     ) -> String {
-        if account.id.is_empty() {
-            account.id = new_id();
+        if account.api_key.is_empty()
+            && let Some(had) = self.account(was)
+        {
+            account.api_key = had.api_key.clone();
         }
-        let id = account.id.clone();
-        match self.accounts.iter_mut().find(|a| a.id == id) {
-            Some(had) => {
-                if account.api_key.is_empty() {
-                    account.api_key = std::mem::take(&mut had.api_key);
+        let id = account.id();
+        let at = (self.accounts.iter()).position(|a| a.id() == was || a.id() == id);
+        self.accounts.retain(|a| a.id() != was && a.id() != id);
+        self.accounts.insert(at.unwrap_or(self.accounts.len()), account);
+        if !was.is_empty() && was != id {
+            for kept in [&mut self.models, &mut self.recent] {
+                if let Some(had) = kept.remove(was) {
+                    kept.entry(id.clone()).or_insert(had);
                 }
-                *had = account;
             }
-            None => self.accounts.push(account),
+            if let Some(pick) = self.pick.as_mut().filter(|p| p.account == was) {
+                pick.account = id.clone();
+            }
         }
         if let Some(models) = models {
             self.models.insert(id.clone(), models);
@@ -173,7 +177,7 @@ impl Ai {
 
     /// Forgets its account `id`, and the model of it it works with.
     pub fn remove(&mut self, id: &str) {
-        self.accounts.retain(|a| a.id != id);
+        self.accounts.retain(|a| a.id() != id);
         self.models.remove(id);
         self.recent.remove(id);
         if self.pick.as_ref().is_some_and(|p| p.account == id) {
@@ -193,22 +197,13 @@ pub fn provider(account: &Account, model: &str) -> Provider {
     }
 }
 
-/// An id for a new account.
-pub fn new_id() -> String {
-    let mut bytes = [0u8; 8];
-    getrandom::fill(&mut bytes).expect("no randomness available");
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::Wire;
 
-    fn account(id: &str, url: &str, key: &str) -> Account {
+    fn account(url: &str, key: &str) -> Account {
         Account {
-            id: id.into(),
-            name: String::new(),
             preset: "custom".into(),
             base_url: url.into(),
             wire: Wire::OpenAi,
@@ -221,12 +216,14 @@ mod tests {
     fn two_accounts_of_one_provider() {
         let mut ai = Ai::default();
         let a = ai.save(
-            account("", "https://api.ppq.ai/v1", "k1"),
+            "",
+            account("https://api.ppq.ai/v1", "k1"),
             Some(vec!["m1".into()]),
             "m1",
         );
-        let b = ai.save(account("", "https://api.ppq.ai/v1", "k2"), None, "m2");
+        let b = ai.save("", account("https://api.ppq.ai/v1", "k2"), None, "m2");
         assert_ne!(a, b);
+        assert!(a.starts_with("api.ppq.ai#"));
         assert_eq!(ai.accounts.len(), 2);
         // the first one added is what it works with
         assert_eq!(ai.provider().unwrap().api_key, "k1");
@@ -242,12 +239,13 @@ mod tests {
         assert_eq!(ai.lent(&a, "m9").unwrap().model, "m9");
 
         // an empty key keeps the one it had
-        let mut renamed = ai.accounts[0].clone();
-        renamed.name = "work".into();
-        renamed.api_key.clear();
-        ai.save(renamed, None, "");
-        assert_eq!(ai.accounts[0].api_key, "k1");
-        assert_eq!(ai.pool()[0].label(), "work");
+        let same = ai.save(&a, account("https://api.ppq.ai/v1", ""), None, "");
+        assert_eq!((same.as_str(), ai.accounts[0].api_key.as_str()), (a.as_str(), "k1"));
+        // another key is another id, which what was kept by the old one follows
+        let a = ai.save(&a, account("https://api.ppq.ai/v1", "k3"), None, "");
+        assert_eq!(ai.accounts.len(), 2);
+        assert_eq!(ai.pool()[0].label(), a);
+        assert!(ai.pool()[0].listed);
 
         ai.remove(&b);
         assert!(ai.provider().is_none());

@@ -101,13 +101,8 @@ struct ProvidersFile {
 
 #[derive(Serialize, Deserialize)]
 struct AccountFile {
-    /// the account's own id, kept so that pushing the file back signs the same account
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    id: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    name: String,
     /// the preset it's of
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     provider: String,
     base_url: String,
     wire: Wire,
@@ -118,8 +113,6 @@ struct AccountFile {
 impl AccountFile {
     fn of(account: &Account) -> Self {
         AccountFile {
-            id: account.id.clone(),
-            name: account.name.clone(),
             provider: account.preset.clone(),
             base_url: account.base_url.clone(),
             wire: account.wire,
@@ -130,8 +123,6 @@ impl AccountFile {
 
     fn account(self) -> Account {
         Account {
-            id: self.id,
-            name: self.name,
             preset: self.provider,
             base_url: self.base_url,
             wire: self.wire,

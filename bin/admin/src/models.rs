@@ -148,7 +148,6 @@ impl Component for AccountForm {
             had.as_ref()
                 .map_or("anthropic".to_string(), |a| a.preset.clone())
         });
-        let name = use_state(|| had.as_ref().map(|a| a.name.clone()).unwrap_or_default());
         let mut base_url =
             use_state(|| had.as_ref().map(|a| a.base_url.clone()).unwrap_or_default());
         let mut wire = use_state(|| {
@@ -168,7 +167,6 @@ impl Component for AccountForm {
                 let (model, on_done) = (model.clone(), on_done.clone());
                 let saved = model.admin.save_account(
                     id.clone(),
-                    name.peek().clone(),
                     preset.peek().clone(),
                     base_url.peek().clone(),
                     wire.peek().clone(),
@@ -208,11 +206,6 @@ impl Component for AccountForm {
                     })),
             )
             .child(small(chosen.hint, p.text_muted))
-            .child(
-                Field::new(name)
-                    .label("What to call it".to_string())
-                    .placeholder(Some(format!("{}, or work, personal…", chosen.name))),
-            )
             .maybe(custom, |el| {
                 el.child(Field::new(base_url).label("Its address".to_string()))
                     .child(
