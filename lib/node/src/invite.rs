@@ -48,7 +48,8 @@ impl FromStr for Invite {
     type Err = anyhow::Error;
 
     fn from_str(s: &str) -> anyhow::Result<Invite> {
-        Invite::decode_string(s.trim()).map_err(|_| anyhow::anyhow!("that isn't an invite"))
+        let s: String = s.split_whitespace().collect();
+        Invite::decode_string(&s).map_err(|_| anyhow::anyhow!("that isn't an invite"))
     }
 }
 
@@ -67,6 +68,9 @@ mod tests {
         let text = invite.to_string();
         assert!(text.starts_with("alm"));
         assert_eq!(text.parse::<Invite>().unwrap(), invite);
+        let (start, end) = text.split_at(20);
+        let pasted = format!(" \n\t{start}\n  {end} \r\n");
+        assert_eq!(pasted.parse::<Invite>().unwrap(), invite);
         assert!("almxyz".parse::<Invite>().is_err());
         assert!(invite.leader_addr().relay_urls().next().is_some());
     }
