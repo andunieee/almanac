@@ -452,3 +452,105 @@ pub fn qr_view(qr: &almanac_app_core::QrView, size: f32) -> Option<Rect> {
         ),
     )
 }
+
+/// How many choices a [`Picker`] shows at once, the rest scrolled to.
+const PICKER_ROWS: usize = 8;
+const PICKER_ROW: f32 = 32.;
+
+/// One of many choices, by their values and what they show: a box that opens to a field that
+/// filters them as it's typed in, over a list that only builds the rows in sight.
+#[derive(PartialEq)]
+pub struct Picker {
+    pub choices: std::rc::Rc<Vec<(String, String)>>,
+    pub picked: State<String>,
+}
+
+impl Component for Picker {
+    fn render(&self) -> impl IntoElement {
+        let p = use_palette();
+        let mut open = use_state(|| false);
+        let filter = use_state(String::new);
+        let mut picked = self.picked;
+        let current = picked.read().clone();
+        let shown = (self.choices.iter())
+            .find(|(value, _)| *value == current)
+            .map(|(_, shown)| shown.clone())
+            .unwrap_or_else(|| "Pick one".into());
+        let head = rect()
+            .horizontal()
+            .width(Size::fill())
+            .content(Content::flex())
+            .padding((8., 10.))
+            .background(p.surface_alt)
+            .border(Border::new().fill(p.border).width(1.))
+            .corner_radius(p.card_radius)
+            .cursor(CursorIcon::Pointer)
+            .on_press(move |_| open.toggle())
+            .child(
+                label()
+                    .width(Size::flex(1.))
+                    .max_lines(1)
+                    .color(p.text)
+                    .text(shown),
+            )
+            .child(
+                label()
+                    .color(p.text_muted)
+                    .text(if open() { "▴" } else { "▾" }),
+            );
+        if !open() {
+            return rect().width(Size::fill()).child(head);
+        }
+        let typed = filter.read().trim().to_lowercase();
+        let matching: Vec<usize> = (self.choices.iter().enumerate())
+            .filter(|(_, (value, shown))| {
+                typed.is_empty()
+                    || shown.to_lowercase().contains(&typed)
+                    || value.to_lowercase().contains(&typed)
+            })
+            .map(|(i, _)| i)
+            .collect();
+        let count = match matching.len() {
+            n if n == self.choices.len() => format!("{n} to pick from"),
+            n => format!("{n} of {}", self.choices.len()),
+        };
+        let height = PICKER_ROW * matching.len().clamp(1, PICKER_ROWS) as f32;
+        let length = matching.len();
+        let data = (self.choices.clone(), std::rc::Rc::new(matching), current);
+        let list =
+            VirtualScrollView::new_with_data(data, move |item, (choices, matching, current)| {
+                let (value, shown) = &choices[matching[item.index]];
+                let value = value.clone();
+                let mut filter = filter;
+                rect()
+                    .key(item.index)
+                    .width(Size::fill())
+                    .height(Size::px(item.size))
+                    .main_align(Alignment::center())
+                    .padding((0., 10.))
+                    .cursor(CursorIcon::Pointer)
+                    .background(if value == *current {
+                        p.accent_soft
+                    } else {
+                        Color::TRANSPARENT
+                    })
+                    .on_press(move |_| {
+                        picked.set(value.clone());
+                        filter.set(String::new());
+                        open.set(false);
+                    })
+                    .child(label().max_lines(1).color(p.text).text(shown.clone()))
+                    .into()
+            })
+            .length(length)
+            .item_size(PICKER_ROW)
+            .height(Size::px(height));
+        rect()
+            .width(Size::fill())
+            .spacing(6.)
+            .child(head)
+            .child(Field::new(filter).placeholder("Type to find one".to_string()))
+            .child(small(count, p.text_muted))
+            .child(list)
+    }
+}

@@ -2,7 +2,7 @@
 //! that makes the file. On the desktop the browser opens it, from the address app_core serves
 //! the ledger's reports at; on Android it's shared, through the system's share menu.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, rc::Rc};
 
 use freya::prelude::*;
 use almanac_app_core::{Param, ParamKind, Params};
@@ -59,9 +59,12 @@ impl Component for ReportCard {
         let mut busy = use_state(|| false);
         let mut problem = use_state(|| None::<String>);
         let mut done = use_state(|| None::<String>);
+        let generation = model.read().as_ref().map_or(0, |s| s.generation);
+        // asked again whenever the state changed, as they may come from it
         {
             let (model, name) = (model.clone(), self.name.clone());
-            use_hook(move || {
+            use_side_effect_with_deps(&generation, move |_| {
+                let (model, name) = (model.clone(), name.clone());
                 spawn(async move {
                     let asked = model.app.report_params(name).await;
                     params.set(Some(asked.map_err(|e| e.to_string())));
@@ -143,6 +146,9 @@ impl Component for ReportCard {
     }
 }
 
+/// How many choices a parameter has past which it's picked by typing to find one.
+const MANY_CHOICES: usize = 12;
+
 /// One of a report's parameters, kept in `values` as it's typed or picked.
 #[derive(PartialEq)]
 struct ParamField {
@@ -186,6 +192,16 @@ impl Component for ParamField {
                 .child(small(label, p.text_muted))
                 .child(if param.choices.is_empty() {
                     small("There's nothing to pick from yet.", p.text_muted).into_element()
+                } else if param.choices.len() > MANY_CHOICES {
+                    Picker {
+                        choices: Rc::new(
+                            (param.choices.iter())
+                                .map(|c| (c.value.clone(), c.shown().to_string()))
+                                .collect(),
+                        ),
+                        picked: typed,
+                    }
+                    .into_element()
                 } else {
                     Select::new()
                         .cursor(CursorIcon::Pointer)
