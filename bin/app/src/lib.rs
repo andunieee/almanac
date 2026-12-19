@@ -98,9 +98,17 @@ pub fn app() -> impl IntoElement {
         (None, None) => rect()
             .expanded()
             .center()
+            .padding(24.)
             .spacing(16.)
             .child(CircularLoader::new())
-            .child(note(opening.read().clone(), p.text_muted))
+            .child(
+                label()
+                    .width(Size::fill())
+                    .text_align(TextAlign::Center)
+                    .font_size(12.)
+                    .color(p.text_muted)
+                    .text(opening.read().clone()),
+            )
             .into(),
     };
     rect()
