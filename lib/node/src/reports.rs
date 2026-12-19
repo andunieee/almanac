@@ -26,7 +26,7 @@ pub fn entries<S: Store + 'static>(
     query: &EntriesQuery,
 ) -> anyhow::Result<Vec<Entry>> {
     let newest = query.limit.is_some() && query.since.is_none();
-    let mut entries: Vec<Entry> = (ledger.env().find(query, newest, false)?.into_iter())
+    let mut entries: Vec<Entry> = (ledger.env().find(query, newest, false, 0)?.into_iter())
         .map(|(mut e, _)| {
             e.signature = None;
             e

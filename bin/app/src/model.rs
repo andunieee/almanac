@@ -1,6 +1,6 @@
 //! What the UI shows, as Rust last gave it, fetched again whenever it changes.
 
-use std::{cell::Cell, rc::Rc, sync::Arc};
+use std::{cell::Cell, collections::HashSet, rc::Rc, sync::Arc};
 
 use freya::prelude::*;
 use futures_channel::{mpsc, oneshot};
@@ -224,6 +224,17 @@ impl Model {
         self.app.state_at(path.into()).map_err(|e| e.to_string())
     }
 
+    /// The paths of the selected ledger's state left unfolded, as [`crate::state`] writes them.
+    pub fn unfolded(&self) -> HashSet<String> {
+        self.app.unfolded().into_iter().collect()
+    }
+
+    pub fn set_unfolded(&self, paths: &HashSet<String>) {
+        let mut paths: Vec<String> = paths.iter().cloned().collect();
+        paths.sort();
+        self.app.set_unfolded(paths).ok();
+    }
+
     /// The selected ledger's entries of some kinds, between two days (see
     /// [`AlmanacApp::find_entries`]), found on a thread of their own.
     pub async fn find_entries(
@@ -234,14 +245,24 @@ impl Model {
         limit: u32,
         newest_first: bool,
         deleted: bool,
+        skip: u32,
     ) -> Result<Vec<FoundEntry>, String> {
         let (tx, rx) = oneshot::channel();
         let (app, kinds, from, to) = (self.app.clone(), kinds.into(), from.into(), to.into());
         std::thread::spawn(move || {
-            let found = app.find_entries(kinds, from, to, limit, newest_first, deleted);
+            let found = app.find_entries(kinds, from, to, limit, newest_first, deleted, skip);
             let _ = tx.send(found.map_err(|e| e.to_string()));
         });
         rx.await.unwrap_or_else(|_| Err("It stopped halfway.".into()))
+    }
+
+    /// The kinds of the selected ledger's newest entries, the most common first, found on a
+    /// thread of their own.
+    pub async fn entry_kinds(&self) -> Vec<String> {
+        let (tx, rx) = oneshot::channel();
+        let app = self.app.clone();
+        std::thread::spawn(move || tx.send(app.entry_kinds()));
+        rx.await.unwrap_or_default()
     }
 
     /// Every version of an entry, newest first.

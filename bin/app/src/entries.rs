@@ -26,15 +26,32 @@ impl Component for EntriesScreen {
         let limit = use_state(|| "50".to_string());
         let mut newest_first = use_state(|| true);
         let mut deleted = use_state(|| false);
-        let mut result = use_state(|| None::<Result<Vec<FoundEntry>, String>>);
+        let mut page = use_state(|| 0u32);
+        // what was found, and whether there's more past it
+        let mut result = use_state(|| None::<Result<(Vec<FoundEntry>, bool), String>>);
         let mut asked = use_state(|| 0u64);
+        let mut example = use_state(String::new);
         let generation = model.read().as_ref().map_or(0, |s| s.generation);
+        let ledger = model.read().as_ref().and_then(|s| s.view.ledger_id.clone());
+        {
+            let model = model.clone();
+            use_side_effect_with_deps(&ledger, move |_| {
+                let model = model.clone();
+                spawn(async move {
+                    let kinds = model.entry_kinds().await;
+                    example.set(kinds.into_iter().take(3).collect::<Vec<_>>().join(", "));
+                });
+            });
+        }
         let find = {
             let model = model.clone();
             move || {
-                let Ok(limit) = limit.peek().trim().parse::<u32>() else {
-                    result.set(Some(Err("At most how many? Give a number.".into())));
-                    return;
+                let limit = match limit.peek().trim().parse::<u32>() {
+                    Ok(limit) if (1..=1000).contains(&limit) => limit,
+                    _ => {
+                        result.set(Some(Err("How many per page? From 1 to 1000.".into())));
+                        return;
+                    }
                 };
                 let n = *asked.peek() + 1;
                 asked.set(n);
@@ -42,9 +59,16 @@ impl Component for EntriesScreen {
                 let (kinds, from, to) =
                     (kinds.peek().clone(), from.peek().clone(), to.peek().clone());
                 let (newest_first, deleted) = (*newest_first.peek(), *deleted.peek());
+                let skip = *page.peek() * limit;
                 spawn(async move {
-                    let found =
-                        model.find_entries(&kinds, &from, &to, limit, newest_first, deleted).await;
+                    let found = model
+                        .find_entries(&kinds, &from, &to, limit + 1, newest_first, deleted, skip)
+                        .await
+                        .map(|mut found| {
+                            let more = found.len() > limit as usize;
+                            found.truncate(limit as usize);
+                            (found, more)
+                        });
                     // only what was asked last
                     if *asked.peek() == n {
                         result.set(Some(found));
@@ -56,7 +80,9 @@ impl Component for EntriesScreen {
         use_side_effect_with_deps(&generation, move |_| find_again());
         let mut on_press = find.clone();
         let mut reorder = find.clone();
-        let mut with_deleted = find;
+        let mut with_deleted = find.clone();
+        let mut previous = find.clone();
+        let mut next = find;
         if model
             .read()
             .as_ref()
@@ -65,13 +91,34 @@ impl Component for EntriesScreen {
             return rect().child(text("There's no ledger."));
         }
 
+        let more = matches!(&*result.read(), Some(Ok((_, true))));
+        let pages = button_row()
+            .child(
+                Btn::new("‹ Previous")
+                    .outline()
+                    .enabled(page() > 0)
+                    .on_press(move |()| {
+                        *page.write() -= 1;
+                        previous();
+                    }),
+            )
+            .child(small(format!("Page {}", page() + 1), p.text_muted))
+            .child(
+                Btn::new("Next ›")
+                    .outline()
+                    .enabled(more)
+                    .on_press(move |()| {
+                        *page.write() += 1;
+                        next();
+                    }),
+            );
         let found: Element = match &*result.read() {
             None => small("Reading…", p.text_muted).into_element(),
             Some(Err(err)) => small(err.clone(), p.error).into_element(),
-            Some(Ok(entries)) if entries.is_empty() => {
+            Some(Ok((entries, _))) if entries.is_empty() => {
                 small("No entries match.", p.text_muted).into_element()
             }
-            Some(Ok(entries)) => rect()
+            Some(Ok((entries, _))) => rect()
                 .width(Size::fill())
                 .spacing(8.)
                 .children(entries.iter().map(|entry| {
@@ -86,11 +133,12 @@ impl Component for EntriesScreen {
         let filters_form = rect()
             .width(Size::fill())
             .spacing(12.)
-            .child(
-                Field::new(kinds)
-                    .label("Kinds".to_string())
-                    .placeholder("any, or e.g. expense, refund".to_string()),
-            )
+            .child(Field::new(kinds).label("Kinds".to_string()).placeholder(
+                match &*example.read() {
+                    example if example.is_empty() => "any".to_string(),
+                    example => format!("any, or e.g. {example}"),
+                },
+            ))
             .child(
                 rect()
                     .horizontal()
@@ -112,10 +160,13 @@ impl Component for EntriesScreen {
                         ),
                     ),
             )
-            .child(Field::new(limit).label("At most".to_string()))
+            .child(Field::new(limit).label("Per page".to_string()))
             .child(
                 button_row()
-                    .child(Btn::new("Find").on_press(move |()| on_press()))
+                    .child(Btn::new("Find").on_press(move |()| {
+                        page.set(0);
+                        on_press();
+                    }))
                     .child(
                         Btn::new(if newest_first() {
                             "Newest first"
@@ -125,6 +176,7 @@ impl Component for EntriesScreen {
                         .outline()
                         .on_press(move |()| {
                             newest_first.toggle();
+                            page.set(0);
                             reorder();
                         }),
                     )
@@ -137,6 +189,7 @@ impl Component for EntriesScreen {
                         .outline()
                         .on_press(move |()| {
                             deleted.toggle();
+                            page.set(0);
                             with_deleted();
                         }),
                     ),
@@ -157,6 +210,7 @@ impl Component for EntriesScreen {
             )
             .maybe(filters(), |el| el.child(filters_form))
             .child(found)
+            .maybe(page() > 0 || more, |el| el.child(pages))
     }
 }
 
@@ -267,6 +321,7 @@ impl Component for EntryCard {
                 path: Some(Vec::new()),
                 on_focus: None,
                 shown: std::rc::Rc::new(entry.shown.clone()),
+                unfolded: None,
             })
             .maybe_child(failure(&p, problem.read().clone()))
             .maybe(editing(), |el| {

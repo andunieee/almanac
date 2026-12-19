@@ -1476,7 +1476,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
     }
 
     /// The entries that happened at `since <= when < until`, of one of `kinds` (any, if there's
-    /// none): the first `limit` of them, from the newest if `newest`, in that order. Live ones,
+    /// none): the first `limit` of them past `skip`, from the newest if `newest`. Live ones,
     /// as [`Self::entries`] has them, and if `deleted`, deleted ones too, as they were before
     /// (marked `true`). Only the entries looked at are read.
     pub fn find(
@@ -1484,6 +1484,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
         query: &EntriesQuery,
         newest: bool,
         deleted: bool,
+        mut skip: usize,
     ) -> Result<Vec<(Entry, bool)>, RunError> {
         let of_kind = |e: &Entry| query.kinds.is_empty() || query.kinds.contains(&e.kind);
         let mut found = |versions: Vec<StoredEntry>| {
@@ -1491,14 +1492,18 @@ impl<S: Store + 'static> RunEnvironment<S> {
                 return None;
             }
             let live = self.in_effect(versions.iter().map(|s| &s.entry)).entry;
-            match live.filter(|e| !e.void) {
+            let found = match live.filter(|e| !e.void) {
                 Some(entry) => Some((entry, false)).filter(|(e, _)| of_kind(e)),
                 None if deleted && versions.last().is_some_and(|s| s.entry.void) => {
                     let before = versions.iter().rev().map(|s| &s.entry).find(|e| !e.void);
                     before.filter(|e| of_kind(e)).map(|e| (e.clone(), true))
                 }
                 None => None,
-            }
+            };
+            found.filter(|_| skip == 0 || {
+                skip -= 1;
+                false
+            })
         };
         let (lower, upper) = time_range(query.since, query.until);
         let limit = query.limit.unwrap_or(usize::MAX);

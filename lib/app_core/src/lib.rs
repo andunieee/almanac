@@ -62,6 +62,9 @@ use std::{
 /// The models this device picked of those the ledgers lend for inference, in its data.
 const INFERENCE: &str = "inference.json";
 
+/// The paths of the ledgers' states this device left unfolded, in its data.
+const UNFOLDED: &str = "unfolded.json";
+
 /// Something went wrong; the exception's message says what.
 #[derive(Debug, thiserror::Error)]
 pub enum AppError {
@@ -484,6 +487,13 @@ impl Shared {
             .unwrap_or_default()
     }
 
+    fn unfolded(&self) -> BTreeMap<String, Vec<String>> {
+        std::fs::read(self.data_dir.join(UNFOLDED))
+            .ok()
+            .and_then(|json| serde_json::from_slice(&json).ok())
+            .unwrap_or_default()
+    }
+
     fn current_ledger(&self) -> Result<Arc<Ledger>, AppError> {
         self.current()
             .map(|(ledger, _)| ledger)
@@ -865,6 +875,24 @@ impl AlmanacApp {
         Ok(())
     }
 
+    /// The paths of the selected ledger's state this device left unfolded.
+    pub fn unfolded(&self) -> Vec<String> {
+        let Ok(ledger) = self.selected() else {
+            return Vec::new();
+        };
+        self.shared.unfolded().remove(&ledger.id.to_hex()).unwrap_or_default()
+    }
+
+    /// Remembers the paths of the selected ledger's state left unfolded.
+    pub fn set_unfolded(&self, paths: Vec<String>) -> Result<(), AppError> {
+        let ledger = self.selected()?;
+        let mut unfolded = self.shared.unfolded();
+        unfolded.insert(ledger.id.to_hex(), paths);
+        let json = serde_json::to_vec(&unfolded).map_err(|e| failed(e.to_string()))?;
+        std::fs::write(self.shared.data_dir.join(UNFOLDED), json)
+            .map_err(|e| failed(e.to_string()))
+    }
+
     /// Renames a ledger, as its leader.
     pub fn rename_ledger(&self, id: String, name: String) -> Result<(), AppError> {
         if name.trim().is_empty() {
@@ -1195,10 +1223,28 @@ impl AlmanacApp {
         })
     }
 
+    /// The kinds of its newest entries, the most common first.
+    pub fn entry_kinds(&self) -> Vec<String> {
+        let Ok(ledger) = self.shared.current_ledger() else {
+            return Vec::new();
+        };
+        let query = almanac_common::report::EntriesQuery {
+            limit: Some(500),
+            ..Default::default()
+        };
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        for (entry, _) in ledger.env().find(&query, true, false, 0).unwrap_or_default() {
+            *counts.entry(entry.kind).or_default() += 1;
+        }
+        let mut kinds: Vec<(String, usize)> = counts.into_iter().collect();
+        kinds.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        kinds.into_iter().map(|(kind, _)| kind).collect()
+    }
+
     /// Its live entries of `kinds` (separated by commas; any, if there's none) that happened
     /// from the day `from` through the day `to` (`yyyy-mm-dd`, local; either may be empty): the
-    /// newest `limit` of them, newest first, or the oldest, oldest first. `deleted` ones too, as
-    /// they were before.
+    /// newest `limit` of them past the newest `skip`, newest first, or the oldest, oldest first.
+    /// `deleted` ones too, as they were before.
     pub fn find_entries(
         &self,
         kinds: String,
@@ -1207,6 +1253,7 @@ impl AlmanacApp {
         limit: u32,
         newest_first: bool,
         deleted: bool,
+        skip: u32,
     ) -> Result<Vec<FoundEntry>, AppError> {
         let ledger = self.shared.current_ledger()?;
         let day = |date: &str| -> Result<Option<u64>, AppError> {
@@ -1222,7 +1269,7 @@ impl AlmanacApp {
             since: day(&from)?,
             // the whole day of `to`
             until: day(&to)?.map(|until| until + 86_400),
-            limit: Some(limit.clamp(1, 1000) as usize),
+            limit: Some(limit.clamp(1, 1001) as usize),
             kinds: kinds
                 .split(',')
                 .map(str::trim)
@@ -1230,7 +1277,7 @@ impl AlmanacApp {
                 .map(String::from)
                 .collect(),
         };
-        let found = ledger.env().find(&query, newest_first, deleted)?;
+        let found = ledger.env().find(&query, newest_first, deleted, skip as usize)?;
         let (entries, deleted): (Vec<_>, Vec<_>) = found.into_iter().unzip();
         let mut shown = entries_shown(&self.shared, &ledger, &entries).into_iter();
         Ok(entries

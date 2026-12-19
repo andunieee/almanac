@@ -1,7 +1,10 @@
 //! The selected ledger's state at a path, as the server's query view has it, shown as a tree
 //! to unfold.
 
-use std::{collections::HashMap, rc::Rc};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
 use freya::prelude::*;
 use almanac_app_core::{PathKey, StateRead, hypereffect::Value};
@@ -23,7 +26,13 @@ impl Component for StateScreen {
         let mut result = use_state(|| None::<(String, Result<StateRead, String>)>);
         // the paths read before it, the latest last
         let mut back = use_state(Vec::<String>::new);
+        let mut unfolded = use_state(HashSet::<String>::new);
         let generation = model.read().as_ref().map_or(0, |s| s.generation);
+        let ledger = model.read().as_ref().and_then(|s| s.view.ledger_id.clone());
+        {
+            let model = model.clone();
+            use_side_effect_with_deps(&ledger, move |_| unfolded.set(model.unfolded()));
+        }
         // reads at a path, remembering the one read before unless it's going back to it
         let read_at = {
             let model = model.clone();
@@ -58,6 +67,16 @@ impl Component for StateScreen {
         let mut go_back = read_at.clone();
         let mut go_up = read_at.clone();
         let mut focus = read_at;
+        // every object and array in what's shown, by the paths the trees remember them at
+        let branches = move || {
+            let mut found = Vec::new();
+            if let Some((at, Ok(read))) = &*result.peek() {
+                branches(&read.value, &mut parse_path(at), &mut found);
+            }
+            found
+        };
+        let (open_all, close_all) = (branches.clone(), branches);
+        let (model_open, model_close) = (model.clone(), model.clone());
         let on_focus = EventHandler::new(move |at: String| focus(at, true));
         let can_go_back = !back.read().is_empty();
         let shown = result.read();
@@ -99,7 +118,19 @@ impl Component for StateScreen {
                                     go_back(before, false);
                                 }
                             }),
-                    ),
+                    )
+                    .child(Btn::new("Open all").outline().on_press(move |()| {
+                        let mut unfolded = unfolded.write();
+                        unfolded.extend(open_all());
+                        model_open.set_unfolded(&unfolded);
+                    }))
+                    .child(Btn::new("Close all").outline().on_press(move |()| {
+                        let mut unfolded = unfolded.write();
+                        for path in close_all() {
+                            unfolded.remove(&path);
+                        }
+                        model_close.set_unfolded(&unfolded);
+                    })),
             )
             .child(match &*shown {
                 None => small("Reading…", p.text_muted).into_element(),
@@ -123,6 +154,7 @@ impl Component for StateScreen {
                                 path: Some(parse_path(at)),
                                 on_focus: Some(on_focus),
                                 shown: Rc::new(read.shown.clone()),
+                                unfolded: Some(unfolded),
                             })
                             .into_element(),
                     })
@@ -148,6 +180,8 @@ pub struct Tree {
     /// how the values at some of the paths show instead (see [`StateRead::shown`]), with what
     /// they are in a tooltip
     pub shown: Rc<HashMap<Vec<PathKey>, String>>,
+    /// the paths unfolded below the root, remembered, which are folded otherwise
+    pub unfolded: Option<State<HashSet<String>>>,
 }
 
 /// How wide the arrow that folds a tree is, which a leaf leaves blank to line up with it.
@@ -157,7 +191,26 @@ impl Component for Tree {
     fn render(&self) -> impl IntoElement {
         let p = use_palette();
         let depth = self.depth;
-        let mut open = use_state(move || depth < 2);
+        let model = use_model();
+        let mut folds = use_state(move || depth < 2);
+        let remembered =
+            (self.unfolded.filter(|_| depth > 0)).zip(self.path.as_ref().map(|path| formal(path)));
+        let open = match &remembered {
+            Some((unfolded, path)) => unfolded.read().contains(path),
+            None => folds(),
+        };
+        let toggle = move || match &remembered {
+            Some((unfolded, path)) => {
+                let mut state = *unfolded;
+                let mut unfolded = state.write();
+                if !unfolded.remove(path) {
+                    unfolded.insert(path.clone());
+                }
+                model.set_unfolded(&unfolded);
+            }
+            None => folds.toggle(),
+        };
+        let (mut toggle, mut toggle_preview) = (toggle.clone(), toggle);
         let heading = self.heading.as_ref().map(|heading| {
             label()
                 .color(p.text_muted)
@@ -235,13 +288,13 @@ impl Component for Tree {
                             .width(Size::px(ARROW))
                             .cursor(CursorIcon::Pointer)
                             .color(p.text_muted)
-                            .on_press(move |_| open.toggle())
-                            .text(if open() { "▾" } else { "▸" }),
+                            .on_press(move |_| toggle())
+                            .text(if open { "▾" } else { "▸" }),
                     )
                     .maybe_child(heading)
                     .maybe_child(key)
                     // what it holds, unless it's unfolded and shows it below
-                    .maybe(!open(), |el| {
+                    .maybe(!open, |el| {
                         el.child(
                             label()
                                 .width(Size::flex(1.))
@@ -250,12 +303,12 @@ impl Component for Tree {
                                 .cursor(CursorIcon::Pointer)
                                 .font_family(MONO)
                                 .color(p.text_muted)
-                                .on_press(move |_| open.toggle())
+                                .on_press(move |_| toggle_preview())
                                 .text(preview(&self.value, PREVIEW_LEN)),
                         )
                     }),
             )
-            .maybe(open(), |el| {
+            .maybe(open, |el| {
                 el.child(
                     rect()
                         .width(Size::fill())
@@ -272,6 +325,7 @@ impl Component for Tree {
                                 }),
                                 on_focus: on_focus.clone(),
                                 shown: self.shown.clone(),
+                                unfolded: self.unfolded,
                                 value,
                                 name: Some(name),
                                 heading: None,
@@ -297,6 +351,25 @@ fn formal(path: &[PathKey]) -> String {
             PathKey::Index(i) => format!("[{i}]"),
         })
         .collect()
+}
+
+/// The paths of `value`'s objects and arrays, itself at `path`, as code writes them.
+fn branches(value: &Value, path: &mut Vec<PathKey>, found: &mut Vec<String>) {
+    let children: Vec<(PathKey, &Value)> = match value {
+        Value::Object(map) => (map.iter())
+            .map(|(k, v)| (PathKey::Key(k.clone()), v))
+            .collect(),
+        Value::Array(items) => (items.iter().enumerate())
+            .map(|(i, v)| (PathKey::Index(i as u64), v))
+            .collect(),
+        _ => return,
+    };
+    found.push(formal(path));
+    for (key, child) in children {
+        path.push(key);
+        branches(child, path, found);
+        path.pop();
+    }
 }
 
 /// About how many characters a folded object or array shows of what it holds.
