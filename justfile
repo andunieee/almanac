@@ -47,7 +47,7 @@ reports:
 
 # Run the desktop app (its data under DATA_DIR, if set)
 run-app:
-  cargo run -p almanac_app
+  cargo run --release -p almanac_app
 
 # Build the admin app, with the wasm SDK it builds and embeds
 build-admin:
@@ -55,7 +55,7 @@ build-admin:
 
 # Run the admin app (its data under DATA_DIR, if set), with the wasm SDK it builds and embeds
 run-admin:
-  cargo run -p almanac_admin
+  cargo run --release -p almanac_admin
 
 # Test the admin app, with the wasm SDK it builds and embeds
 test-admin:
@@ -228,4 +228,4 @@ run-service: service-web
 
 # Run the entries editor
 run-entries:
-  cargo run -p almanac_entries
+  cargo run --release -p almanac_entries
