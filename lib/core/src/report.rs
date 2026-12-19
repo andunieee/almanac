@@ -15,7 +15,8 @@ use almanac_common::report::{
 use serde::de::DeserializeOwned;
 use wasmtime::{Caller, Engine, Linker, Module, StoreLimits, StoreLimitsBuilder};
 
-/// How much a report may compute for one file: ten times what a state module gets for an entry.
+/// How much a report may compute for one file, where others' code runs: ten times what a state
+/// module gets for an entry.
 pub const DEFAULT_REPORT_FUEL: u64 = 10_000_000_000;
 
 /// Where a report reads from.
@@ -74,7 +75,7 @@ impl ReportHost {
         config.consume_fuel(true);
         Ok(ReportHost {
             engine: Engine::new(&config).map_err(RunError::Wasm)?,
-            fuel: DEFAULT_REPORT_FUEL,
+            fuel: crate::run::fuel(DEFAULT_REPORT_FUEL),
             max_memory: crate::DEFAULT_MAX_MEMORY,
         })
     }

@@ -13,11 +13,29 @@ use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::io::Cursor;
 use std::ops::ControlFlow;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use wasmtime::{Caller, Engine, Linker, Module, StoreLimits, StoreLimitsBuilder};
 
-/// Instructions (roughly) a single entry may execute before it's aborted.
+/// Instructions (roughly) a single entry may execute before it's aborted, where others' code
+/// runs (see [`limit_fuel`]).
 pub const DEFAULT_FUEL_PER_ENTRY: u64 = 1_000_000_000;
+/// How many times the default fuel wasm gets on one's own machine.
+pub const LOCAL_FUEL_FACTOR: u64 = 100;
+
+static LIMITED_FUEL: AtomicBool = AtomicBool::new(false);
+
+/// Holds the wasm run from then on to the default fuel, for hosts that run others' code.
+pub fn limit_fuel() {
+    LIMITED_FUEL.store(true, Ordering::Relaxed);
+}
+
+/// The fuel wasm gets, where it's `default` for others' code.
+pub(crate) fn fuel(default: u64) -> u64 {
+    match LIMITED_FUEL.load(Ordering::Relaxed) {
+        true => default,
+        false => default.saturating_mul(LOCAL_FUEL_FACTOR),
+    }
+}
 /// Maximum linear memory a state module instance may grow to.
 pub const DEFAULT_MAX_MEMORY: usize = 256 * 1024 * 1024;
 /// Entries applied between state snapshots.
@@ -1131,7 +1149,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
             base: Overlay::default(),
             author,
             clock,
-            fuel_per_entry: DEFAULT_FUEL_PER_ENTRY,
+            fuel_per_entry: fuel(DEFAULT_FUEL_PER_ENTRY),
             snapshot_interval: DEFAULT_SNAPSHOT_INTERVAL,
             max_snapshots,
             fuel_spent: Arc::default(),

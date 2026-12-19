@@ -36,6 +36,7 @@ const MAX_JSON: usize = 2 * 1024 * 1024;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    almanac::limit_fuel();
     let config = config::Config::from_env()?;
     let addr: SocketAddr = format!("{}:{}", config.host, config.port).parse()?;
     let state = start(config)?;
