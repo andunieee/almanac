@@ -2,7 +2,7 @@
 //! over iroh. It only acts as a member: ledgers are founded and led in the almanac apps, so it
 //! never changes a config.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 
@@ -23,7 +23,36 @@ struct Shared {
     log: VecDeque<String>,
     /// ledgers being fetched from a peer
     joining: HashSet<LedgerId>,
+    /// how joining the ledgers goes, until they first synced
+    joins: BTreeMap<LedgerId, Joining>,
     ctx: Option<egui::Context>,
+}
+
+/// How joining a ledger goes.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Joining {
+    /// asking a member that has it for it
+    Asking,
+    /// bringing in its entries: how many came so far
+    Receiving(usize),
+    /// running the entries that came through its state module
+    Applying(usize),
+    Failed(String),
+}
+
+impl Joining {
+    pub fn says(&self, ledger: &LedgerId) -> String {
+        let ledger = ledger.short();
+        match self {
+            Joining::Asking => format!("Joining {ledger}: asking its members for it…"),
+            Joining::Receiving(0) => format!("Joining {ledger}: waiting for its entries…"),
+            Joining::Receiving(n) => format!("Joining {ledger}: {n} entries came so far…"),
+            Joining::Applying(n) => {
+                format!("Joining {ledger}: applying the {n} entries that came…")
+            }
+            Joining::Failed(err) => format!("Couldn't join {ledger}: {err}"),
+        }
+    }
 }
 
 pub struct Node {
@@ -85,6 +114,12 @@ impl Node {
         std::mem::take(&mut lock(&self.shared).changed)
     }
 
+    /// The ledgers being joined, and how it goes.
+    pub fn joins(&self) -> Vec<(LedgerId, Joining)> {
+        let s = lock(&self.shared);
+        s.joins.iter().map(|(id, j)| (*id, j.clone())).collect()
+    }
+
     pub fn log(&self) -> Vec<String> {
         lock(&self.shared).log.iter().rev().cloned().collect()
     }
@@ -116,7 +151,10 @@ impl Node {
             !self.library.contains(&invite.ledger),
             "that ledger is here already"
         );
-        lock(&self.shared).joining.insert(invite.ledger);
+        let mut s = lock(&self.shared);
+        s.joining.insert(invite.ledger);
+        s.joins.insert(invite.ledger, Joining::Asking);
+        drop(s);
         self.cmd(net::Cmd::Join { invite })
     }
 
@@ -160,6 +198,7 @@ fn handle_events(
                         peer.fmt_short()
                     ));
                 }
+                s.joins.remove(&ledger);
                 for (id, why) in &report.failed {
                     s.note(format!(
                         "entry {id} from {} is rejected: {why}",
@@ -191,12 +230,18 @@ fn handle_events(
             } => {
                 s.joining.remove(&ledger);
                 match result {
-                    Ok(()) => s.note(format!(
-                        "joined {} from {}",
-                        ledger.short(),
-                        peer.fmt_short()
-                    )),
-                    Err(err) => s.note(format!("couldn't join {}: {err}", ledger.short())),
+                    Ok(()) => {
+                        s.joins.insert(ledger, Joining::Receiving(0));
+                        s.note(format!(
+                            "joined {} from {}",
+                            ledger.short(),
+                            peer.fmt_short()
+                        ))
+                    }
+                    Err(err) => {
+                        s.joins.insert(ledger, Joining::Failed(err.clone()));
+                        s.note(format!("couldn't join {}: {err}", ledger.short()))
+                    }
                 }
                 s.changed = true;
             }
@@ -204,6 +249,7 @@ fn handle_events(
             net::Event::Catalog { peer, catalog } => {
                 for info in catalog.ledgers {
                     if !library.contains(&info.id) && s.joining.insert(info.id) {
+                        s.joins.insert(info.id, Joining::Asking);
                         handle
                             .cmd_tx
                             .send(net::Cmd::Fetch {
@@ -222,10 +268,21 @@ fn handle_events(
                 s.note(format!("{} is unreachable: {error}", peer.fmt_short()))
             }
             net::Event::Error(err) => s.note(err),
-            net::Event::Discovered { .. }
-            | net::Event::Lost { .. }
-            | net::Event::Receiving { .. }
-            | net::Event::Applying { .. } => {}
+            net::Event::Receiving {
+                ledger, received, ..
+            } => {
+                if let Some(joining) = s.joins.get_mut(&ledger) {
+                    *joining = Joining::Receiving(received);
+                }
+            }
+            net::Event::Applying {
+                ledger, received, ..
+            } => {
+                if let Some(joining) = s.joins.get_mut(&ledger) {
+                    *joining = Joining::Applying(received);
+                }
+            }
+            net::Event::Discovered { .. } | net::Event::Lost { .. } => {}
         }
         if let Some(ctx) = &s.ctx {
             ctx.request_repaint();

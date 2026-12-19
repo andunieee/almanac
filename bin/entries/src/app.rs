@@ -11,7 +11,7 @@ use almanac_common::schema::{LabelRequest, TimeShown};
 
 use crate::book::{Book, Change, Row, Time};
 use crate::model::{self, Entry, Field, Filter, edit_text, parse_input, valid_key};
-use crate::node::Node;
+use crate::node::{Joining, Node};
 use crate::settings::{self, Appearance, LOOKS, Settings};
 use fastframe_ui::{
     AlertDialog, AlertDialogAction, Button, ButtonGroup, Combobox, Input, SettingItem, Size,
@@ -2558,6 +2558,12 @@ impl App {
     /// With no ledger yet: this peer joins one with an invite its leader made.
     fn show_welcome(&mut self, ui: &mut egui::Ui) {
         let Some(node) = &self.node else { return };
+        let joins = node.joins();
+        let joining = joins.iter().find(|(_, j)| !matches!(j, Joining::Failed(_)));
+        if let Some((ledger, joining)) = joining {
+            show_joining(ui, node, &joining.says(ledger));
+            return;
+        }
         let mut message = None;
         let forms = &mut self.forms;
         ui.heading("No ledger yet");
@@ -2581,6 +2587,9 @@ impl App {
                 message = node.join(&forms.peer).err().map(|e| format!("{e:#}"));
             }
         });
+        for (ledger, joining) in &joins {
+            ui.colored_label(ui.visuals().error_fg_color, joining.says(ledger));
+        }
         ui.add_space(16.0);
         for line in node.log().iter().take(12) {
             ui.weak(line);
@@ -2750,6 +2759,16 @@ impl eframe::App for App {
                 self.show_welcome(ui);
                 return;
             }
+            if let (Some(node), Some(book)) = (&self.node, &self.book) {
+                let joins = node.joins();
+                let joining = joins.iter().find(|(id, _)| *id == book.ledger.id);
+                if let Some((ledger, joining)) = joining
+                    && !matches!(joining, Joining::Failed(_))
+                {
+                    show_joining(ui, node, &joining.says(ledger));
+                    return;
+                }
+            }
             ui.spacing_mut().item_spacing.y = 0.0;
             let n = self.row_count();
             let gutter = (self.time_cols() + 3) as f32 * self.char_w;
@@ -2798,4 +2817,18 @@ impl eframe::App for App {
             }
         });
     }
+}
+
+/// How joining a ledger goes, under a spinner, and what the node did lately.
+fn show_joining(ui: &mut egui::Ui, node: &Node, says: &str) {
+    ui.vertical_centered(|ui| {
+        ui.add_space(ui.available_height() / 4.0);
+        ui.add(egui::Spinner::new().size(32.0));
+        ui.add_space(12.0);
+        ui.label(says);
+        ui.add_space(16.0);
+        for line in node.log().iter().take(8) {
+            ui.weak(line);
+        }
+    });
 }
