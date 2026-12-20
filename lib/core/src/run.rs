@@ -15,7 +15,9 @@ use std::io::Cursor;
 use std::ops::{Bound, ControlFlow};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use wasmtime::{Caller, Engine, Linker, Module, StoreLimits, StoreLimitsBuilder};
+use wasmtime::{
+    Caller, Engine, Linker, Memory, Module, StoreLimits, StoreLimitsBuilder, TypedFunc,
+};
 
 /// Instructions (roughly) a single entry may execute before it's aborted, where others' code
 /// runs (see [`limit_fuel`]).
@@ -39,6 +41,8 @@ pub(crate) fn fuel(default: u64) -> u64 {
 }
 /// Maximum linear memory a state module instance may grow to.
 pub const DEFAULT_MAX_MEMORY: usize = 256 * 1024 * 1024;
+/// Memory past which the running state module is started again (see [`Running`]).
+const RESTART_MEMORY: usize = 64 * 1024 * 1024;
 /// The snapshots of the state kept: about 100, 200, 300, 500, 1000, 3000, 6000 and 9000 entries
 /// back. Inserting an entry older than all of them replays the whole log.
 pub const DEFAULT_SNAPSHOTS: &[Tier] = &[
@@ -150,6 +154,7 @@ pub struct RunEnvironment<S: Store + 'static> {
     /// the fuel its state module has burned on entries since it was opened, for hosts that charge
     /// for it: shared, so they can read it without waiting for the environment
     fuel_spent: Arc<AtomicU64>,
+    running: Option<Running<S>>,
 }
 
 impl<S: Store + 'static> std::fmt::Debug for RunEnvironment<S> {
@@ -158,8 +163,7 @@ impl<S: Store + 'static> std::fmt::Debug for RunEnvironment<S> {
     }
 }
 
-/// What a state module instance can reach while processing one entry. Each entry gets a fresh
-/// wasmtime store (instances are only freed with their store), and `base` is lent to it.
+/// What a state module instance can reach while processing an entry: `base` is lent to it.
 struct WasmData<S> {
     /// what the state module said to do instead of applying the entry, if anything
     stop: Option<Stop>,
@@ -171,6 +175,28 @@ struct WasmData<S> {
     /// writes of the entry being processed, merged into `base` if it succeeds
     pending: Overlay,
     limits: StoreLimits,
+}
+
+/// The state module, instantiated once and given entry after entry. It starts again when it
+/// changes, when it traps, and when its memory grows past [`RESTART_MEMORY`]: modules built with
+/// older SDKs leak each entry's buffer. Instances are only freed with their wasmtime store.
+struct Running<S: 'static> {
+    hash: ModuleHash,
+    store: wasmtime::Store<WasmData<S>>,
+    malloc: TypedFunc<i32, i32>,
+    process: TypedFunc<(i32, i32), ()>,
+    memory: Memory,
+}
+
+impl<S> Running<S> {
+    fn process(&mut self, entry: &Entry) -> anyhow::Result<()> {
+        let bytes = entry.process_bytes();
+        let ptr = self.malloc.call(&mut self.store, bytes.len() as i32)?;
+        self.memory
+            .write(&mut self.store, ptr as u32 as usize, &bytes)?;
+        self.process
+            .call(&mut self.store, (ptr, bytes.len() as i32))
+    }
 }
 
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -1268,6 +1294,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
             fuel_per_entry: fuel(DEFAULT_FUEL_PER_ENTRY),
             snapshots,
             fuel_spent: Arc::default(),
+            running: None,
         };
         env.save_lineage()?;
         // a state built under another config is rebuilt
@@ -2452,33 +2479,37 @@ impl<S: Store + 'static> RunEnvironment<S> {
     /// `base`. The error is a host failure that must abort processing; a [`Stop`] is what the
     /// state module said instead (a crash halts it), which every peer will agree on.
     fn execute(&mut self, entry: &Entry) -> Result<Option<Stop>, RunError> {
-        let mut wasm = wasmtime::Store::new(
-            &self.engine,
-            WasmData {
-                stop: None,
-                host_error: None,
-                db: self.db.clone(),
-                base: std::mem::take(&mut self.base),
-                pending: Overlay::default(),
-                limits: StoreLimitsBuilder::new()
-                    .memory_size(DEFAULT_MAX_MEMORY)
-                    .build(),
+        let mut running = match self.running.take() {
+            Some(running) if running.hash == self.state.hash => running,
+            _ => match self.instantiate() {
+                Ok(running) => running,
+                Err(err) => return Ok(Some(Stop::Halt(format!("it crashed: {err:#}")))),
             },
-        );
-        wasm.limiter(|data| &mut data.limits);
-        let result = self.execute_in(&mut wasm, &self.state.module, entry);
+        };
+        let data = running.store.data_mut();
+        data.base = std::mem::take(&mut self.base);
+        running
+            .store
+            .set_fuel(self.fuel_per_entry)
+            .map_err(RunError::Store)?;
+        let result = running.process(entry);
         // what it burned, whatever came of it: replays and checks burn it too
-        let spent = self.fuel_per_entry - wasm.get_fuel().unwrap_or(0);
+        let spent = self.fuel_per_entry - running.store.get_fuel().unwrap_or(0);
         self.fuel_spent.fetch_add(spent, Ordering::Relaxed);
 
-        let mut data = wasm.into_data();
-        self.base = data.base;
-        if let Some(err) = data.host_error.take() {
+        let data = running.store.data_mut();
+        self.base = std::mem::take(&mut data.base);
+        let pending = std::mem::take(&mut data.pending);
+        let (stop, host_error) = (data.stop.take(), data.host_error.take());
+        if result.is_ok() && running.memory.data_size(&running.store) <= RESTART_MEMORY {
+            self.running = Some(running);
+        }
+        if let Some(err) = host_error {
             return Err(RunError::Store(anyhow::anyhow!(err)));
         }
-        Ok(match (result, data.stop) {
+        Ok(match (result, stop) {
             (Ok(()), None) => {
-                self.base.merge(data.pending);
+                self.base.merge(pending);
                 None
             }
             (Ok(()), Some(stop)) => Some(stop),
@@ -2486,30 +2517,36 @@ impl<S: Store + 'static> RunEnvironment<S> {
         })
     }
 
-    fn execute_in(
-        &self,
-        wasm: &mut wasmtime::Store<WasmData<S>>,
-        module: &Module,
-        entry: &Entry,
-    ) -> anyhow::Result<()> {
-        wasm.set_fuel(self.fuel_per_entry)?;
-        let instance = self.linker.instantiate(&mut *wasm, module)?;
-        instance
-            .get_typed_func::<(), ()>(&mut *wasm, "init")?
-            .call(&mut *wasm, ())?;
-
-        // write entry
-        let alloc_fn = instance.get_typed_func::<i32, i32>(&mut *wasm, "malloc")?;
-        let mem = instance
-            .get_memory(&mut *wasm, "memory")
-            .ok_or_else(|| anyhow::anyhow!("wasm doesn't export 'memory'"))?;
-        let entry_bytes = entry.process_bytes();
-        let write_ptr = alloc_fn.call(&mut *wasm, entry_bytes.len() as i32)? as u32 as usize;
-        mem.write(&mut *wasm, write_ptr, &entry_bytes)?;
-
-        instance
-            .get_typed_func::<(i32, i32), ()>(&mut *wasm, "process")?
-            .call(&mut *wasm, (write_ptr as i32, entry_bytes.len() as i32))
+    /// Instantiates the state module, and runs its `init`.
+    fn instantiate(&self) -> anyhow::Result<Running<S>> {
+        let data = WasmData {
+            stop: None,
+            host_error: None,
+            db: self.db.clone(),
+            base: Overlay::default(),
+            pending: Overlay::default(),
+            limits: StoreLimitsBuilder::new()
+                .memory_size(DEFAULT_MAX_MEMORY)
+                .build(),
+        };
+        let mut store = wasmtime::Store::new(&self.engine, data);
+        store.limiter(|data| &mut data.limits);
+        store.set_fuel(self.fuel_per_entry)?;
+        let instance = self.linker.instantiate(&mut store, &self.state.module)?;
+        let init = instance
+            .get_typed_func::<(), ()>(&mut store, "init")?
+            .call(&mut store, ());
+        let spent = self.fuel_per_entry - store.get_fuel().unwrap_or(0);
+        self.fuel_spent.fetch_add(spent, Ordering::Relaxed);
+        init?;
+        Ok(Running {
+            hash: self.state.hash,
+            malloc: instance.get_typed_func(&mut store, "malloc")?,
+            process: instance.get_typed_func(&mut store, "process")?,
+            memory: (instance.get_memory(&mut store, "memory"))
+                .ok_or_else(|| anyhow::anyhow!("wasm doesn't export 'memory'"))?,
+            store,
+        })
     }
 }
 
