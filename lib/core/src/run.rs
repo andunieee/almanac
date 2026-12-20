@@ -75,7 +75,7 @@ impl Snapshots {
     /// Which of the snapshots at these ages (oldest first) it keeps.
     fn kept(&self, ages: &[u64]) -> Vec<bool> {
         let mut kept: Vec<bool> = ages.iter().map(|age| *age <= self.oldest).collect();
-        let gap = |age: u64| (self.gaps.iter()).find(|(upto, _)| age <= *upto).map_or(0, |g| g.1);
+        let gap = |age| (self.gaps.iter()).find(|g| age <= g.0).map_or(0, |g| g.1);
         // the oldest and the newest stay; each is weighed against its kept neighbours
         let mut older = kept.iter().position(|k| *k);
         for i in older.map_or(ages.len(), |o| o + 1)..ages.len().saturating_sub(1) {
