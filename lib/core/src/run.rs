@@ -10,7 +10,7 @@ use almanac_common::key::{self, KeyPart};
 use almanac_common::report::EntriesQuery;
 use almanac_common::state::State;
 use almanac_common::{Opcode, rmp_json, value};
-use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::io::Cursor;
 use std::ops::{Bound, ControlFlow};
 use std::sync::Arc;
@@ -891,9 +891,13 @@ fn failure_in(txn: &impl ReadTxn, id: EntryId) -> Result<Option<String>, RunErro
     if let Some(bytes) = txn.get(Table::Meta, &failed_key(id))? {
         return Ok(Some(String::from_utf8_lossy(&bytes).into_owned()));
     }
-    Ok(halted_in(txn)?
+    Ok(halted_here(&halted_in(txn)?, id))
+}
+
+fn halted_here(halted: &Option<(EntryId, String)>, id: EntryId) -> Option<String> {
+    (halted.as_ref())
         .filter(|(at, _)| *at == id)
-        .map(|(_, why)| format!("halted here: {why}")))
+        .map(|(_, why)| format!("halted here: {why}"))
 }
 
 fn failed_key(id: EntryId) -> Vec<u8> {
@@ -1667,19 +1671,29 @@ impl<S: Store + 'static> RunEnvironment<S> {
     /// their newest versions, deleted ones included.
     pub fn raw_entries(&self, query: Query) -> Result<Vec<RawEntry>, RunError> {
         let txn = self.db().read()?;
-        self.query(&txn, query, &mut Some)?
+        let failed: HashMap<Vec<u8>, String> = (txn.scan(Table::Meta, META_FAILED)?.into_iter())
+            .map(|(key, why)| {
+                let why = String::from_utf8_lossy(&why).into_owned();
+                (key[META_FAILED.len()..].to_vec(), why)
+            })
+            .collect();
+        let halted = halted_in(&txn)?;
+        Ok(self
+            .query(&txn, query, &mut Some)?
             .into_iter()
             .map(|mut versions| {
                 let count = versions.len();
                 let current = versions.pop().expect("entries have versions");
-                let failure = failure_in(&txn, current.entry.id)?;
-                Ok(RawEntry {
+                let id = current.entry.id;
+                let failure =
+                    (failed.get(&id.to_bytes()[..]).cloned()).or_else(|| halted_here(&halted, id));
+                RawEntry {
                     current,
                     versions: count,
                     failure,
-                })
+                }
             })
-            .collect()
+            .collect())
     }
 
     /// Live entries matching `query` (their versions in effect), in the order they're applied
