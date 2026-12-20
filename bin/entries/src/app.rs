@@ -6,7 +6,7 @@ use eframe::egui::{
     text::CCursorRange, text_edit::TextEditState,
 };
 use almanac::Impact;
-use almanac_common::entry::EntryId;
+use almanac_common::entry::{EntryId, StoredEntry};
 use almanac_common::schema::{LabelRequest, TimeShown};
 
 use crate::book::{Book, Change, CheckFor, Row, Time};
@@ -14,8 +14,8 @@ use crate::model::{self, Entry, Field, Filter, edit_text, parse_input, valid_key
 use crate::node::{Joining, Node};
 use crate::settings::{self, Appearance, LOOKS, Settings};
 use fastframe_ui::{
-    AlertDialog, AlertDialogAction, Button, ButtonGroup, Combobox, Input, Picker, SettingItem,
-    Size, StatusBar, Toggle, UiExt, button_styles,
+    AlertDialog, AlertDialogAction, Button, ButtonGroup, Combobox, Input, Label, Picker,
+    SettingItem, Size, StatusBar, TextRole, Toggle, UiExt, button_styles,
 };
 
 const FONT_SIZE: f32 = 14.0;
@@ -122,6 +122,14 @@ struct Confirm {
     /// the draft it saves, if it does
     from: Option<u64>,
     consequences: Vec<String>,
+}
+
+/// A saved entry opened on its own, with every version of it.
+struct Focus {
+    id: EntryId,
+    /// Oldest first, as the ledger keeps them.
+    versions: Vec<StoredEntry>,
+    error: Option<String>,
 }
 
 #[derive(Default)]
@@ -236,6 +244,8 @@ pub struct App {
     anchor: Option<usize>,
     edit: Option<Edit>,
     confirm: Option<Confirm>,
+    /// The saved entry shown on its own, with its history.
+    focus: Option<Focus>,
     search: Search,
     status: Status,
     forms: Forms,
@@ -327,6 +337,13 @@ fn time_label(when: u64, until: Option<u64>, show_time: bool) -> String {
 }
 
 const DAY: u64 = 24 * 60 * 60;
+
+/// A version's publication or storage time, to the second.
+fn local_secs(secs: u64) -> String {
+    local(secs)
+        .map(|at| at.format("%Y-%m-%d %H:%M:%S").to_string())
+        .unwrap_or_default()
+}
 
 fn local(secs: u64) -> Option<chrono::DateTime<chrono::Local>> {
     use chrono::TimeZone;
@@ -434,6 +451,7 @@ impl App {
             anchor: None,
             edit: None,
             confirm: None,
+            focus: None,
             search: Search::default(),
             status: Status {
                 text: "Enter edits a value or the time · Ctrl+Enter adds an entry · Ctrl+F \
@@ -496,6 +514,7 @@ impl App {
             );
         }
         self.show_matching(at);
+        self.refresh_focus();
     }
 
     /// Shows the entries the filter lets through, keeping the cursor where it was.
@@ -915,6 +934,64 @@ impl App {
                 if let Some(r) = self.rows.get(i) {
                     self.propose(Change::Delete(r.id), None);
                 }
+            }
+        }
+    }
+
+    // ---- focus ----
+
+    fn saved_id(&self, row: usize) -> Option<EntryId> {
+        match self.row_ref(row) {
+            RowRef::Entry(i) => self.rows.get(i).map(|r| r.id),
+            RowRef::Draft(_) => None,
+        }
+    }
+
+    fn focus_row(&mut self, row: usize) {
+        let Some(id) = self.saved_id(row) else {
+            return;
+        };
+        self.keep_edit();
+        self.focus = Some(Focus {
+            id,
+            versions: Vec::new(),
+            error: None,
+        });
+        self.refresh_focus();
+    }
+
+    fn toggle_focus_row(&mut self, row: usize) {
+        let Some(id) = self.saved_id(row) else {
+            return;
+        };
+        if self.focus.as_ref().is_some_and(|f| f.id == id) {
+            self.focus = None;
+        } else {
+            self.focus_row(row);
+        }
+    }
+
+    /// Reads the focused entry's history again, after the entries changed.
+    fn refresh_focus(&mut self) {
+        let Some(id) = self.focus.as_ref().map(|f| f.id) else {
+            return;
+        };
+        let Some(book) = &self.book else {
+            self.focus = None;
+            return;
+        };
+        let history = book.history(id);
+        let Some(focus) = &mut self.focus else {
+            return;
+        };
+        match history {
+            Ok(versions) => {
+                focus.versions = versions;
+                focus.error = None;
+            }
+            Err(err) => {
+                focus.versions.clear();
+                focus.error = Some(format!("couldn't read its history: {err:#}"));
             }
         }
     }
@@ -1561,6 +1638,10 @@ impl App {
             self.handle_confirm_keys(ctx);
             return;
         }
+        if self.focus.is_some() {
+            self.handle_focus_keys(ctx);
+            return;
+        }
         for (key, mods) in take_keys(ctx, &[Key::F, Key::L, Key::F3]) {
             match key {
                 Key::F if mods.command => {
@@ -1588,6 +1669,13 @@ impl App {
     fn handle_confirm_keys(&mut self, ctx: &egui::Context) {
         for (key, _) in take_keys(ctx, &[Key::Enter, Key::Escape]) {
             self.confirm_change(key == Key::Enter);
+        }
+    }
+
+    /// Esc or F4 leaves the focused entry.
+    fn handle_focus_keys(&mut self, ctx: &egui::Context) {
+        for _ in take_keys(ctx, &[Key::Escape, Key::F4]) {
+            self.focus = None;
         }
     }
 
@@ -1688,6 +1776,7 @@ impl App {
                 Key::PageDown,
                 Key::Enter,
                 Key::F2,
+                Key::F4,
                 Key::Delete,
                 Key::Backspace,
                 Key::K,
@@ -1731,6 +1820,7 @@ impl App {
                     None => self.insert_draft(row),
                 },
                 Key::Enter | Key::F2 => self.start_edit_at_cursor(None),
+                Key::F4 => self.toggle_focus_row(row),
                 Key::K if mods.command && mods.shift => self.delete_row(row),
                 Key::Delete if mods.shift => self.delete_row(row),
                 Key::Delete | Key::Backspace => {
@@ -2332,6 +2422,108 @@ impl App {
         }
     }
 
+    /// A saved entry on its own: what it says, every version of it, and deleting it.
+    fn show_focus(&mut self, ctx: &egui::Context, p: &Palette) {
+        let Some(focus) = &self.focus else { return };
+        let id = focus.id;
+        let versions = focus.versions.clone();
+        let error = focus.error.clone();
+        let live = self.rows.iter().find(|r| r.id == id).cloned();
+        let show_time = self.settings.show_time;
+        let mut open = true;
+        let mut close = false;
+        let mut delete = false;
+        egui::Window::new("Entry")
+            .id(egui::Id::unique("focus-entry"))
+            .open(&mut open)
+            .default_width(720.0)
+            .show(ctx, |ui| {
+                match &live {
+                    Some(row) => {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.strong(time_label(row.when, row.until, show_time));
+                            ui.monospace(model::layout(&row.entry).text);
+                        });
+                        if let Some(why) = &row.failure {
+                            ui.colored_label(p.error, format!("rejected: {why}"));
+                        }
+                    }
+                    None => {
+                        ui.weak("This entry was deleted, or isn't in this ledger anymore.");
+                    }
+                }
+                ui.horizontal(|ui| {
+                    ui.label("id:");
+                    ui.monospace(id.to_string());
+                    if ui.add(Button::new("Copy").small()).clicked() {
+                        ctx.copy_text(id.to_string());
+                    }
+                });
+                ui.label(format!(
+                    "{} version{}",
+                    versions.len(),
+                    if versions.len() == 1 { "" } else { "s" }
+                ));
+                ui.separator();
+                if let Some(err) = &error {
+                    ui.colored_label(p.error, err);
+                }
+                if versions.is_empty() {
+                    ui.weak("No history.");
+                } else {
+                    ui.label("History (newest first):");
+                    egui::ScrollArea::vertical()
+                        .max_height(360.0)
+                        .show(ui, |ui| {
+                            for (i, stored) in versions.iter().enumerate().rev() {
+                                let entry = &stored.entry;
+                                let current = i + 1 == versions.len();
+                                let what = if entry.void {
+                                    "deleted".to_string()
+                                } else {
+                                    let entry = Entry::from_values(&entry.kind, &entry.values);
+                                    model::layout(&entry).text
+                                };
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.strong(format!(
+                                        "v{i}{}",
+                                        if current { " (current)" } else { "" }
+                                    ));
+                                    ui.monospace(what);
+                                });
+                                ui.weak(format!(
+                                    "published {} · by {} · from {} · stored {}",
+                                    local_secs(entry.version.secs()),
+                                    entry.author,
+                                    stored.from,
+                                    local_secs(stored.stored_at),
+                                ));
+                                ui.add_space(4.0);
+                            }
+                        });
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if live.is_some()
+                        && ui
+                            .add(Button::destructive("Delete entry").tooltip("Shift+Del"))
+                            .clicked()
+                    {
+                        delete = true;
+                    }
+                    if ui.add(Button::ghost("Close").tooltip("Esc")).clicked() {
+                        close = true;
+                    }
+                });
+            });
+        if delete {
+            self.propose(Change::Delete(id), None);
+        }
+        if close || !open {
+            self.focus = None;
+        }
+    }
+
     fn show_top_bar(&mut self, ui: &mut egui::Ui) {
         let mut pick = None;
         ui.horizontal(|ui| {
@@ -2359,7 +2551,7 @@ impl App {
                     pick = ledgers.iter().find(|l| Some(l.id) == picked).cloned();
                 }
             } else {
-                ui.strong(&name);
+                ui.add(Label::new(name.as_str()).font(TextRole::Title2));
             }
             ui.separator();
             let resp = Input::new(&mut self.filter.query)
@@ -2429,6 +2621,27 @@ impl App {
         if ui.add(insert).clicked() {
             self.insert_draft(row);
         }
+        if on_entry {
+            let focused = self
+                .saved_id(row)
+                .is_some_and(|id| self.focus.as_ref().is_some_and(|f| f.id == id));
+            let label = if focused { "Close focus" } else { "Focus" };
+            if ui
+                .add(
+                    Button::new(label)
+                        .tooltip("F4: this entry on its own, its history, and deleting it"),
+                )
+                .clicked()
+            {
+                self.toggle_focus_row(row);
+            }
+            if ui
+                .add(Button::ghost("Delete").tooltip("Shift+Del"))
+                .clicked()
+            {
+                self.delete_row(row);
+            }
+        }
         let Some(key) = selected else { return };
         let new = self.draft(key).is_some_and(|d| d.of.is_none());
         let save = if new { "Add entry" } else { "Save entry" };
@@ -2453,6 +2666,7 @@ impl App {
         self.book = Some(book);
         self.drafts.clear();
         self.edit = None;
+        self.focus = None;
         self.anchor = None;
         self.rows.clear();
         self.shown.clear();
@@ -2671,6 +2885,7 @@ const KEYS: &str = "Up/Down: rows\n\
                     Left/Right/Tab: fields and time\n\
                     Enter: edit\n\
                     Typing: replace\n\
+                    F4: focus on the entry and its history\n\
                     Del: remove the field\n\
                     Shift+Del: delete the entry\n\
                     Ctrl+Enter: a new entry after this one, or save it\n\
@@ -2803,6 +3018,7 @@ impl eframe::App for App {
         }
         self.show_peers(&ctx);
         self.show_settings(&ctx);
+        self.show_focus(&ctx, &p);
         self.show_confirm(&ctx, &p);
 
         egui::CentralPanel::default().show(ui, |ui| {

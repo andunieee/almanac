@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 
 use almanac::{Impact, Query, RedbStore, RunError, ViewSession};
-use almanac_common::entry::EntryId;
+use almanac_common::entry::{EntryId, StoredEntry};
 use almanac_common::schema::{EntrySchema, LabelRequest, SuggestRequest, Suggestion};
 
 use crate::model::Entry;
@@ -172,6 +172,11 @@ impl Book {
                 }
             })
             .collect())
+    }
+
+    /// Every version of an entry, oldest first.
+    pub fn history(&self, id: EntryId) -> anyhow::Result<Vec<StoredEntry>> {
+        Ok(self.ledger.env().history(id)?)
     }
 
     /// What a change would do to the other entries, without making it; an error if it can't
