@@ -43,35 +43,51 @@ pub(crate) fn fuel(default: u64) -> u64 {
 pub const DEFAULT_MAX_MEMORY: usize = 256 * 1024 * 1024;
 /// Memory past which the running state module is started again (see [`Running`]).
 const RESTART_MEMORY: usize = 64 * 1024 * 1024;
-/// The snapshots of the state kept: about 100, 200, 300, 500, 1000, 3000, 6000 and 9000 entries
-/// back. Inserting an entry older than all of them replays the whole log.
-pub const DEFAULT_SNAPSHOTS: &[Tier] = &[
-    Tier::new(300, 100),
-    Tier::new(1000, 500),
-    Tier::new(9000, 3000),
-];
+/// The snapshots of the state kept: about 500, 1000, 2000, 4000, 6000 and 8000 entries back.
+/// Inserting an entry older than all of them replays the whole log.
+pub const DEFAULT_SNAPSHOTS: Snapshots = Snapshots {
+    every: 500,
+    oldest: 8050,
+    gaps: &[(1200, 600), (2600, 1200), (u64::MAX, 2200)],
+};
 /// The snapshots a simulated ledger keeps (see [`RunEnvironment::simulate`]).
-const SIMULATED_SNAPSHOTS: &[Tier] = &[Tier::new(1000, 500)];
+const SIMULATED_SNAPSHOTS: Snapshots = Snapshots {
+    every: 500,
+    oldest: 1050,
+    gaps: &[(u64::MAX, 600)],
+};
 
-/// Snapshots up to `age` entries back, of the states `every` that many entries into the log.
-/// Tiers go from the most recent, each `every` a multiple of the one before: snapshots are taken
-/// as the first tier says, and dropped as they age, so none is ever needed again once dropped.
+/// When the state is snapshotted, and which snapshots are kept. Snapshots are only taken of the
+/// state at the end of a run, never of the states it passes through, and dropped as they age:
+/// none is taken again once dropped.
 #[derive(Clone, Copy, Debug)]
-pub struct Tier {
-    pub age: u64,
+pub struct Snapshots {
+    /// a run's end is snapshotted when the newest snapshot is at least this many entries back
     pub every: u64,
+    /// those older than this many entries are dropped
+    pub oldest: u64,
+    /// (age, gap): a snapshot is dropped if the ones on both sides of it are at most `gap`
+    /// entries apart, the older one being up to `age` entries back
+    pub gaps: &'static [(u64, u64)],
 }
 
-impl Tier {
-    pub const fn new(age: u64, every: u64) -> Tier {
-        Tier { age, every }
+impl Snapshots {
+    /// Which of the snapshots at these ages (oldest first) it keeps.
+    fn kept(&self, ages: &[u64]) -> Vec<bool> {
+        let mut kept: Vec<bool> = ages.iter().map(|age| *age <= self.oldest).collect();
+        let gap = |age: u64| (self.gaps.iter()).find(|(upto, _)| age <= *upto).map_or(0, |g| g.1);
+        // the oldest and the newest stay; each is weighed against its kept neighbours
+        let mut older = kept.iter().position(|k| *k);
+        for i in older.map_or(ages.len(), |o| o + 1)..ages.len().saturating_sub(1) {
+            let Some(o) = older else { break };
+            if ages[o] - ages[i + 1] <= gap(ages[o]) {
+                kept[i] = false;
+            } else {
+                older = Some(i);
+            }
+        }
+        kept
     }
-}
-
-/// Whether `tiers` keep the snapshot `at` entries into the log once it has `count`.
-fn keeps(tiers: &[Tier], at: u64, count: u64) -> bool {
-    let age = count.saturating_sub(at);
-    (tiers.iter().find(|t| age <= t.age)).is_some_and(|t| at % t.every == 0)
 }
 
 /// What a state module exports; views and schemas export their handlers instead of `process` (see
@@ -150,7 +166,7 @@ pub struct RunEnvironment<S: Store + 'static> {
     author: Author,
     clock: Hlc,
     pub fuel_per_entry: u64,
-    pub snapshots: &'static [Tier],
+    pub snapshots: Snapshots,
     /// the fuel its state module has burned on entries since it was opened, for hosts that charge
     /// for it: shared, so they can read it without waiting for the environment
     fuel_spent: Arc<AtomicU64>,
@@ -1185,9 +1201,8 @@ struct Start {
     after: Option<Vec<u8>>,
     /// the overlay that turns the stored state into the starting state
     base: Overlay,
-    /// entries up to `after`, and in all
+    /// entries up to `after`
     count: u64,
-    end: u64,
     /// snapshots (and rejections) at or after this order key are outdated
     stale_from: Option<Vec<u8>>,
 }
@@ -1219,11 +1234,10 @@ struct PartReport {
 #[derive(Default)]
 struct Progress {
     last: Option<Vec<u8>>,
-    /// entries up to `last`, and how many there'll be once it's done
+    /// entries up to `last`
     count: u64,
-    end: u64,
-    /// with how many entries there are up to each
-    snapshots: Vec<(Vec<u8>, u64, Vec<Row>)>,
+    /// the state at `last` to snapshot, with how many entries there are up to it
+    snapshot: Option<(Vec<u8>, u64, Vec<Row>)>,
     stale_from: Option<Vec<u8>>,
     failures: Vec<(EntryId, String)>,
     /// the entry it halted at, and why
@@ -1316,7 +1330,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
         modules: &Modules,
         author: Author,
         lineage: Lineage,
-        snapshots: &'static [Tier],
+        snapshots: Snapshots,
         said: &dyn Fn(Opening),
     ) -> Result<Self, RunError> {
         let config = lineage.config();
@@ -2222,7 +2236,6 @@ impl<S: Store + 'static> RunEnvironment<S> {
                 (Some(tip), _) => count_ids(&txn, None, Some(tip))?,
             };
             return Ok(Start {
-                end: count + count_ids(&txn, tip.as_deref(), None)? + new.len() as u64,
                 after: tip,
                 base: Overlay::default(),
                 count,
@@ -2244,7 +2257,6 @@ impl<S: Store + 'static> RunEnvironment<S> {
         }
         trace!("rolling back to {snapshot:?} to apply entries from {from:?}");
         Ok(Start {
-            end: count + count_ids(&txn, snapshot.as_deref(), None)? + new.len() as u64,
             after: snapshot,
             base,
             count,
@@ -2310,12 +2322,15 @@ impl<S: Store + 'static> RunEnvironment<S> {
         let mut progress = Progress {
             last: start.after,
             count: start.count,
-            end: start.end,
             stale_from: start.stale_from,
             ..Progress::default()
         };
         let mut part = PartReport::default();
         let result = self.run_entries(new, strict, &mut progress, &mut part);
+        let result = result.and_then(|()| match commit {
+            true => self.snapshot_end(&mut progress),
+            false => Ok(()),
+        });
         let result = result.and_then(|()| match new {
             [] => self.commit(&mut progress),
             _ => Ok(()),
@@ -2445,16 +2460,6 @@ impl<S: Store + 'static> RunEnvironment<S> {
                 }
                 progress.count += 1;
                 progress.uncommitted += 1;
-
-                // only those still kept once it's done
-                let (count, tiers) = (progress.count, self.snapshots);
-                let first = tiers.first().map_or(u64::MAX, |t| t.every);
-                if count % first == 0 && keeps(tiers, count, progress.end.max(count)) {
-                    let rows = self.current_state()?;
-                    progress.snapshots.push((key.clone(), count, rows));
-                    let kept = |(_, at, _): &(_, u64, _)| keeps(tiers, *at, count);
-                    progress.snapshots.retain(kept);
-                }
                 progress.last = Some(key);
             }
 
@@ -2465,6 +2470,24 @@ impl<S: Store + 'static> RunEnvironment<S> {
                 self.commit(progress)?;
             }
         }
+    }
+
+    /// Has the state a run ended at snapshotted, unless a snapshot that stays is recent enough.
+    fn snapshot_end(&self, progress: &mut Progress) -> Result<(), RunError> {
+        let Some(last) = progress.last.clone() else {
+            return Ok(());
+        };
+        let txn = self.db().read()?;
+        let mut newest = 0;
+        for key in snapshot_keys(&txn)? {
+            if progress.stale_from.as_ref().is_none_or(|from| key < *from) {
+                newest = newest.max(snapshot_count(&txn, &key)?);
+            }
+        }
+        if progress.count >= newest + self.snapshots.every {
+            progress.snapshot = Some((last, progress.count, self.current_state()?));
+        }
+        Ok(())
     }
 
     /// The full state as the state module sees it right now (stored state plus pending writes).
@@ -2487,7 +2510,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
         txn: &impl WriteTxn,
         progress: &mut Progress,
         base: Overlay,
-        tiers: &[Tier],
+        policy: Snapshots,
     ) -> Result<(), RunError> {
         let mut stale = Vec::new();
         if let Some(from) = progress.stale_from.take() {
@@ -2514,9 +2537,15 @@ impl<S: Store + 'static> RunEnvironment<S> {
             None => txn.delete(Table::Meta, META_HALTED)?,
         }
         base.apply(txn)?;
-        // a stale snapshot taken again is mostly what it was
-        for (order, count, rows) in progress.snapshots.drain(..) {
-            stale.retain(|key| *key != order);
+        let snapshot = progress.snapshot.take();
+        // a stale snapshot of the same entry is mostly what it was
+        if let Some((order, _, _)) = &snapshot {
+            stale.retain(|key| key != order);
+        }
+        for key in stale {
+            delete_snapshot(txn, &key)?;
+        }
+        if let Some((order, count, rows)) = snapshot {
             txn.put(
                 Table::Meta,
                 &[META_SNAPSHOT, &order].concat(),
@@ -2524,18 +2553,17 @@ impl<S: Store + 'static> RunEnvironment<S> {
             )?;
             let rows = rows.iter().map(|(k, v)| (&k[..], &v[..]));
             replace_rows(txn, Table::Snapshots, &snapshot_prefix(&order), rows)?;
-        }
-        for key in stale {
-            delete_snapshot(txn, &key)?;
-        }
-        for key in snapshot_keys(txn)? {
-            let count = snapshot_count(txn, &key)?;
-            match keeps(tiers, count, progress.count) {
-                true => {
-                    let meta = [META_SNAPSHOT, &key].concat();
-                    txn.put(Table::Meta, &meta, &count.to_le_bytes())?;
+            let mut aged = Vec::new();
+            for key in snapshot_keys(txn)? {
+                let age = count.saturating_sub(snapshot_count(txn, &key)?);
+                aged.push((age, key));
+            }
+            aged.sort_by(|a, b| b.0.cmp(&a.0));
+            let ages: Vec<u64> = aged.iter().map(|(age, _)| *age).collect();
+            for ((_, key), kept) in aged.iter().zip(policy.kept(&ages)) {
+                if !kept {
+                    delete_snapshot(txn, key)?;
                 }
-                false => delete_snapshot(txn, &key)?,
             }
         }
 
@@ -2755,7 +2783,11 @@ mod tests {
             ledger(),
         )
         .unwrap();
-        env.snapshots = const { &[Tier::new(8, 3)] };
+        env.snapshots = Snapshots {
+            every: 3,
+            oldest: 20,
+            gaps: &[(8, 3), (u64::MAX, 8)],
+        };
         env
     }
 
@@ -3067,7 +3099,11 @@ mod tests {
         let open = || {
             let mut env =
                 RunEnvironment::<S>::open(dir.path(), &wasm, Author::from_secret([1; 32])).unwrap();
-            env.snapshots = const { &[Tier::new(16, 2)] };
+            env.snapshots = Snapshots {
+                every: 2,
+                oldest: 16,
+                gaps: &[],
+            };
             env
         };
         let entries: Vec<Entry> = (0..9)
@@ -3362,21 +3398,36 @@ mod tests {
     }
 
     #[test]
-    fn snapshots_are_bounded_and_invalidated() {
+    fn snapshots_are_taken_at_the_end_bounded_and_invalidated() {
         let mut env = env(1);
+        let snapshots = |env: &RunEnvironment<MemStore>| {
+            let txn = env.db().read().unwrap();
+            let keys = snapshot_keys(&txn).unwrap();
+            (keys.iter().map(|k| snapshot_count(&txn, k).unwrap())).collect::<Vec<u64>>()
+        };
+        // a run snapshots where it ends, and none of the states it goes through
         for i in 0..30 {
             env.store_log(vec![remote(100 + i, "a")], REMOTE, false).unwrap();
         }
         env.catch_up().unwrap();
-        let snapshots = snapshot_keys(&env.db().read().unwrap()).unwrap();
-        assert_eq!(snapshots.len(), 3);
+        assert_eq!(snapshots(&env), [30]);
 
-        // an entry in the middle of the snapshot range drops the snapshots after it, and
-        // processing resumes from the one before it
-        env.store_log(vec![remote(125, "b")], REMOTE, false).unwrap();
+        // runs that end often snapshot as often as it says, and drop them as they age
+        for i in 30..60 {
+            env.store_log(vec![remote(100 + i, "a")], REMOTE, false).unwrap();
+            env.catch_up().unwrap();
+        }
+        let taken = snapshots(&env);
+        assert!(taken.iter().all(|at| 60 - at <= 20 + 3), "{taken:?}");
+        assert!((2..=7).contains(&taken.len()), "{taken:?}");
+
+        // an entry among them drops the snapshots after it, and processing resumes from the one
+        // before it, up to the end
+        env.store_log(vec![remote(155, "b")], REMOTE, false).unwrap();
         let report = env.catch_up().unwrap();
-        assert!(report.applied <= 8, "replayed {} entries", report.applied);
-        assert_eq!(state(&env)["c"], 31);
+        assert!(report.applied <= 12, "replayed {} entries", report.applied);
+        assert_eq!(state(&env)["c"], 61);
+        assert!(snapshots(&env).iter().all(|at| *at <= 56 || *at == 61));
     }
 
     #[test]

@@ -24,7 +24,7 @@ pub use report::{DEFAULT_REPORT_FUEL, ReportError, ReportHost, ReportModule, Rep
 pub use run::{
     ApplyReport, DEFAULT_FUEL_PER_ENTRY, DEFAULT_MAX_MEMORY, DEFAULT_SNAPSHOTS, Impact,
     LOCAL_FUEL_FACTOR, Modules, Opening, Query, RawEntry, RunEnvironment, RunError, Standing,
-    TableSizes, Tier, limit_fuel, now_secs, table_sizes,
+    Snapshots, TableSizes, limit_fuel, now_secs, table_sizes,
 };
 pub use store::{ReadTxn, Row, Store, Table, WriteTxn};
 pub use store_mem::MemStore;

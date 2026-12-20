@@ -272,7 +272,11 @@ mod tests {
             ledger,
         )
         .unwrap();
-        env.snapshots = const { &[almanac::Tier::new(400, 50)] };
+        env.snapshots = almanac::Snapshots {
+            every: 50,
+            oldest: 400,
+            gaps: &[],
+        };
         Arc::new(Mutex::new(env))
     }
 
