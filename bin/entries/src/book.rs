@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 
-use almanac::{Impact, Query, RedbStore, RunError, ViewSession};
-use almanac_common::entry::{EntryId, StoredEntry};
+use almanac::{ApplyReport, Impact, Query, RedbStore, RunError, ViewSession};
+use almanac_common::entry::{self as log, EntryId, StoredEntry};
 use almanac_common::schema::{EntrySchema, LabelRequest, SuggestRequest, Suggestion};
 
 use crate::model::Entry;
@@ -24,6 +24,28 @@ pub struct Row {
     /// why the state module rejected it, which happens to entries from other peers, or to those a
     /// change before them broke
     pub failure: Option<String>,
+}
+
+impl Row {
+    fn of(e: log::Entry, failure: Option<String>) -> Row {
+        Row {
+            id: e.id,
+            when: e.when(),
+            until: e.until,
+            entry: Entry::from_values(&e.kind, &e.values),
+            failure,
+        }
+    }
+}
+
+/// What a change made.
+pub struct Applied {
+    /// the entry it's to (the new one, for a retime)
+    pub id: EntryId,
+    /// that entry's row, unless it's deleted
+    pub row: Option<Row>,
+    /// whether no other entry was run again: the other rows are as they were
+    pub alone: bool,
 }
 
 /// When an event happened: at `when`, or sometime from it by `until` (seconds).
@@ -161,16 +183,7 @@ impl Book {
         Ok(raw
             .into_iter()
             .filter(|raw| !raw.current.entry.void)
-            .map(|raw| {
-                let e = raw.current.entry;
-                Row {
-                    id: e.id,
-                    when: e.when(),
-                    until: e.until,
-                    entry: Entry::from_values(&e.kind, &e.values),
-                    failure: raw.failure,
-                }
-            })
+            .map(|raw| Row::of(raw.current.entry, raw.failure))
             .collect())
     }
 
@@ -185,30 +198,41 @@ impl Book {
         check(&self.ledger, change)
     }
 
-    /// Makes a change. Returns the id of the entry it's to (the new one, for a retime).
-    pub fn apply(&self, change: &Change) -> Result<EntryId, String> {
+    pub fn apply(&self, change: &Change) -> Result<Applied, String> {
+        let alone = |report: &ApplyReport| {
+            report.applied <= 1 && report.failed.is_empty() && report.halted.is_none()
+        };
         let mut env = self.ledger.env();
-        match change {
-            Change::Add(e, time) => env
-                .add_with_report(
-                    e.kind.clone(),
-                    e.values(),
-                    time.map(|t| t.when),
-                    time.and_then(|t| t.until),
-                )
-                .map(|(e, _)| e.id),
-            Change::Insert(e, after, until) => env
-                .add_after_with_report(e.kind.clone(), e.values(), *after, *until)
-                .map(|(e, _)| e.id),
+        let (entry, report) = match change {
+            Change::Add(e, time) => env.add_with_report(
+                e.kind.clone(),
+                e.values(),
+                time.map(|t| t.when),
+                time.and_then(|t| t.until),
+            ),
+            Change::Insert(e, after, until) => {
+                env.add_after_with_report(e.kind.clone(), e.values(), *after, *until)
+            }
             Change::Edit(id, e) => {
                 let until = env.get_entry(*id).map_err(why)?.and_then(|e| e.until);
                 env.edit(*id, until, e.kind.clone(), e.values())
-                    .map(|(e, _)| e.id)
             }
-            Change::Retime(id, t) => env.retime(*id, t.when, t.until).map(|(e, _)| e.id),
-            Change::Delete(id) => env.delete(*id).map(|_| *id),
+            Change::Retime(id, t) => env.retime(*id, t.when, t.until),
+            Change::Delete(id) => {
+                let report = env.delete(*id).map_err(why)?;
+                return Ok(Applied {
+                    id: *id,
+                    row: None,
+                    alone: alone(&report),
+                });
+            }
         }
-        .map_err(why)
+        .map_err(why)?;
+        Ok(Applied {
+            id: entry.id,
+            alone: alone(&report),
+            row: Some(Row::of(entry, None)),
+        })
     }
 
     /// What the schema calls each value, if it names it.

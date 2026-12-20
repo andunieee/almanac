@@ -9,7 +9,7 @@ use almanac::Impact;
 use almanac_common::entry::{EntryId, StoredEntry};
 use almanac_common::schema::{LabelRequest, TimeShown};
 
-use crate::book::{Book, Change, CheckFor, Row, Time};
+use crate::book::{Applied, Book, Change, CheckFor, Row, Time};
 use crate::model::{self, Entry, Field, Filter, edit_text, parse_input, valid_key};
 use crate::node::{Joining, Node};
 use crate::settings::{self, Appearance, LOOKS, Settings};
@@ -495,7 +495,6 @@ impl App {
 
     /// Reads the entries again, keeping the cursor on the same one.
     fn reload(&mut self) {
-        self.names.clear();
         let at = self.cursor_place();
         let Some(book) = &mut self.book else { return };
         book.refresh();
@@ -513,6 +512,30 @@ impl App {
                 true,
             );
         }
+        self.rows_changed(at);
+    }
+
+    /// Puts a change made here in the rows, without reading them all again unless it ran other
+    /// entries again too.
+    fn take_change(&mut self, change: &Change, applied: Applied) {
+        if !applied.alone {
+            return self.reload();
+        }
+        let at = self.cursor_place();
+        let gone = match change {
+            Change::Edit(id, _) | Change::Retime(id, _) | Change::Delete(id) => Some(*id),
+            Change::Add(..) | Change::Insert(..) => None,
+        };
+        self.rows.retain(|r| Some(r.id) != gone);
+        if let Some(row) = applied.row {
+            let i = self.rows.partition_point(|r| r.id < row.id);
+            self.rows.insert(i, row);
+        }
+        self.rows_changed(at);
+    }
+
+    fn rows_changed(&mut self, at: Option<Place>) {
+        self.names.clear();
         self.show_matching(at);
         self.refresh_focus();
     }
@@ -831,7 +854,8 @@ impl App {
     fn apply(&mut self, change: Change, from: Option<u64>) {
         let Some(book) = &self.book else { return };
         match book.apply(&change) {
-            Ok(id) => {
+            Ok(applied) => {
+                let id = applied.id;
                 if let Some(node) = &self.node {
                     node.changed_here(book.ledger.id);
                 }
@@ -860,7 +884,7 @@ impl App {
                     Some(d.key) != from
                         && !matches!(&change, Change::Delete(gone) if d.of == Some(*gone))
                 });
-                self.reload();
+                self.take_change(&change, applied);
                 let row = self.display_row(id).unwrap_or(row);
                 self.move_to(row, slot);
                 self.anchor = None;
