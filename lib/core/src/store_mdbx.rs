@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use libmdbx::{Database, NoWriteMap, RO, RW, Transaction, TransactionKind, WriteFlags};
 
 use crate::store::{ReadTxn, Store, Table, Visitor, WriteTxn};
@@ -26,14 +28,14 @@ fn visit<K: TransactionKind>(
     let table = txn.open_table(Some(table.name()))?;
     let cursor = txn.cursor(&table)?;
     let iter = if from.is_empty() {
-        cursor.into_iter_start::<Vec<u8>, Vec<u8>>()
+        cursor.into_iter_start::<Cow<'_, [u8]>, Cow<'_, [u8]>>()
     } else {
-        cursor.into_iter_from::<Vec<u8>, Vec<u8>>(from)
+        cursor.into_iter_from::<Cow<'_, [u8]>, Cow<'_, [u8]>>(from)
     };
     for row in iter {
         let (key, value) = row?;
         // with no key at or after `from`, the cursor yields the last row instead of nothing
-        if key.as_slice() < from {
+        if *key < *from {
             continue;
         }
         if f(&key, &value).is_break() {
@@ -51,15 +53,15 @@ fn visit_back<K: TransactionKind>(
 ) -> anyhow::Result<()> {
     let table = txn.open_table(Some(table.name()))?;
     let mut cursor = txn.cursor(&table)?;
-    let mut row = match cursor.set_range::<Vec<u8>, Vec<u8>>(before)? {
-        Some(_) => cursor.prev::<Vec<u8>, Vec<u8>>()?,
-        None => cursor.last::<Vec<u8>, Vec<u8>>()?,
+    let mut row = match cursor.set_range::<Cow<'_, [u8]>, Cow<'_, [u8]>>(before)? {
+        Some(_) => cursor.prev::<Cow<'_, [u8]>, Cow<'_, [u8]>>()?,
+        None => cursor.last::<Cow<'_, [u8]>, Cow<'_, [u8]>>()?,
     };
     while let Some((key, value)) = row {
-        if key.as_slice() < before && f(&key, &value).is_break() {
+        if *key < *before && f(&key, &value).is_break() {
             break;
         }
-        row = cursor.prev::<Vec<u8>, Vec<u8>>()?;
+        row = cursor.prev::<Cow<'_, [u8]>, Cow<'_, [u8]>>()?;
     }
     Ok(())
 }

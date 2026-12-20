@@ -1048,11 +1048,29 @@ fn cutoff_key(before: EntryId) -> Vec<u8> {
     before.to_bytes().to_vec()
 }
 
+/// The keys of `table` in `lower..upper`, without reading their values.
+fn keys_in(
+    txn: &impl ReadTxn,
+    table: Table,
+    lower: &[u8],
+    upper: &[u8],
+) -> anyhow::Result<Vec<Vec<u8>>> {
+    let mut keys = Vec::new();
+    txn.visit(table, lower, &mut |key, _| {
+        if key >= upper {
+            return ControlFlow::Break(());
+        }
+        keys.push(key.to_vec());
+        ControlFlow::Continue(())
+    })?;
+    Ok(keys)
+}
+
 /// The fingerprint of the versions in the log made before `before`.
 fn log_fingerprint(txn: &impl ReadTxn, before: EntryId) -> Result<[u8; 16], RunError> {
-    let keys: Vec<Key> = (txn.range(Table::Log, &[], &cutoff_key(before), usize::MAX)?)
+    let keys: Vec<Key> = (keys_in(txn, Table::Log, &[], &cutoff_key(before))?)
         .into_iter()
-        .map(|(key, _)| Key(key))
+        .map(Key)
         .collect();
     Ok(crate::sync::fingerprint(&keys))
 }
@@ -2598,13 +2616,13 @@ impl<S: Store + 'static> RunEnvironment<S> {
 impl<S: Store + 'static> KeySource for RunEnvironment<S> {
     fn keys(&self, lower: &Key, upper: &Key) -> anyhow::Result<Vec<Key>> {
         let txn = self.db().read()?;
-        let mut keys: Vec<Key> = (txn.range(Table::Log, &lower.0, &upper.0, usize::MAX)?)
+        let mut keys: Vec<Key> = (keys_in(&txn, Table::Log, &lower.0, &upper.0)?)
             .into_iter()
-            .map(|(key, _)| Key(key))
+            .map(Key)
             .collect();
         let (from, to) = (refused_key(&lower.0), refused_key(&upper.0));
-        let refused = txn.range(Table::Meta, &from, &to, usize::MAX)?;
-        keys.extend((refused.into_iter()).map(|(key, _)| Key(key[META_REFUSED.len()..].to_vec())));
+        let refused = keys_in(&txn, Table::Meta, &from, &to)?;
+        keys.extend((refused.into_iter()).map(|key| Key(key[META_REFUSED.len()..].to_vec())));
         keys.sort();
         Ok(keys)
     }
@@ -2620,8 +2638,8 @@ impl<S: Store + 'static> KeySource for Standing<'_, S> {
             return Ok(Vec::new());
         };
         let upper = upper.0.as_slice().min(&cutoff_key(cutoff.before)).to_vec();
-        let rows = (self.0.db().read()?).range(Table::Log, &lower.0, &upper, usize::MAX)?;
-        Ok(rows.into_iter().map(|(key, _)| Key(key)).collect())
+        let keys = keys_in(&self.0.db().read()?, Table::Log, &lower.0, &upper)?;
+        Ok(keys.into_iter().map(Key).collect())
     }
 }
 
