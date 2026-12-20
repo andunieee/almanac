@@ -77,10 +77,11 @@ Values in the schema are `rmpv::Value`s, as entries keep them (`schema::Value`):
 ## Suggestions
 
 `suggest()` (optional) answers what to suggest for the value of `request.key` in an entry of
-`request.kind` being made, with `request.prefix` typed so far and `request.values` (the
-`(key, Value)` pairs the entry has so far, in order), best first: `Suggestion::new(value)`, with
-`.label("…")` when the value doesn't say enough by itself. Suggestions come from the state,
-read with `state_get`.
+`request.kind` being made, with `request.values` (the `(key, Value)` pairs the entry has so far,
+in order), best first: `Suggestion::new(value)`, with `.label("…")` when the value doesn't say
+enough by itself. Suggestions come from the state, read with `state_get`. It answers with all of
+them, not only those matching what's typed: it's asked once per value, and apps filter them as
+people type, by the value and its label.
 
 ## References and their names
 

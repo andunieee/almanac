@@ -61,12 +61,8 @@ impl Schema for Entries {
     }
 
     fn suggest(request: &SuggestRequest) -> Vec<Suggestion> {
-        let prefix = request.prefix.to_lowercase();
         if (request.kind.as_str(), request.key.as_str()) == ("event", "what") {
-            return (EVENTS.iter())
-                .filter(|e| e.contains(&prefix))
-                .map(|e| Suggestion::new(*e))
-                .collect();
+            return EVENTS.iter().map(|e| Suggestion::new(*e)).collect();
         }
         let Some(things) = refers(&request.key) else {
             return Vec::new();
@@ -74,10 +70,6 @@ impl Schema for Entries {
         let names: BTreeMap<String, String> =
             state_get(key_path!("names", things)).unwrap_or_default();
         (names.into_iter())
-            .filter(|(id, name)| {
-                id.to_lowercase().contains(&prefix) || name.to_lowercase().contains(&prefix)
-            })
-            .take(20)
             .map(|(id, name)| Suggestion::new(id).label(name))
             .collect()
     }

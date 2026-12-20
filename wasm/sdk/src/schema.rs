@@ -29,7 +29,7 @@ pub trait Schema {
     /// The kinds of entries it takes.
     fn schema() -> EntrySchema;
 
-    /// Values to suggest for one being typed, best first.
+    /// Values to suggest for one, best first: all of them, which apps filter as it's typed.
     fn suggest(_request: &SuggestRequest) -> Vec<Suggestion> {
         Vec::new()
     }

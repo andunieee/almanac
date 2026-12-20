@@ -228,7 +228,7 @@ impl<S: Store + 'static> ViewSession<S> {
         reply(output)
     }
 
-    /// Values to suggest for one being typed, best first; none if the schema doesn't
+    /// Values to suggest for one, best first: all of them; none if the schema doesn't
     /// suggest any.
     pub fn suggest(&mut self, request: &SuggestRequest) -> Result<Vec<Suggestion>, ViewError> {
         if self

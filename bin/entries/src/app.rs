@@ -103,7 +103,7 @@ struct Edit {
     original: String,
     /// Text the suggestions were computed for.
     computed_for: Option<String>,
-    /// what the state module suggests for the value, whatever's typed: it's asked once
+    /// what the state module suggests for the value, asked once and filtered as it's typed
     forms: Option<Vec<Suggestion>>,
     suggestions: Vec<Suggestion>,
     selected: Option<usize>,
@@ -1345,7 +1345,7 @@ impl App {
                     None => {
                         let forms = match (&edit.forms, &mut self.book) {
                             (Some(forms), _) => forms.clone(),
-                            (None, Some(book)) => (book.suggest(&entry, key, "").into_iter())
+                            (None, Some(book)) => (book.suggest(&entry, key).into_iter())
                                 .map(|s| Suggestion {
                                     text: edit_text(&s.value),
                                     label: s.label,

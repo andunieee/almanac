@@ -78,16 +78,11 @@ impl Schema for Entries {
         let Some(things) = refers(&request.key) else {
             return Vec::new();
         };
-        let prefix = request.prefix.to_lowercase();
         let names: BTreeMap<String, String> =
             state_get(key_path!("names", things)).unwrap_or_default();
         let patient = (things == "treatments").then(|| patient(request)).flatten();
         (names.into_iter())
-            .filter(|(id, name)| {
-                id.to_lowercase().contains(&prefix) || name.to_lowercase().contains(&prefix)
-            })
             .filter(|(id, _)| patient.as_ref().is_none_or(|p| of(id, p)))
-            .take(20)
             .map(|(id, name)| Suggestion::new(id).label(name))
             .collect()
     }

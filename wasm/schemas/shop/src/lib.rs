@@ -62,25 +62,21 @@ impl Schema for ShopSchema {
     fn suggest(request: &SuggestRequest) -> Vec<Suggestion> {
         let items = items();
         match (request.kind.as_str(), request.key.as_str()) {
-            ("sale", "item") => {
-                let prefix = request.prefix.to_lowercase();
-                items
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, item)| item.name.to_lowercase().contains(&prefix))
-                    .map(|(id, item)| {
-                        let sold = Value::Map(vec![
-                            ("id".into(), (id as u64).into()),
-                            ("quantity".into(), 1.into()),
-                        ]);
-                        Suggestion::new(sold).label(format!(
-                            "{} {}",
-                            item.name,
-                            money(item.price as u64)
-                        ))
-                    })
-                    .collect()
-            }
+            ("sale", "item") => items
+                .iter()
+                .enumerate()
+                .map(|(id, item)| {
+                    let sold = Value::Map(vec![
+                        ("id".into(), (id as u64).into()),
+                        ("quantity".into(), 1.into()),
+                    ]);
+                    Suggestion::new(sold).label(format!(
+                        "{} {}",
+                        item.name,
+                        money(item.price as u64)
+                    ))
+                })
+                .collect(),
             // what the items so far add up to
             ("sale", "actual_paid") => {
                 let total: u64 = request

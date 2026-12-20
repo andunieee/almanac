@@ -251,15 +251,14 @@ impl Book {
         }
     }
 
-    /// What the state module suggests for `key` of `entry`, being typed as `prefix`.
-    pub fn suggest(&mut self, entry: &Entry, key: &str, prefix: &str) -> Vec<Suggestion> {
+    /// What the state module suggests for `key` of `entry`: all of it, whatever's typed.
+    pub fn suggest(&mut self, entry: &Entry, key: &str) -> Vec<Suggestion> {
         let Some(form) = &mut self.form else {
             return Vec::new();
         };
         let request = SuggestRequest {
             kind: entry.kind.clone(),
             key: key.to_string(),
-            prefix: prefix.to_string(),
             values: entry.values(),
         };
         match form.suggest(&request) {

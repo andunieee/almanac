@@ -5,7 +5,7 @@
 //!
 //! - `schema_describe()`: answers with a [`EntrySchema`];
 //! - `schema_suggest(ptr, len)` (optional): called with a [`SuggestRequest`], answers with a list
-//!   of [`Suggestion`]s, best first;
+//!   of [`Suggestion`]s, best first: all of them, which apps filter as values are typed;
 //! - `schema_label(ptr, len)` (optional): called with a list of [`LabelRequest`]s, answers with a
 //!   list as long, of what to call each value (a string), or nil if it has no name;
 //! - `schema_state_label(ptr, len)` (optional): the same for values in the state, called with a
@@ -270,14 +270,12 @@ impl KeySchema {
     }
 }
 
-/// What to suggest for a value being typed: for `key` of an entry of `kind`, which has
-/// `values` so far (in order, keys may repeat), starting with `prefix`.
+/// What to suggest for a value: for `key` of an entry of `kind`, which has `values` so far (in
+/// order, keys may repeat).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SuggestRequest {
     pub kind: String,
     pub key: String,
-    #[serde(default)]
-    pub prefix: String,
     #[serde(default)]
     pub values: Vec<(String, Value)>,
 }
