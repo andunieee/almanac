@@ -2,6 +2,7 @@ use crate::author::{self, Author};
 use crate::ids::{LedgerId, ModuleHash};
 use crate::ledger::{self, Config, Cutoff, InvalidConfig, Lineage, Rule, SignedConfig};
 use crate::store::{ReadTxn, Row, Store, Table, WriteTxn};
+use crate::store_overlay::after_prefix;
 use crate::sync::{Key, KeySource};
 use log::{trace, warn};
 use almanac_common::entry::{Entry, EntryId, Hlc, PeerPrefix, StoredEntry, VERSION_KEY_LEN};
@@ -11,7 +12,7 @@ use almanac_common::state::State;
 use almanac_common::{Opcode, rmp_json, value};
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::io::Cursor;
-use std::ops::ControlFlow;
+use std::ops::{Bound, ControlFlow};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use wasmtime::{Caller, Engine, Linker, Module, StoreLimits, StoreLimitsBuilder};
@@ -246,6 +247,17 @@ impl Overlay {
         self.writes.insert(key, value);
     }
 
+    /// The last key under `prefix` it writes that `shown` lets through.
+    fn last_under(&self, prefix: &[u8], shown: impl Fn(&[u8]) -> bool) -> Option<Vec<u8>> {
+        let end = after_prefix(prefix);
+        let end = end.as_deref().map_or(Bound::Unbounded, Bound::Excluded);
+        (self.writes.range::<[u8], _>((Bound::Included(prefix), end)))
+            .rev()
+            .map(|(k, _)| k)
+            .find(|k| shown(k))
+            .cloned()
+    }
+
     /// Rows under `prefix` (full keys) as seen through the overlay, on top of `lower`.
     fn scan(
         &self,
@@ -353,6 +365,55 @@ fn scan_relative<S: Store>(data: &WasmData<S>, prefix: &[u8]) -> anyhow::Result<
     Ok(rows)
 }
 
+/// The last state key under `prefix`, relative to it, as the state module currently sees it.
+fn last_relative<S: Store>(data: &WasmData<S>, prefix: &[u8]) -> anyhow::Result<Option<Vec<u8>>> {
+    let (pending, base) = (&data.pending, &data.base);
+    let mut last = pending.last_under(prefix, |_| true);
+    if !pending.is_cleared(prefix) {
+        last = last.max(base.last_under(prefix, |k| !pending.is_cleared(k)));
+        if !base.is_cleared(prefix) {
+            let shown = |k: &[u8]| !base.is_cleared(k) && !pending.is_cleared(k);
+            last = last.max(last_stored(&data.db.read()?, prefix, shown)?);
+        }
+    }
+    Ok(last.map(|k| k[prefix.len()..].to_vec()))
+}
+
+/// The last stored state key under `prefix` that `shown` lets through.
+fn last_stored(
+    txn: &impl ReadTxn,
+    prefix: &[u8],
+    shown: impl Fn(&[u8]) -> bool,
+) -> anyhow::Result<Option<Vec<u8>>> {
+    let Some(end) = after_prefix(prefix) else {
+        let rows = stored_state(txn, prefix)?;
+        return Ok(rows.into_iter().rev().map(|(k, _)| k).find(|k| shown(k)));
+    };
+    let mut found = None;
+    txn.visit_back(Table::State, &end, &mut |k, _| {
+        if !k.starts_with(prefix) {
+            return ControlFlow::Break(());
+        }
+        if shown(k) {
+            found = Some(k.to_vec());
+            return ControlFlow::Break(());
+        }
+        ControlFlow::Continue(())
+    })?;
+    Ok(found)
+}
+
+/// The index of the last element of the sequence at `path`, if it has any.
+fn last_index<S: Store>(data: &WasmData<S>, path: &[u8], op: &str) -> anyhow::Result<Option<u32>> {
+    let Some(rel_key) = last_relative(data, path)? else {
+        return Ok(None);
+    };
+    match key::decode_part(&rel_key, &mut 0)? {
+        KeyPart::Index(i) => Ok(Some(i)),
+        KeyPart::Field(_) => anyhow::bail!("{op} target is a map, not a sequence"),
+    }
+}
+
 /// Hands state rows to the guest as `[u32 blob_len][blob]`, allocated with its own `malloc`
 /// (so the guest owns it), and returns where they are.
 pub(crate) fn give_rows<T>(caller: &mut Caller<'_, T>, rows: &[Row]) -> wasmtime::Result<i32> {
@@ -400,10 +461,7 @@ fn state_modify<S: Store>(
         Opcode::Delete => data.pending.clear(path),
         Opcode::Push => {
             // append under the next free index of the sequence at `path`
-            let next = match list_elements(data, path, "push")?.last_key_value() {
-                Some((last, _)) => last + 1,
-                None => 0,
-            };
+            let next = last_index(data, path, "push")?.map_or(0, |last| last + 1);
             let index = key::to_bytes(&[KeyPart::Index(next)]);
             for (rel_key, value) in rows {
                 data.pending
@@ -412,9 +470,9 @@ fn state_modify<S: Store>(
         }
         Opcode::Pop => {
             // drop the last element of the sequence at `path`, if there is one
-            if let Some((last, _)) = list_elements(data, path, "pop")?.last_key_value() {
+            if let Some(last) = last_index(data, path, "pop")? {
                 data.pending
-                    .clear(&[path, &key::to_bytes(&[KeyPart::Index(*last)])].concat());
+                    .clear(&[path, &key::to_bytes(&[KeyPart::Index(last)])].concat());
             }
         }
         Opcode::Remove | Opcode::SwapRemove => {
