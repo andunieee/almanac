@@ -78,7 +78,7 @@ pub fn process(bytes: &[u8], apply: impl FnOnce(&Entry) -> Result<(), Stop>) {
 
 /// Exports a function from `&Entry` to `Result<(), Stop>` as the module's state, with the `init`
 /// export (which sets up the logger) and `process`, which the host calls with each entry encoded
-/// with MessagePack, in a buffer it allocated with the module's `malloc`.
+/// with MessagePack, in a buffer it allocated with the module's `malloc`, which the module frees.
 #[macro_export]
 macro_rules! state_app {
     ($apply:path) => {
@@ -95,11 +95,17 @@ macro_rules! state_app {
 
             /// # Safety
             ///
-            /// `ptr` must be valid for `len` bytes: the buffer the host allocated for the entry.
+            /// `ptr` must be valid for `len` bytes: the buffer the host allocated for the entry,
+            /// which is freed here.
             #[unsafe(no_mangle)]
-            pub unsafe extern "C" fn process(ptr: *const u8, len: usize) {
+            pub unsafe extern "C" fn process(ptr: *mut u8, len: usize) {
                 let bytes = unsafe { ::core::slice::from_raw_parts(ptr, len) };
                 $crate::state::process(bytes, $apply);
+                if len > 0 {
+                    // the host allocated it with our `malloc`, which uses an alignment of 1
+                    let layout = unsafe { ::std::alloc::Layout::from_size_align_unchecked(len, 1) };
+                    unsafe { ::std::alloc::dealloc(ptr, layout) };
+                }
             }
         }
     };
