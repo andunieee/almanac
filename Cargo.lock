@@ -3808,9 +3808,9 @@ dependencies = [
 
 [[package]]
 name = "freya-hypereffect"
-version = "0.3.2"
+version = "0.3.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aec5cb5a30d8b68927958432aa08c6ca0e01c17ff74194a11b6fc897be8e0c64"
+checksum = "ee69bb3eaa5a363f9f6f30fa1b9d62decbca7960aa22f997258a42e3b3d07866"
 dependencies = [
  "base64 0.22.1",
  "bytes",

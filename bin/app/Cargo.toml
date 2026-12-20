@@ -24,7 +24,7 @@ almanac_common = { path = "../../lib/common" }
 # a version freya-hypereffect works with
 freya = { version = "=0.6.0-alpha.4", features = ["engine"] }
 # draws the ledgers' views
-freya-hypereffect = "0.3.2"
+freya-hypereffect = "0.3.3"
 futures-channel = "0.3"
 futures-util = "0.3"
 log = { workspace = true }
