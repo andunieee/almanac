@@ -9,13 +9,13 @@ use almanac::Impact;
 use almanac_common::entry::EntryId;
 use almanac_common::schema::{LabelRequest, TimeShown};
 
-use crate::book::{Book, Change, Row, Time};
+use crate::book::{Book, Change, CheckFor, Row, Time};
 use crate::model::{self, Entry, Field, Filter, edit_text, parse_input, valid_key};
 use crate::node::{Joining, Node};
 use crate::settings::{self, Appearance, LOOKS, Settings};
 use fastframe_ui::{
-    AlertDialog, AlertDialogAction, Button, ButtonGroup, Combobox, Input, SettingItem, Size,
-    StatusBar, Toggle, UiExt, button_styles,
+    AlertDialog, AlertDialogAction, Button, ButtonGroup, Combobox, Input, Picker, SettingItem,
+    Size, StatusBar, Toggle, UiExt, button_styles,
 };
 
 const FONT_SIZE: f32 = 14.0;
@@ -98,6 +98,8 @@ struct Suggestion {
 struct Edit {
     target: Target,
     text: String,
+    /// What it said before the edit.
+    original: String,
     /// Text the suggestions were computed for.
     computed_for: Option<String>,
     suggestions: Vec<Suggestion>,
@@ -109,6 +111,8 @@ struct Edit {
     warnings: Vec<String>,
     /// when to check the change next, once typing pauses
     check_at: Option<Instant>,
+    /// the check being made in the background, by its number
+    checking: Option<u64>,
     focus_pending: bool,
 }
 
@@ -222,6 +226,8 @@ pub struct App {
     drafts: Vec<Draft>,
     /// the key the next draft gets
     next_key: u64,
+    /// the checks of edits made so far
+    edit_checks: u64,
     /// What each row shows: the entries shown, each followed by the new ones inserted after
     /// it, then the other new ones.
     display: Vec<RowRef>,
@@ -419,6 +425,7 @@ impl App {
             filter: FilterBox::default(),
             drafts: Vec::new(),
             next_key: 0,
+            edit_checks: 0,
             display: Vec::new(),
             cursor: Cursor {
                 row: 0,
@@ -735,15 +742,43 @@ impl App {
     }
 
     fn lint_draft(&mut self, key: u64) {
-        let (Some(book), Some(change)) = (&self.book, self.draft_change(key)) else {
-            return;
-        };
-        let errors = match book.check(&change) {
-            Ok(impact) => describe(&self.rows, &impact, self.settings.show_time),
-            Err(why) => vec![why],
-        };
-        if let Some(d) = self.draft_mut(key) {
-            d.errors = errors;
+        if let (Some(book), Some(change)) = (&self.book, self.draft_change(key)) {
+            book.check_later(CheckFor::Draft(key), change);
+        }
+    }
+
+    /// Takes what the checks made in the background found.
+    fn take_checks(&mut self, ctx: &egui::Context) {
+        let Some(book) = &self.book else { return };
+        if book.checking() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        for (of, result) in book.checked() {
+            let (errors, warnings) = match result {
+                Ok(impact) => (
+                    Vec::new(),
+                    describe(&self.rows, &impact, self.settings.show_time),
+                ),
+                Err(why) => (vec![why], Vec::new()),
+            };
+            match of {
+                CheckFor::Edit(n) => {
+                    if let Some(edit) = self.edit.as_mut().filter(|e| e.checking == Some(n)) {
+                        edit.checking = None;
+                        edit.errors = errors;
+                        edit.warnings = warnings;
+                    }
+                }
+                CheckFor::Draft(key) => {
+                    let Some(d) = self.draft_mut(key) else {
+                        continue;
+                    };
+                    d.errors = errors.into_iter().chain(warnings).collect();
+                    if self.row_draft(self.cursor.row) == Some(key) && self.edit.is_none() {
+                        self.say_draft(self.cursor.row);
+                    }
+                }
+            }
         }
     }
 
@@ -998,7 +1033,7 @@ impl App {
             until: None,
         };
         let time = self.row_time(self.cursor.row).unwrap_or(now);
-        let text = initial.unwrap_or_else(|| match &target {
+        let original = match &target {
             Target::Time => time_text(time),
             Target::Kind => entry.kind.clone(),
             Target::Key => String::new(),
@@ -1010,10 +1045,11 @@ impl App {
                     time.and_then(|t| shown_time(&f.value, t))
                         .unwrap_or_else(|| edit_text(&f.value))
                 }),
-        });
+        };
         self.edit = Some(Edit {
             target,
-            text,
+            text: initial.unwrap_or_else(|| original.clone()),
+            original,
             computed_for: None,
             suggestions: Vec::new(),
             selected: None,
@@ -1021,6 +1057,7 @@ impl App {
             errors: Vec::new(),
             warnings: Vec::new(),
             check_at: None,
+            checking: None,
             focus_pending: true,
         });
         self.scroll_to = Some(self.cursor.row);
@@ -1229,10 +1266,21 @@ impl App {
             }
         }
 
-        // the state module's first, in its order, then exact and prefix matches
+        // what it said first, then the state module's in its order, then exact and prefix matches
+        let original = &edit.original;
+        let missing = !suggestions.iter().any(|s| s.text == *original);
+        if matches!(target, Target::Value { .. }) && !original.is_empty() && !constrained && missing
+        {
+            push(&mut suggestions, plain(original, "current"));
+        }
         suggestions.sort_by_key(|s| {
             let l = s.text.to_lowercase();
-            (s.hint != "forms", l != needle, !l.starts_with(&needle))
+            (
+                s.text != *original,
+                s.hint != "forms",
+                l != needle,
+                !l.starts_with(&needle),
+            )
         });
 
         let checks = matches!(target, Target::Value { .. } | Target::Time) && self.book.is_some();
@@ -1256,6 +1304,7 @@ impl App {
         }
         if checks {
             edit.check_at = Some(Instant::now() + CHECK_DELAY);
+            edit.checking = None;
         }
     }
 
@@ -1293,18 +1342,15 @@ impl App {
                 return;
             }
         };
-        let book = self.book.as_ref().unwrap();
-        let (errors, warnings) = match book.check(&change) {
-            Ok(impact) => (
-                Vec::new(),
-                describe(&self.rows, &impact, self.settings.show_time),
-            ),
-            Err(why) => (vec![why], Vec::new()),
-        };
+        self.edit_checks += 1;
+        let n = self.edit_checks;
+        self.book
+            .as_ref()
+            .unwrap()
+            .check_later(CheckFor::Edit(n), change);
         let edit = self.edit.as_mut().unwrap();
         edit.check_at = None;
-        edit.errors = errors;
-        edit.warnings = warnings;
+        edit.checking = Some(n);
     }
 
     fn commit_edit(&mut self) {
@@ -2200,7 +2246,8 @@ impl App {
         let Some(edit) = self.edit.as_ref() else {
             return;
         };
-        if edit.suggestions.is_empty() && edit.errors.is_empty() && edit.warnings.is_empty() {
+        let quiet = edit.errors.is_empty() && edit.warnings.is_empty() && edit.checking.is_none();
+        if edit.suggestions.is_empty() && quiet {
             return;
         }
         let mut clicked = None;
@@ -2210,6 +2257,9 @@ impl App {
             .show(ctx, |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.set_min_width(220.0);
+                    if edit.checking.is_some() {
+                        ui.weak("checking what it'd break...");
+                    }
                     for e in &edit.errors {
                         ui.colored_label(p.error, format!("! {e}"));
                     }
@@ -2293,42 +2343,38 @@ impl App {
             let current = self.book.as_ref().map(|b| b.ledger.id);
             let name = self.book.as_ref().map(|b| b.name()).unwrap_or_default();
             if ledgers.len() > 1 {
-                egui::ComboBox::from_id_salt("ledger")
-                    .selected_text(&name)
-                    .show_ui(ui, |ui| {
-                        for l in &ledgers {
-                            if ui
-                                .selectable_label(Some(l.id) == current, l.name())
-                                .clicked()
-                            {
-                                pick = Some(l.clone());
-                            }
-                        }
+                let mut picked = current;
+                let picker = ledgers
+                    .iter()
+                    .fold(Picker::new("ledger", &mut picked), |p, l| {
+                        let shown = if Some(l.id) == current {
+                            name.clone()
+                        } else {
+                            l.name()
+                        };
+                        p.item(Some(l.id), shown)
                     });
+                ui.add(picker);
+                if picked != current {
+                    pick = ledgers.iter().find(|l| Some(l.id) == picked).cloned();
+                }
             } else {
                 ui.strong(&name);
             }
             ui.separator();
-            let resp = ui.add(
-                egui::TextEdit::singleline(&mut self.filter.query)
-                    .id(filter_id())
-                    .hint_text("Filter: text  key=value  key:text  kind/")
-                    .desired_width(320.0),
-            );
+            let resp = Input::new(&mut self.filter.query)
+                .id(filter_id())
+                .placeholder("Filter: text  key=value  key:text  kind/")
+                .cleanable(true)
+                .width(320.0)
+                .show(ui)
+                .response;
             if self.filter.focus_pending {
                 resp.request_focus();
                 self.filter.focus_pending = false;
             }
             self.filter.has_focus = resp.has_focus();
             if resp.changed() {
-                self.set_filter();
-            }
-            if !self.filter.query.is_empty()
-                && ui
-                    .add(Button::ghost("x").small().tooltip("Clear the filter"))
-                    .clicked()
-            {
-                self.filter.query.clear();
                 self.set_filter();
             }
             if self.book.is_some() {
@@ -2710,11 +2756,15 @@ impl App {
         self.search.matches.len()
     }
 
-    /// Runs the check of the edit now, rather than once typing pauses.
-    pub fn check_now(&mut self) {
+    /// Runs the check of the edit now, rather than once typing pauses, and waits for it.
+    pub fn check_now(&mut self, ctx: &egui::Context) {
         if self.edit.as_ref().is_some_and(|e| e.check_at.is_some()) {
             self.check_edit();
         }
+        while self.book.as_ref().is_some_and(|b| b.checking()) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        self.take_checks(ctx);
     }
 }
 
@@ -2739,6 +2789,7 @@ impl eframe::App for App {
             }
         }
 
+        self.take_checks(&ctx);
         self.handle_input(&ctx);
 
         egui::Panel::top("top").show(ui, |ui| self.show_top_bar(ui));

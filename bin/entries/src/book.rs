@@ -1,7 +1,9 @@
 //! A ledger as this app sees it: its live entries, without versions or deletions, and the
 //! changes made to them, which its state module checks.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, mpsc};
 
 use almanac::{Impact, Query, RedbStore, RunError, ViewSession};
 use almanac_common::entry::EntryId;
@@ -44,12 +46,36 @@ pub enum Change {
     Delete(EntryId),
 }
 
+/// What a check made in the background is for: the edit being typed, as of its `n`th check, or
+/// the changes of a draft.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CheckFor {
+    Edit(u64),
+    Draft(u64),
+}
+
+impl CheckFor {
+    /// Checks for the same thing: only the latest of them is made.
+    fn slot(self) -> Option<u64> {
+        match self {
+            CheckFor::Edit(_) => None,
+            CheckFor::Draft(key) => Some(key),
+        }
+    }
+}
+
+type Checked = (CheckFor, Result<Impact, String>);
+
 pub struct Book {
     pub ledger: Arc<Ledger>,
     form: Option<ViewSession<RedbStore>>,
     pub schema: EntrySchema,
     /// the version of the config the above are for
     version: u64,
+    name: String,
+    checks: mpsc::Sender<(CheckFor, Change)>,
+    checked: mpsc::Receiver<Checked>,
+    pending: Arc<AtomicUsize>,
 }
 
 fn why(err: RunError) -> String {
@@ -61,14 +87,42 @@ fn why(err: RunError) -> String {
 
 impl Book {
     pub fn open(ledger: Arc<Ledger>) -> Book {
+        let (checks, jobs) = mpsc::channel();
+        let (done, checked) = mpsc::channel();
+        let pending = Arc::new(AtomicUsize::new(0));
+        let worker = (ledger.clone(), pending.clone());
+        std::thread::spawn(move || check_all(&worker.0, &worker.1, &jobs, &done));
         let mut book = Book {
+            name: ledger.name(),
             ledger,
             form: None,
             schema: EntrySchema::default(),
             version: 0,
+            checks,
+            checked,
+            pending,
         };
         book.load_modules();
         book
+    }
+
+    /// Checks a change in the background, as [`Book::check`] does: entries long before the last
+    /// take a while. Its result comes from [`Book::checked`].
+    pub fn check_later(&self, of: CheckFor, change: Change) {
+        self.pending.fetch_add(1, Ordering::SeqCst);
+        if self.checks.send((of, change)).is_err() {
+            self.pending.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    /// The checks made in the background since this was last called.
+    pub fn checked(&self) -> Vec<Checked> {
+        self.checked.try_iter().collect()
+    }
+
+    /// Whether checks are being made in the background.
+    pub fn checking(&self) -> bool {
+        self.pending.load(Ordering::SeqCst) > 0
     }
 
     /// Follows changes to the config (a new build of the state module, say).
@@ -82,6 +136,11 @@ impl Book {
         let env = self.ledger.env();
         let config = env.config().clone();
         self.version = config.version;
+        self.name = if config.name.is_empty() {
+            self.ledger.id.short()
+        } else {
+            config.name.clone()
+        };
         self.form = None;
         self.schema = EntrySchema::default();
         if let Ok(Some(mut form)) = env.schema_session()
@@ -93,7 +152,7 @@ impl Book {
     }
 
     pub fn name(&self) -> String {
-        self.ledger.name()
+        self.name.clone()
     }
 
     /// The live entries, in the order they happened.
@@ -118,25 +177,7 @@ impl Book {
     /// What a change would do to the other entries, without making it; an error if it can't
     /// be made (the state module rejects it, say).
     pub fn check(&self, change: &Change) -> Result<Impact, String> {
-        let mut env = self.ledger.env();
-        match change {
-            Change::Add(e, time) => env.check_add(
-                e.kind.clone(),
-                e.values(),
-                time.map(|t| t.when),
-                time.and_then(|t| t.until),
-            ),
-            Change::Insert(e, after, until) => {
-                env.check_add_after(e.kind.clone(), e.values(), *after, *until)
-            }
-            Change::Edit(id, e) => {
-                let until = env.get_entry(*id).map_err(why)?.and_then(|e| e.until);
-                env.check_edit(*id, until, e.kind.clone(), e.values())
-            }
-            Change::Retime(id, t) => env.check_retime(*id, t.when, t.until),
-            Change::Delete(id) => env.check_delete(*id),
-        }
-        .map_err(why)
+        check(&self.ledger, change)
     }
 
     /// Makes a change. Returns the id of the entry it's to (the new one, for a retime).
@@ -200,5 +241,51 @@ impl Book {
                 Vec::new()
             }
         }
+    }
+}
+
+fn check(ledger: &Ledger, change: &Change) -> Result<Impact, String> {
+    let mut env = ledger.env();
+    match change {
+        Change::Add(e, time) => env.check_add(
+            e.kind.clone(),
+            e.values(),
+            time.map(|t| t.when),
+            time.and_then(|t| t.until),
+        ),
+        Change::Insert(e, after, until) => {
+            env.check_add_after(e.kind.clone(), e.values(), *after, *until)
+        }
+        Change::Edit(id, e) => {
+            let until = env.get_entry(*id).map_err(why)?.and_then(|e| e.until);
+            env.check_edit(*id, until, e.kind.clone(), e.values())
+        }
+        Change::Retime(id, t) => env.check_retime(*id, t.when, t.until),
+        Change::Delete(id) => env.check_delete(*id),
+    }
+    .map_err(why)
+}
+
+/// Makes the checks sent to `jobs`, one at a time: of those for the same thing that waited, only
+/// the latest.
+fn check_all(
+    ledger: &Ledger,
+    pending: &AtomicUsize,
+    jobs: &mpsc::Receiver<(CheckFor, Change)>,
+    done: &mpsc::Sender<Checked>,
+) {
+    while let Ok(first) = jobs.recv() {
+        let waiting: Vec<_> = std::iter::once(first).chain(jobs.try_iter()).collect();
+        let n = waiting.len();
+        let mut latest = HashMap::new();
+        for (i, (of, _)) in waiting.iter().enumerate() {
+            latest.insert(of.slot(), i);
+        }
+        for (i, (of, change)) in waiting.into_iter().enumerate() {
+            if latest.get(&of.slot()) == Some(&i) {
+                let _ = done.send((of, check(ledger, &change)));
+            }
+        }
+        pending.fetch_sub(n, Ordering::SeqCst);
     }
 }

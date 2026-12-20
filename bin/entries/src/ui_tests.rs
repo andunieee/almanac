@@ -171,7 +171,8 @@ fn entries_of_a_ledger() {
     // the state module rejects a bad value while it's typed
     keys(&mut h, &[Key::End, Key::ArrowLeft]);
     type_text(&mut h, "x");
-    h.state_mut().check_now();
+    let ctx = h.ctx.clone();
+    h.state_mut().check_now(&ctx);
     h.run();
     assert!(
         h.state()
