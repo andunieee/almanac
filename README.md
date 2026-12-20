@@ -106,7 +106,7 @@ it gets one of its own.
 | `invite`                        | an invite, used once, which `sync` lets in                           |
 | `peers [add <ticket> \| rm <key>]` | the members, and peers reached by a ticket                        |
 | `add <kind> [k=v…] [--at t] [--until t]` | an entry; values are JSON, or else text                     |
-| `log`, `show <id>`              | the entries; every version of one                                    |
+| `log`, `show <id>`, `count`     | the entries; every version of one; how many there are                |
 | `edit [ids…]`, `rm <ids…>`, `revert <id> <key>` | changes entries: in `$EDITOR`, deleted, made an older version again |
 | `state [path]`, `view [name]`, `report <name> [k=v…]` | the state as JSON; a view in the terminal; a report's file |
 | `replay [--unapplied]`          | runs every entry through the state module again                      |

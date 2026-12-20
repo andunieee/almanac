@@ -168,17 +168,7 @@ impl Component for LedgerCard {
                 ledger.name,
                 if ledger.selected { " (open)" } else { "" }
             )))
-            .child(small(
-                format!(
-                    "{} · {} KiB",
-                    match ledger.entries {
-                        1 => "1 entry".to_string(),
-                        n => format!("{n} entries"),
-                    },
-                    ledger.size / 1024
-                ),
-                p.text_muted,
-            ))
+            .child(small(format!("{} KiB", ledger.size / 1024), p.text_muted))
             .child(small(
                 format!(
                     "Led by {}.{}",

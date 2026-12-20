@@ -111,6 +111,8 @@ enum Command {
     },
     /// every version of an entry, oldest first: who made it, and who it came from
     Show { id: EntryId },
+    /// how many entries there are, deleted ones included
+    Count,
     /// edit entries in a text editor (those given, or else the last ones): those taken out of
     /// the list are deleted
     Edit {
@@ -264,6 +266,11 @@ fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Show { id } => show(&here.open()?, id),
+        Command::Count => {
+            let count = here.open()?.ledger()?.env().count()?;
+            writeln!(std::io::stdout(), "{}", entries(count))?;
+            Ok(())
+        }
         Command::State { path } => {
             let state = here.open()?.ledger()?.env().state_json(path.as_deref().unwrap_or(""))?;
             writeln!(std::io::stdout(), "{}", serde_json::to_string_pretty(&state)?)?;

@@ -144,8 +144,6 @@ pub struct LedgerView {
     /// bytes of WASM of its modules
     pub size: u64,
     pub selected: bool,
-    /// live entries
-    pub entries: u64,
     /// the version of its config
     pub version: u64,
     /// this device is one of its leaders: it changes its config
@@ -1602,7 +1600,6 @@ impl AlmanacApp {
     fn ledger_view(&self, ledger: &Ledger, selected: bool) -> LedgerView {
         let config = ledger.config();
         let modules = ledger.modules();
-        let entries = ledger.env().count().map_or(0, |n| n as u64);
         let names = |modules: &[almanac::Module]| modules.iter().map(|m| m.name.clone()).collect();
         let me = self.shared.node.node_id;
         let mut members: Vec<MemberView> = config
@@ -1648,7 +1645,6 @@ impl AlmanacApp {
             schema: config.schema.is_some(),
             size: modules.values().map(|w| w.len() as u64).sum(),
             selected,
-            entries,
             version: config.version,
             leads: config.leads(me.as_bytes()),
             role: (config.role_of(me.as_bytes())).map_or("", |r| r.as_str()).into(),
