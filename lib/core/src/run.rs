@@ -39,12 +39,36 @@ pub(crate) fn fuel(default: u64) -> u64 {
 }
 /// Maximum linear memory a state module instance may grow to.
 pub const DEFAULT_MAX_MEMORY: usize = 256 * 1024 * 1024;
-/// Entries applied between state snapshots.
-pub const DEFAULT_SNAPSHOT_INTERVAL: u64 = 1000;
-/// Snapshots kept; inserting an entry older than all of them replays the whole log.
-pub const DEFAULT_MAX_SNAPSHOTS: usize = 8;
+/// The snapshots of the state kept: about 100, 200, 300, 500, 1000, 3000, 6000 and 9000 entries
+/// back. Inserting an entry older than all of them replays the whole log.
+pub const DEFAULT_SNAPSHOTS: &[Tier] = &[
+    Tier::new(300, 100),
+    Tier::new(1000, 500),
+    Tier::new(9000, 3000),
+];
 /// The snapshots a simulated ledger keeps (see [`RunEnvironment::simulate`]).
-const SIMULATED_SNAPSHOTS: usize = 2;
+const SIMULATED_SNAPSHOTS: &[Tier] = &[Tier::new(1000, 500)];
+
+/// Snapshots up to `age` entries back, of the states `every` that many entries into the log.
+/// Tiers go from the most recent, each `every` a multiple of the one before: snapshots are taken
+/// as the first tier says, and dropped as they age, so none is ever needed again once dropped.
+#[derive(Clone, Copy, Debug)]
+pub struct Tier {
+    pub age: u64,
+    pub every: u64,
+}
+
+impl Tier {
+    pub const fn new(age: u64, every: u64) -> Tier {
+        Tier { age, every }
+    }
+}
+
+/// Whether `tiers` keep the snapshot `at` entries into the log once it has `count`.
+fn keeps(tiers: &[Tier], at: u64, count: u64) -> bool {
+    let age = count.saturating_sub(at);
+    (tiers.iter().find(|t| age <= t.age)).is_some_and(|t| at % t.every == 0)
+}
 
 /// What a state module exports; views and schemas export their handlers instead of `process` (see
 /// [`crate::ViewSession`]).
@@ -58,9 +82,12 @@ const META_TIP: &[u8] = b"tip";
 /// id of the oldest entry at or before the tip that isn't reflected correctly in the state
 /// (because a version of it arrived late, or was made here)
 const META_DIRTY: &[u8] = b"dirty";
-/// entries applied since the last snapshot
+/// entries up to the tip
+const META_COUNT: &[u8] = b"count";
+/// what older stores kept instead of the count
 const META_SINCE_SNAPSHOT: &[u8] = b"since_snapshot";
-/// `snapshot:` ++ entry id: a snapshot of the state right after that entry
+/// `snapshot:` ++ entry id: a snapshot of the state right after that entry, with how many
+/// entries there are up to it
 const META_SNAPSHOT: &[u8] = b"snapshot:";
 /// `failed:` ++ entry id => why the state module skipped the entry the last time it was applied
 const META_FAILED: &[u8] = b"failed:";
@@ -119,8 +146,7 @@ pub struct RunEnvironment<S: Store + 'static> {
     author: Author,
     clock: Hlc,
     pub fuel_per_entry: u64,
-    pub snapshot_interval: u64,
-    pub max_snapshots: usize,
+    pub snapshots: &'static [Tier],
     /// the fuel its state module has burned on entries since it was opened, for hosts that charge
     /// for it: shared, so they can read it without waiting for the environment
     fuel_spent: Arc<AtomicU64>,
@@ -823,6 +849,33 @@ fn snapshot_prefix(order: &[u8]) -> Vec<u8> {
     [&(order.len() as u16).to_be_bytes()[..], order].concat()
 }
 
+/// How many entries there are up to the snapshot after `order`.
+fn snapshot_count(txn: &impl ReadTxn, order: &[u8]) -> anyhow::Result<u64> {
+    match txn.get(Table::Meta, &[META_SNAPSHOT, order].concat())? {
+        Some(count) if count.len() == 8 => Ok(u64::from_le_bytes(count.try_into().unwrap())),
+        // older stores didn't say
+        _ => count_ids(txn, None, Some(order)),
+    }
+}
+
+/// How many entries have ids after `after` and up to `upto`, both order keys.
+fn count_ids(txn: &impl ReadTxn, after: Option<&[u8]>, upto: Option<&[u8]>) -> anyhow::Result<u64> {
+    let from = after.and_then(after_prefix).unwrap_or_default();
+    let (mut count, mut last) = (0, Vec::new());
+    txn.visit(Table::Entries, &from, &mut |key, _| {
+        let id = &key[..EntryId::LEN];
+        if upto.is_some_and(|upto| id > upto) {
+            return ControlFlow::Break(());
+        }
+        if id != last {
+            count += 1;
+            last = id.to_vec();
+        }
+        ControlFlow::Continue(())
+    })?;
+    Ok(count)
+}
+
 fn delete_snapshot(txn: &impl WriteTxn, order: &[u8]) -> anyhow::Result<()> {
     txn.delete(Table::Meta, &[META_SNAPSHOT, order].concat())?;
     txn.delete_prefix(Table::Snapshots, &snapshot_prefix(order))
@@ -1046,7 +1099,9 @@ struct Start {
     after: Option<Vec<u8>>,
     /// the overlay that turns the stored state into the starting state
     base: Overlay,
-    since_snapshot: u64,
+    /// entries up to `after`, and in all
+    count: u64,
+    end: u64,
     /// snapshots (and rejections) at or after this order key are outdated
     stale_from: Option<Vec<u8>>,
 }
@@ -1078,8 +1133,11 @@ struct PartReport {
 #[derive(Default)]
 struct Progress {
     last: Option<Vec<u8>>,
-    since_snapshot: u64,
-    snapshots: Vec<(Vec<u8>, Vec<Row>)>,
+    /// entries up to `last`, and how many there'll be once it's done
+    count: u64,
+    end: u64,
+    /// with how many entries there are up to each
+    snapshots: Vec<(Vec<u8>, u64, Vec<Row>)>,
     stale_from: Option<Vec<u8>>,
     failures: Vec<(EntryId, String)>,
     /// the entry it halted at, and why
@@ -1118,7 +1176,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
         let lineage = stored_lineage(&db)?
             .ok_or_else(|| anyhow::anyhow!("there's no ledger in {}", db_path.display()))?;
         ledger::verify_lineage(&lineage)?;
-        Self::start_with(db, modules, author, lineage, DEFAULT_MAX_SNAPSHOTS, said)
+        Self::start_with(db, modules, author, lineage, DEFAULT_SNAPSHOTS, said)
     }
 
     /// Puts a ledger in a new store in `db_path`: `lineage` is every config it had (its first
@@ -1137,7 +1195,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
             );
         }
         ledger::verify_lineage(&lineage)?;
-        Self::start_with(db, modules, author, lineage, DEFAULT_MAX_SNAPSHOTS, &|_| {})
+        Self::start_with(db, modules, author, lineage, DEFAULT_SNAPSHOTS, &|_| {})
     }
 
     /// Runs the ledger in `db` under `config` as it is, which nobody signed: a simulation of
@@ -1172,7 +1230,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
         modules: &Modules,
         author: Author,
         lineage: Lineage,
-        max_snapshots: usize,
+        snapshots: &'static [Tier],
         said: &dyn Fn(Opening),
     ) -> Result<Self, RunError> {
         let config = lineage.config();
@@ -1208,8 +1266,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
             author,
             clock,
             fuel_per_entry: fuel(DEFAULT_FUEL_PER_ENTRY),
-            snapshot_interval: DEFAULT_SNAPSHOT_INTERVAL,
-            max_snapshots,
+            snapshots,
             fuel_spent: Arc::default(),
         };
         env.save_lineage()?;
@@ -2059,14 +2116,19 @@ impl<S: Store + 'static> RunEnvironment<S> {
         }
 
         let Some(from) = from else {
-            let since_snapshot = txn
-                .get(Table::Meta, META_SINCE_SNAPSHOT)?
-                .and_then(|b| Some(u64::from_le_bytes(b.try_into().ok()?)))
-                .unwrap_or(0);
+            let count = match (&tip, txn.get(Table::Meta, META_COUNT)?) {
+                (None, _) => 0,
+                (Some(_), Some(count)) if count.len() == 8 => {
+                    u64::from_le_bytes(count.try_into().unwrap())
+                }
+                // older stores didn't say
+                (Some(tip), _) => count_ids(&txn, None, Some(tip))?,
+            };
             return Ok(Start {
+                end: count + count_ids(&txn, tip.as_deref(), None)? + new.len() as u64,
                 after: tip,
                 base: Overlay::default(),
-                since_snapshot,
+                count,
                 stale_from: None,
             });
         };
@@ -2075,17 +2137,20 @@ impl<S: Store + 'static> RunEnvironment<S> {
         let mut base = Overlay::default();
         base.clear(&[]);
         let snapshot = snapshot_keys(&txn)?.into_iter().filter(|k| *k < from).max();
+        let mut count = 0;
         if let Some(snapshot) = &snapshot {
             let prefix = snapshot_prefix(snapshot);
             for (key, value) in txn.scan(Table::Snapshots, &prefix)? {
                 base.put(key[prefix.len()..].to_vec(), value);
             }
+            count = snapshot_count(&txn, snapshot)?;
         }
         trace!("rolling back to {snapshot:?} to apply entries from {from:?}");
         Ok(Start {
+            end: count + count_ids(&txn, snapshot.as_deref(), None)? + new.len() as u64,
             after: snapshot,
             base,
-            since_snapshot: 0,
+            count,
             stale_from: Some(from),
         })
     }
@@ -2147,7 +2212,8 @@ impl<S: Store + 'static> RunEnvironment<S> {
         self.base = start.base;
         let mut progress = Progress {
             last: start.after,
-            since_snapshot: start.since_snapshot,
+            count: start.count,
+            end: start.end,
             stale_from: start.stale_from,
             ..Progress::default()
         };
@@ -2194,7 +2260,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
         }
         if !new.is_empty() && commit {
             let txn = self.db().write()?;
-            Self::write_progress(&txn, &mut progress, base, self.max_snapshots)?;
+            Self::write_progress(&txn, &mut progress, base, self.snapshots)?;
             let now = now_secs();
             for entry in new {
                 let stored = StoredEntry {
@@ -2280,15 +2346,17 @@ impl<S: Store + 'static> RunEnvironment<S> {
                     }
                     report.applied += 1;
                 }
-                progress.since_snapshot += 1;
+                progress.count += 1;
                 progress.uncommitted += 1;
 
-                if progress.since_snapshot >= self.snapshot_interval {
+                // only those still kept once it's done
+                let (count, tiers) = (progress.count, self.snapshots);
+                let first = tiers.first().map_or(u64::MAX, |t| t.every);
+                if count % first == 0 && keeps(tiers, count, progress.end.max(count)) {
                     let rows = self.current_state()?;
-                    progress.snapshots.push((key.clone(), rows));
-                    let excess = progress.snapshots.len().saturating_sub(self.max_snapshots);
-                    progress.snapshots.drain(..excess);
-                    progress.since_snapshot = 0;
+                    progress.snapshots.push((key.clone(), count, rows));
+                    let kept = |(_, at, _): &(_, u64, _)| keeps(tiers, *at, count);
+                    progress.snapshots.retain(kept);
                 }
                 progress.last = Some(key);
             }
@@ -2313,7 +2381,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
     fn commit(&mut self, progress: &mut Progress) -> Result<(), RunError> {
         let base = std::mem::take(&mut self.base);
         let txn = self.db().write()?;
-        Self::write_progress(&txn, progress, base, self.max_snapshots)?;
+        Self::write_progress(&txn, progress, base, self.snapshots)?;
         txn.commit()?;
         Ok(())
     }
@@ -2322,7 +2390,7 @@ impl<S: Store + 'static> RunEnvironment<S> {
         txn: &impl WriteTxn,
         progress: &mut Progress,
         base: Overlay,
-        max_snapshots: usize,
+        tiers: &[Tier],
     ) -> Result<(), RunError> {
         if let Some(from) = progress.stale_from.take() {
             for key in snapshot_keys(txn)?.into_iter().filter(|k| *k >= from) {
@@ -2347,27 +2415,34 @@ impl<S: Store + 'static> RunEnvironment<S> {
             None => txn.delete(Table::Meta, META_HALTED)?,
         }
         base.apply(txn)?;
-        for (order, rows) in progress.snapshots.drain(..) {
-            txn.put(Table::Meta, &[META_SNAPSHOT, &order].concat(), &[])?;
+        for (order, count, rows) in progress.snapshots.drain(..) {
+            txn.put(
+                Table::Meta,
+                &[META_SNAPSHOT, &order].concat(),
+                &count.to_le_bytes(),
+            )?;
             let prefix = snapshot_prefix(&order);
             for (key, value) in rows {
                 txn.put(Table::Snapshots, &[&prefix[..], &key].concat(), &value)?;
             }
         }
-        let snapshots = snapshot_keys(txn)?;
-        for key in &snapshots[..snapshots.len().saturating_sub(max_snapshots)] {
-            delete_snapshot(txn, key)?;
+        for key in snapshot_keys(txn)? {
+            let count = snapshot_count(txn, &key)?;
+            match keeps(tiers, count, progress.count) {
+                true => {
+                    let meta = [META_SNAPSHOT, &key].concat();
+                    txn.put(Table::Meta, &meta, &count.to_le_bytes())?;
+                }
+                false => delete_snapshot(txn, &key)?,
+            }
         }
 
         match &progress.last {
             Some(last) => txn.put(Table::Meta, META_TIP, last)?,
             None => txn.delete(Table::Meta, META_TIP)?,
         }
-        txn.put(
-            Table::Meta,
-            META_SINCE_SNAPSHOT,
-            &progress.since_snapshot.to_le_bytes(),
-        )?;
+        txn.put(Table::Meta, META_COUNT, &progress.count.to_le_bytes())?;
+        txn.delete(Table::Meta, META_SINCE_SNAPSHOT)?;
         txn.delete(Table::Meta, META_DIRTY)?;
         progress.uncommitted = 0;
         Ok(())
@@ -2568,8 +2643,7 @@ mod tests {
             ledger(),
         )
         .unwrap();
-        env.snapshot_interval = 3;
-        env.max_snapshots = 3;
+        env.snapshots = const { &[Tier::new(8, 3)] };
         env
     }
 
@@ -2881,7 +2955,7 @@ mod tests {
         let open = || {
             let mut env =
                 RunEnvironment::<S>::open(dir.path(), &wasm, Author::from_secret([1; 32])).unwrap();
-            env.snapshot_interval = 2;
+            env.snapshots = const { &[Tier::new(16, 2)] };
             env
         };
         let entries: Vec<Entry> = (0..9)

@@ -272,7 +272,7 @@ mod tests {
             ledger,
         )
         .unwrap();
-        env.snapshot_interval = 50;
+        env.snapshots = const { &[almanac::Tier::new(400, 50)] };
         Arc::new(Mutex::new(env))
     }
 
