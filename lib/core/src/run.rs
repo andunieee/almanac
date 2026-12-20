@@ -346,13 +346,51 @@ impl Overlay {
     /// Writes it to the state.
     fn apply(&self, txn: &impl WriteTxn) -> anyhow::Result<()> {
         for prefix in &self.cleared {
-            txn.delete_prefix(Table::State, prefix)?;
+            let bounds = (Bound::Included(&prefix[..]), Bound::Unbounded);
+            let under = (self.writes.range::<[u8], _>(bounds))
+                .take_while(|(k, _)| k.starts_with(prefix))
+                .map(|(k, v)| (&k[prefix.len()..], &v[..]));
+            replace_rows(txn, Table::State, prefix, under)?;
         }
-        for (key, value) in &self.writes {
+        for (key, value) in self.writes.iter().filter(|(k, _)| !self.is_cleared(k)) {
             txn.put(Table::State, key, value)?;
         }
         Ok(())
     }
+}
+
+/// Makes the rows of `table` under `prefix` be `rows` (keys relative to it, in order), touching
+/// only those that differ from what's stored.
+fn replace_rows<'a>(
+    txn: &impl WriteTxn,
+    table: Table,
+    prefix: &[u8],
+    rows: impl IntoIterator<Item = (&'a [u8], &'a [u8])>,
+) -> anyhow::Result<()> {
+    let mut rows = rows.into_iter().peekable();
+    let (mut puts, mut deletes) = (Vec::new(), Vec::new());
+    txn.visit(table, prefix, &mut |key, value| {
+        let Some(rel) = key.strip_prefix(prefix) else {
+            return ControlFlow::Break(());
+        };
+        while let Some(row) = rows.next_if(|(k, _)| *k < rel) {
+            puts.push(row);
+        }
+        match rows.next_if(|(k, _)| *k == rel) {
+            Some((_, v)) if v == value => {}
+            Some(row) => puts.push(row),
+            None => deletes.push(key.to_vec()),
+        }
+        ControlFlow::Continue(())
+    })?;
+    puts.extend(rows);
+    for key in deletes {
+        txn.delete(table, &key)?;
+    }
+    for (rel, value) in puts {
+        txn.put(table, &[prefix, rel].concat(), value)?;
+    }
+    Ok(())
 }
 
 /// Marks errors that come from the host (the store), as opposed to the state module.
@@ -2419,10 +2457,12 @@ impl<S: Store + 'static> RunEnvironment<S> {
         base: Overlay,
         tiers: &[Tier],
     ) -> Result<(), RunError> {
+        let mut stale = Vec::new();
         if let Some(from) = progress.stale_from.take() {
-            for key in snapshot_keys(txn)?.into_iter().filter(|k| *k >= from) {
-                delete_snapshot(txn, &key)?;
-            }
+            stale = snapshot_keys(txn)?
+                .into_iter()
+                .filter(|k| *k >= from)
+                .collect();
             // what's applied again may be accepted this time
             for (key, _) in txn.scan(Table::Meta, META_FAILED)? {
                 if key[META_FAILED.len()..] >= from[..] {
@@ -2442,16 +2482,19 @@ impl<S: Store + 'static> RunEnvironment<S> {
             None => txn.delete(Table::Meta, META_HALTED)?,
         }
         base.apply(txn)?;
+        // a stale snapshot taken again is mostly what it was
         for (order, count, rows) in progress.snapshots.drain(..) {
+            stale.retain(|key| *key != order);
             txn.put(
                 Table::Meta,
                 &[META_SNAPSHOT, &order].concat(),
                 &count.to_le_bytes(),
             )?;
-            let prefix = snapshot_prefix(&order);
-            for (key, value) in rows {
-                txn.put(Table::Snapshots, &[&prefix[..], &key].concat(), &value)?;
-            }
+            let rows = rows.iter().map(|(k, v)| (&k[..], &v[..]));
+            replace_rows(txn, Table::Snapshots, &snapshot_prefix(&order), rows)?;
+        }
+        for key in stale {
+            delete_snapshot(txn, &key)?;
         }
         for key in snapshot_keys(txn)? {
             let count = snapshot_count(txn, &key)?;
