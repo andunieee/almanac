@@ -87,6 +87,7 @@ enum Target {
     },
 }
 
+#[derive(Clone)]
 struct Suggestion {
     /// what it puts in the editor
     text: String,
@@ -102,6 +103,8 @@ struct Edit {
     original: String,
     /// Text the suggestions were computed for.
     computed_for: Option<String>,
+    /// what the state module suggests for the value, whatever's typed: it's asked once
+    forms: Option<Vec<Suggestion>>,
     suggestions: Vec<Suggestion>,
     selected: Option<usize>,
     /// Only values from `suggestions` are accepted.
@@ -1152,6 +1155,7 @@ impl App {
             text: initial.unwrap_or_else(|| original.clone()),
             original,
             computed_for: None,
+            forms: None,
             suggestions: Vec::new(),
             selected: None,
             constrained: false,
@@ -1288,7 +1292,7 @@ impl App {
             label: None,
             hint,
         };
-        let mut constrained = false;
+        let (mut constrained, mut asked) = (false, None);
         let schema = self
             .book
             .as_ref()
@@ -1339,21 +1343,21 @@ impl App {
                         }
                     }
                     None => {
-                        let from_forms = match &mut self.book {
-                            Some(book) => book.suggest(&entry, key, &text),
-                            None => Vec::new(),
+                        let forms = match (&edit.forms, &mut self.book) {
+                            (Some(forms), _) => forms.clone(),
+                            (None, Some(book)) => (book.suggest(&entry, key, "").into_iter())
+                                .map(|s| Suggestion {
+                                    text: edit_text(&s.value),
+                                    label: s.label,
+                                    hint: "forms",
+                                })
+                                .collect(),
+                            (None, None) => Vec::new(),
                         };
-                        for s in from_forms {
-                            // the state module filtered them already
-                            let s = Suggestion {
-                                text: edit_text(&s.value),
-                                label: s.label,
-                                hint: "forms",
-                            };
-                            if !suggestions.iter().any(|o| o.text == s.text) {
-                                suggestions.push(s);
-                            }
+                        for s in &forms {
+                            push(&mut suggestions, s.clone());
                         }
+                        asked = Some(forms);
                         for r in self.rows.iter().filter(|r| r.entry.kind == entry.kind) {
                             for f in r.entry.fields.iter().filter(|f| f.key == *key) {
                                 push(&mut suggestions, plain(&edit_text(&f.value), "used"));
@@ -1390,6 +1394,9 @@ impl App {
         edit.suggestions = suggestions;
         edit.constrained = constrained;
         edit.computed_for = Some(text.clone());
+        if asked.is_some() {
+            edit.forms = asked;
+        }
         edit.errors.clear();
         if let Target::Key = target
             && !text.is_empty()
