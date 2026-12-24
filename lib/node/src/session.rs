@@ -429,6 +429,17 @@ mod tests {
         (session, ours)
     }
 
+    /// Says hello by hand, as a settled peer with the same config, and reads the other end's.
+    async fn greet(io: &mut (impl AsyncRead + AsyncWrite + Unpin)) {
+        let hello = Hello {
+            cutoff: None,
+            settled: true,
+        };
+        write_frame(io, &hello).await.unwrap();
+        let theirs = read_frame::<Hello>(io).await.unwrap().unwrap();
+        assert!(theirs.cutoff.is_none() && theirs.settled);
+    }
+
     #[tokio::test]
     async fn a_peer_that_hangs_up_early_fails_the_session() {
         let a = env(1);
@@ -437,8 +448,9 @@ mod tests {
         let (r, w) = tokio::io::split(ours);
         // the other end reads the opening turn and goes away without answering
         let peer = tokio::spawn(async move {
-            let (mut r, _w) = tokio::io::split(theirs);
-            read_frame::<Turn>(&mut r).await.unwrap().unwrap()
+            let mut io = theirs;
+            greet(&mut io).await;
+            read_frame::<Turn>(&mut io).await.unwrap().unwrap()
         });
         let result = sync_session(&a, r, w, true, prefix(2), |_| {}).await;
         assert!(!peer.await.unwrap().ranges.is_empty());
@@ -451,6 +463,7 @@ mod tests {
         let a = env(1);
         lock(&a).add("a".into(), vec![], Some(10)).unwrap();
         let (session, mut io) = answering(&a, prefix(2));
+        greet(&mut io).await;
         let unknown = Key(vec![0x42; almanac_common::entry::VERSION_KEY_LEN]);
         let ask = Turn {
             want: vec![unknown],
@@ -471,6 +484,7 @@ mod tests {
         let mut forged = lock(&a).add("a".into(), vec![], Some(10)).unwrap();
         forged.kind = "bb".into();
         let (session, mut io) = answering(&b, prefix(1));
+        greet(&mut io).await;
         let push = Turn {
             entries: vec![forged],
             ..Turn::default()
@@ -495,6 +509,7 @@ mod tests {
         // told that b has nothing, a sends all it has, a turn's worth at a time, as long as b
         // answers
         let (session, mut io) = answering(&a, prefix(2));
+        greet(&mut io).await;
         let open = Turn {
             ranges: vec![sync::Range {
                 lower: Key::min(),
@@ -527,6 +542,7 @@ mod tests {
             lock(&a).add("a".into(), vec![], Some(10 + i)).unwrap();
         }
         let (session, mut io) = answering(&a, prefix(2));
+        greet(&mut io).await;
         // it sends the same fingerprint that never matches, however often it's split
         let mut turns = 0;
         let err = loop {
@@ -554,6 +570,7 @@ mod tests {
         let a = env(1);
         let entry = lock(&a).add("a".into(), vec![], Some(10)).unwrap();
         let (session, mut io) = answering(&a, prefix(2));
+        greet(&mut io).await;
         // it gets the version the first time it asks, and nothing after
         let mut got = 0;
         let err = loop {

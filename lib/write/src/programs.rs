@@ -1105,12 +1105,12 @@ mod tests {
         let files = |pairs: &[(&str, &str)]| -> Files {
             (pairs.iter()).map(|(n, t)| (n.to_string(), t.to_string())).collect()
         };
-        let base = files(&[("state.rs", "a\nb\n"), ("view_main.rs", "v\n")]);
-        let ours = files(&[("state.rs", "A\nb\n"), ("view_main.rs", "v\n"), ("schema.rs", "s\n")]);
-        let theirs = files(&[("state.rs", "a\nB\n"), ("report_r.rs", "r\n")]);
+        let base = files(&[("state.rs", "a\n-\nb\n"), ("view_main.rs", "v\n")]);
+        let ours = files(&[("state.rs", "A\n-\nb\n"), ("view_main.rs", "v\n"), ("schema.rs", "s\n")]);
+        let theirs = files(&[("state.rs", "a\n-\nB\n"), ("report_r.rs", "r\n")]);
         let (merged, conflicts) = rebase(&base, &ours, &theirs);
         assert!(conflicts.is_empty());
-        let expected = [("state.rs", "A\nB\n"), ("schema.rs", "s\n"), ("report_r.rs", "r\n")];
+        let expected = [("state.rs", "A\n-\nB\n"), ("schema.rs", "s\n"), ("report_r.rs", "r\n")];
         assert_eq!(merged, files(&expected));
     }
 

@@ -2859,7 +2859,8 @@ mod tests {
         // a backdated entry replays the one after it, which burns fuel again
         env.store_log(vec![remote(50, "b")], REMOTE, false).unwrap();
         env.catch_up().unwrap();
-        assert!(meter.load(Ordering::Relaxed) >= 3 * once);
+        // three runs: the first also burned what starting the module does
+        assert!(meter.load(Ordering::Relaxed) > 2 * once);
 
         let after = table_sizes(&*env.shared_db()).unwrap();
         assert!(after.log > before.log && after.state > before.state);
