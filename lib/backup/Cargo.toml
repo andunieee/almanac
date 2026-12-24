@@ -25,4 +25,5 @@ tokio = { workspace = true }
 
 [dev-dependencies]
 almanac = { path = "../core", default-features = false, features = ["backend-redb"] }
+axum = "0.8"
 tempfile = "3"

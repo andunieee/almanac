@@ -272,7 +272,7 @@ Each ledger is a compressed text file, `<prefix>/<node id>/ledgers/<ledger id>/<
 to be read:
 
 ```text
-almanac ledger, format 2
+almanac ledger, format 3
 id    a16b6882fc33cbac240246dc24ce741ab27975bd42c9cfc809c40f2b6fe0ed25
 name  "Trip"
 rule  "true"
@@ -294,10 +294,12 @@ If the ledger has a schema that names what its entries refer to, the names come 
 `{"product": "oil" (Olive oil), "n": 2}`: they're there to be read, and skipped when restoring.
 
 Every version of every entry is there, times in UTC and values as JSON, then the sources of its
-programs, and at the end what only a peer reads: every config it had, its modules, and the
-signatures ([`journal.rs`](lib/backup/src/journal.rs) says how it's written). It's whole, so the
-newest is enough; it's written when the ledger changed, over the one of the same day.
-`node/<date>.jsonl.gz` has the rest, as JSON lines: `server.json` and the reports' modules.
+programs, and at the end what only a peer reads: every config it had, which files its modules are,
+and the signatures ([`journal.rs`](lib/backup/src/journal.rs) says how it's written). The modules
+are beside it, in `modules/<hash>.wasm`, each put once and never deleted, as older backups may need
+them. With them, the newest text is enough; it's written when the ledger changed, over the one of
+the same day. `node/<date>.jsonl.gz` has the rest, as JSON lines: `server.json` and the reports,
+whose modules are in `node/modules/`.
 
 **What's not there is the node's key**, `<data dir>/iroh.key`: it never changes, so copy it once
 somewhere safe. Without it the ledgers can be read, but the node isn't their member anymore, and

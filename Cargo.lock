@@ -377,6 +377,7 @@ dependencies = [
  "almanac_llm",
  "almanac_node",
  "anyhow",
+ "axum",
  "base64 0.22.1",
  "chrono",
  "envy",

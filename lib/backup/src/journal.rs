@@ -1,9 +1,10 @@
 //! A ledger as text made to be read, like a journal: who's in it and its entries first, each
 //! with its edits under it, then the sources of its programs, and at the end what only a peer
-//! reads (every config it had, its modules, and the signatures of the entries' versions):
+//! reads (every config it had, which files its modules are, and the signatures of the entries'
+//! versions):
 //!
 //! ```text
-//! almanac ledger, format 2
+//! almanac ledger, format 3
 //! id    a16b…
 //! name  "Trip"
 //! rule  "true"
@@ -28,8 +29,8 @@
 //!   are, or JSON strings if they have spaces or could be taken for something else.
 //! - What a value refers to, as the ledger's schema names it now, comes after it in parentheses,
 //!   inside lists and maps too: `{"item": 3 (Olive oil), "n": 2}`. It's skipped when it's read.
-//! - It has all another peer needs to hold the ledger, which is checked when it's read as what
-//!   comes from peers is. Its state isn't there: it's built again from the entries.
+//! - With the files it names, `<hash>.wasm`, it has all another peer needs to hold the ledger,
+//!   which is checked when it's read as what comes from peers is. Its state isn't there: it's built again from the entries.
 
 use almanac::{
     Config, LedgerId, Lineage, ModuleHash, Modules, ReadTxn, SignedConfig, Store, Table, ViewError,
@@ -47,13 +48,12 @@ use chrono::{DateTime, NaiveDateTime};
 use serde_json::Value;
 use std::{collections::HashMap, io::Write, iter::Peekable, ops::ControlFlow, str::Split};
 
-const TITLE: &str = "almanac ledger, format 2";
+const TITLE: &str = "almanac ledger, format 3";
 const END: &str = "== end";
 const TIME: &str = "%Y-%m-%d %H:%M:%S";
 const MSGPACK: &str = "msgpack:";
 /// the bits of an id after its seconds
 const REST_BITS: u32 = EntryId::COUNTER_BITS + EntryId::RANDOM_BITS;
-const BASE64_WIDTH: usize = 100;
 /// how many references the schema names in a call, which has a limit of fuel
 const LABELS_PER_CALL: usize = 256;
 
@@ -61,7 +61,13 @@ type Key = [u8; 32];
 /// What the references in an entry are called, by the value they're in and where in it.
 type Labels = HashMap<(usize, Vec<PathKey>), String>;
 
-pub fn write_ledger<S: Store>(ledger: &Ledger<S>, out: &mut impl Write) -> anyhow::Result<()> {
+/// What the file of a module is called.
+pub fn file_name(hash: &ModuleHash) -> String {
+    format!("{hash}.wasm")
+}
+
+/// Writes a ledger. Returns the modules it names, which are to be kept as files.
+pub fn write_ledger<S: Store>(ledger: &Ledger<S>, out: &mut impl Write) -> anyhow::Result<Modules> {
     let env = ledger.env();
     let lineage = env.lineage().clone();
     let modules = ledger.modules();
@@ -140,17 +146,15 @@ pub fn write_ledger<S: Store>(ledger: &Ledger<S>, out: &mut impl Write) -> anyho
     }
 
     writeln!(out, "\n== modules")?;
+    let mut files = Modules::new();
     for (name, hash) in named(config) {
         let bytes = module(&modules, &hash)?;
         let source = config.sources.iter().any(|s| s.text == hash);
         if source && std::str::from_utf8(bytes).is_ok() {
             continue;
         }
-        writeln!(out, "{}", word(&name))?;
-        let base64 = BASE64_STANDARD.encode(bytes);
-        for line in base64.as_bytes().chunks(BASE64_WIDTH) {
-            writeln!(out, "  {}", std::str::from_utf8(line)?)?;
-        }
+        writeln!(out, "{}  {}", word(&name), file_name(&hash))?;
+        files.insert(hash, bytes.clone());
     }
 
     writeln!(out, "\n== signatures")?;
@@ -159,7 +163,7 @@ pub fn write_ledger<S: Store>(ledger: &Ledger<S>, out: &mut impl Write) -> anyho
         writeln!(out, "{} {} {signature}", entry.id, entry.version)?;
     }
     writeln!(out, "\n{END}")?;
-    Ok(())
+    Ok(files)
 }
 
 fn module<'a>(modules: &'a Modules, hash: &ModuleHash) -> anyhow::Result<&'a Vec<u8>> {
@@ -468,6 +472,18 @@ pub struct Saved {
     lineage: Lineage,
     modules: Modules,
     entries: Vec<Entry>,
+    files: Vec<ModuleHash>,
+}
+
+impl Saved {
+    /// The modules that are files besides the text, to be given with [`Self::add_file`].
+    pub fn files(&self) -> &[ModuleHash] {
+        &self.files
+    }
+
+    pub fn add_file(&mut self, bytes: Vec<u8>) {
+        self.modules.insert(ModuleHash::of(&bytes), bytes);
+    }
 }
 
 /// The words of a line.
@@ -598,7 +614,7 @@ fn read(lines: &mut Lines) -> anyhow::Result<Saved> {
     }
     let mut people = HashMap::new();
     let (mut configs, mut modules, mut entries) = (Vec::new(), Modules::new(), Vec::new());
-    let mut signed = 0;
+    let (mut signed, mut files) = (0, Vec::new());
     loop {
         let title = lines.next()?;
         if title == END {
@@ -643,13 +659,11 @@ fn read(lines: &mut Lines) -> anyhow::Result<Saved> {
                 }
             }
             "modules" => {
-                while lines.inside()?.is_some() {
-                    let mut base64 = String::new();
-                    while let Some(line) = lines.under("  ") {
-                        base64.push_str(line);
-                    }
-                    let bytes = BASE64_STANDARD.decode(base64)?;
-                    modules.insert(ModuleHash::of(&bytes), bytes);
+                while let Some(line) = lines.inside()? {
+                    let mut words = Words(line);
+                    let (_name, file) = (words.next()?, words.next()?);
+                    let hash = file.strip_suffix(".wasm").context("it isn't a module")?;
+                    files.push(hash.parse()?);
                 }
             }
             "signatures" => {
@@ -676,6 +690,7 @@ fn read(lines: &mut Lines) -> anyhow::Result<Saved> {
         lineage: Lineage { configs },
         modules,
         entries,
+        files,
     })
 }
 
@@ -761,6 +776,9 @@ pub fn restore_ledger<S: Store + Send + 'static>(
         is == Some(saved.id),
         "its configs aren't of the ledger it says"
     );
+    if let Some(hash) = (saved.files.iter()).find(|h| !saved.modules.contains_key(h)) {
+        bail!("{} is missing", file_name(hash));
+    }
     let entries = saved.entries;
     let ledger = library.join(saved.lineage, saved.modules)?;
     let restored = (|| {
@@ -845,6 +863,13 @@ mod tests {
     use almanac::{Author, Member, MemberRole, RedbStore, Source, testing::COUNTER_WAT};
     use rmpv::Value as V;
     use std::path::Path;
+
+    fn read_with(text: &str, files: &Modules) -> Saved {
+        let mut saved = read_ledger(text).unwrap();
+        assert_eq!(saved.files().len(), files.len());
+        files.values().for_each(|f| saved.add_file(f.clone()));
+        saved
+    }
 
     #[test]
     fn values_come_back_as_they_were() {
@@ -932,7 +957,7 @@ mod tests {
         };
 
         let mut text = Vec::new();
-        write_ledger(&ledger, &mut text).unwrap();
+        let files = write_ledger(&ledger, &mut text).unwrap();
         let text = String::from_utf8(text).unwrap();
         for line in [
             r#"  country  "pt" (Portugal)"#,
@@ -952,7 +977,7 @@ mod tests {
         // what labels say doesn't matter: signatures wouldn't be valid if any were kept
         let relabelled = text.replace("Olive oil (", "Lard (");
         assert_ne!(relabelled, text);
-        let saved = read_ledger(&relabelled).unwrap();
+        let saved = read_with(&relabelled, &files);
         assert_eq!(restore_ledger(&other, saved).unwrap(), 0);
         let restored = other.get(&ledger.id).unwrap();
         let ordered = |ledger: &Ledger<RedbStore>| {
@@ -1028,9 +1053,10 @@ mod tests {
         ledger.env().add("k".into(), vec![], None).unwrap();
 
         let mut text = Vec::new();
-        write_ledger(&ledger, &mut text).unwrap();
+        let files = write_ledger(&ledger, &mut text).unwrap();
         let text = String::from_utf8(text).unwrap();
-        let left_out = restore_ledger(&other, read_ledger(&text).unwrap()).unwrap();
+        assert!(restore_ledger(&other, read_ledger(&text).unwrap()).is_err());
+        let left_out = restore_ledger(&other, read_with(&text, &files)).unwrap();
         assert_eq!(left_out, 0, "{text}");
         let restored = other.get(&ledger.id).unwrap();
         assert_eq!(restored.lineage(), ledger.lineage());

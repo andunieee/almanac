@@ -1,8 +1,8 @@
 //! What a node keeps besides its ledgers, as JSON, one [`Line`] for each thing: its files, and
 //! the rows of its database.
 
+use almanac::{ModuleHash, Modules};
 use anyhow::{Context, bail, ensure};
-use base64::{Engine, prelude::BASE64_STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::{
@@ -17,9 +17,12 @@ pub enum Line {
         name: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         text: Option<String>,
-        /// what it has, if it isn't text
+        /// the hash of what it has, if it isn't text, which is kept as a file of its own
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        base64: Option<String>,
+        module: Option<String>,
+        /// what it has, if it isn't text and it's here
+        #[serde(skip)]
+        bytes: Option<Vec<u8>>,
     },
     /// a row of a database's table
     Row {
@@ -32,20 +35,28 @@ pub enum Line {
 
 impl Line {
     pub fn file(name: String, bytes: Vec<u8>) -> Line {
-        let (text, base64) = match String::from_utf8(bytes) {
+        let (text, bytes) = match String::from_utf8(bytes) {
             Ok(text) => (Some(text), None),
-            Err(err) => (None, Some(BASE64_STANDARD.encode(err.as_bytes()))),
+            Err(err) => (None, Some(err.into_bytes())),
         };
-        Line::File { name, text, base64 }
+        Line::File {
+            name,
+            text,
+            module: bytes.as_ref().map(|b| ModuleHash::of(b).to_hex()),
+            bytes,
+        }
     }
 }
 
-fn contents(text: Option<String>, base64: Option<String>) -> anyhow::Result<Vec<u8>> {
-    match (text, base64) {
-        (Some(text), None) => Ok(text.into_bytes()),
-        (None, Some(base64)) => Ok(BASE64_STANDARD.decode(base64)?),
-        _ => bail!("a file has to have either text or base64"),
-    }
+/// What the files that aren't text have.
+pub fn modules(lines: &[Line]) -> Modules {
+    (lines.iter())
+        .filter_map(|line| match line {
+            Line::File { bytes, .. } => bytes.clone(),
+            _ => None,
+        })
+        .map(|bytes| (ModuleHash::of(&bytes), bytes))
+        .collect()
 }
 
 pub fn write_lines(lines: &[Line], out: &mut impl Write) -> anyhow::Result<()> {
@@ -94,12 +105,17 @@ pub fn files(root: &Path, names: &[&str]) -> anyhow::Result<Vec<Line>> {
 /// place.
 pub fn restore_files(root: &Path, lines: &[Line]) -> anyhow::Result<()> {
     for line in lines {
-        let Line::File { name, text, base64 } = line else {
+        let Line::File {
+            name, text, bytes, ..
+        } = line
+        else {
             continue;
         };
         let inside = (Path::new(name).components()).all(|c| matches!(c, Component::Normal(_)));
         ensure!(inside, "{name} would be written elsewhere");
-        let bytes = contents(text.clone(), base64.clone())?;
+        let bytes = (text.as_ref().map(String::as_bytes))
+            .or(bytes.as_deref())
+            .with_context(|| format!("what {name} has is missing"))?;
         let path = root.join(name);
         if std::fs::read(&path).is_ok_and(|there| there == bytes) {
             continue;
@@ -110,7 +126,7 @@ pub fn restore_files(root: &Path, lines: &[Line]) -> anyhow::Result<()> {
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
         (options.open(&path))
-            .and_then(|mut file| file.write_all(&bytes))
+            .and_then(|mut file| file.write_all(bytes))
             .with_context(|| path.display().to_string())?;
     }
     Ok(())
