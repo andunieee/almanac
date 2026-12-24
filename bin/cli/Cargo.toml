@@ -10,10 +10,11 @@ path = "src/main.rs"
 [dependencies]
 gethostname = "1"
 almanac = { path = "../../lib/core" }
+almanac_backup = { path = "../../lib/backup" }
 almanac_common = { path = "../../lib/common" }
 hypereffect = { workspace = true }
 anyhow = { workspace = true }
-clap = { version = "4.0", features = ["derive"] }
+clap = { version = "4.0", features = ["derive", "env"] }
 clap_complete = "4"
 rmpv = { workspace = true }
 rmp-serde = { workspace = true }

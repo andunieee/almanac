@@ -13,6 +13,7 @@ use mimalloc::MiMalloc;
 use std::io::Write;
 use std::path::PathBuf;
 
+mod backup;
 mod editable_entry;
 mod files;
 mod here;
@@ -163,6 +164,28 @@ enum Command {
     /// sync the ledger with every peer, until it's stopped: it says when it seems to be in sync
     /// with those it reaches
     Sync,
+    /// back the ledger up in a bucket, as text made to be read: whole, but for this peer's key,
+    /// `.almanac/iroh.key`, which is to be kept elsewhere
+    Backup {
+        #[command(flatten)]
+        bucket: backup::Bucket,
+    },
+    /// put a ledger back from its backups in a directory (this one, if it's not given): with the
+    /// peer's `.almanac/iroh.key` there, as the same peer
+    Restore {
+        dir: Option<PathBuf>,
+        #[command(flatten)]
+        bucket: backup::Bucket,
+        /// the key of the peer that made the backups, if it isn't this one
+        #[arg(long)]
+        node: Option<String>,
+        /// as it was at the end of a day (`2026-12-20`, in UTC), instead of the newest
+        #[arg(long)]
+        date: Option<String>,
+        /// which ledger, if the peer backed up several
+        #[arg(long)]
+        ledger: Option<almanac::LedgerId>,
+    },
     /// print a completion script for a shell, to save where it reads them
     Completions {
         #[arg(value_enum)]
@@ -226,13 +249,25 @@ fn main() -> anyhow::Result<()> {
             let peer = here.open()?;
             return sync::join(&here, peer, invite, timeout);
         }
+        Command::Restore {
+            dir,
+            bucket,
+            node,
+            date,
+            ledger,
+        } => {
+            let which = almanac_backup::Which::parse(node.into_iter().chain(date))?;
+            return backup::restore(dir.unwrap_or_else(|| ".".into()), bucket, which, ledger);
+        }
         _ => {}
     }
     let here = Here::find()?;
     match command {
-        Command::Init { .. } | Command::Join { .. } | Command::Completions { .. } => {
-            unreachable!()
-        }
+        Command::Init { .. }
+        | Command::Join { .. }
+        | Command::Restore { .. }
+        | Command::Completions { .. } => unreachable!(),
+        Command::Backup { bucket } => backup::backup(&here, bucket),
         Command::Id => {
             let key = almanac_node::net::load_or_create_secret(&here.store())?.public();
             writeln!(std::io::stdout(), "{key} {}", here.name())?;

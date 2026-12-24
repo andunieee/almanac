@@ -2,10 +2,15 @@
 name = "almanac_backup"
 version.workspace = true
 edition.workspace = true
-description = "Exports what a server peer holds as text, keeps it in an S3-compatible bucket, and restores it from there"
+description = "Exports the ledgers a peer holds as text, keeps it in an S3-compatible bucket, and restores it from there"
+
+[features]
+# a bucket in memory, for the tests of what uses this
+testing = ["dep:axum"]
 
 [dependencies]
 anyhow = { workspace = true }
+axum = { version = "0.8", optional = true }
 base64 = "0.22"
 chrono = { workspace = true }
 envy = "0.4"

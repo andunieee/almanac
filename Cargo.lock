@@ -300,6 +300,7 @@ version = "0.1.0"
 dependencies = [
  "almanac",
  "almanac_app",
+ "almanac_backup",
  "almanac_common",
  "almanac_llm",
  "almanac_node",
@@ -397,6 +398,7 @@ name = "almanac_cli"
 version = "0.1.0"
 dependencies = [
  "almanac",
+ "almanac_backup",
  "almanac_common",
  "almanac_node",
  "almanac_write",
@@ -521,7 +523,6 @@ name = "almanac_server"
 version = "0.1.0"
 dependencies = [
  "almanac",
- "almanac_backup",
  "almanac_common",
  "almanac_node",
  "almanac_serve",

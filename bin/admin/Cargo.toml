@@ -21,6 +21,7 @@ log = { workspace = true }
 almanac = { path = "../../lib/core", default-features = false, features = ["backend-redb"] }
 # the app's look: its palette and widgets
 almanac_app = { path = "../app", default-features = false }
+almanac_backup = { path = "../../lib/backup" }
 almanac_common = { path = "../../lib/common" }
 almanac_llm = { path = "../../lib/llm" }
 almanac_node = { path = "../../lib/node" }
@@ -33,4 +34,5 @@ tokio = { workspace = true }
 tree-sitter-rust = "0.24"
 
 [dev-dependencies]
+almanac_backup = { path = "../../lib/backup", features = ["testing"] }
 tempfile = "3"

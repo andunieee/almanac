@@ -6,16 +6,13 @@
 //! - reports (see `reports`): pages at `/r/<report>` that publish what the ledgers hold, open to
 //!   anyone or to some users, built in or wasm modules;
 //! - a dashboard (see `dashboard`), a hyperb app where its admins set all that up, kept in
-//!   `<data dir>/server.json` (see `settings`);
-//! - backups of all of it in a bucket (see `almanac_backup`), which `almanac_server restore` puts
-//!   in an empty data dir.
+//!   `<data dir>/server.json` (see `settings`).
 
 use axum::{
     Router,
     routing::{get, post},
 };
 use almanac::MdbxStore;
-use almanac_backup::{Backups, Which, text};
 use almanac_node::{Library, net};
 use serde::Deserialize;
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
@@ -83,14 +80,10 @@ fn default_name() -> String {
     almanac_common::default_name(&gethostname::gethostname().to_string_lossy(), "server")
 }
 
-/// What backups have of the data dir besides the ledgers.
-const BACKED_UP: &[&str] = &["server.json", "reports"];
-
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     // reads ALMANAC_DATA_DIR, ALMANAC_HOST, ALMANAC_PORT, ALMANAC_MDNS, ALMANAC_NAME,
-    // ALMANAC_ADMIN_PORT, ALMANAC_ADMIN_IROH, ALMANAC_ADMINS and ALMANAC_PUBLIC_URL, and for
-    // backups, ALMANAC_BACKUP_* (see `almanac_backup::Config`)
+    // ALMANAC_ADMIN_PORT, ALMANAC_ADMIN_IROH, ALMANAC_ADMINS and ALMANAC_PUBLIC_URL
     let settings: Settings = envy::prefixed("ALMANAC_").from_env()?;
     let data_dir = settings.data_dir;
     std::fs::create_dir_all(&data_dir)?;
@@ -103,20 +96,6 @@ async fn main() -> anyhow::Result<()> {
         eprintln!("{problem}");
     }
     let library = Arc::new(library);
-    let backups = almanac_backup::Config::from_env("ALMANAC_BACKUP_")?
-        .map(|config| Backups::new(&config, &library.author().public()))
-        .transpose()?;
-    let mut args = std::env::args().skip(1);
-    match args.next().as_deref() {
-        None => {}
-        Some("restore") => {
-            let backups = backups.ok_or_else(|| anyhow::anyhow!("no ALMANAC_BACKUP_BUCKET"))?;
-            let found = backups.find(&Which::parse(args)?).await?;
-            text::restore_files(&data_dir, &found.node().await?)?;
-            return found.ledgers(&library, |_| true).await;
-        }
-        Some(other) => anyhow::bail!("unknown command {other}: there's only `restore`"),
-    }
     let options = net::Options {
         name: settings.name.clone(),
         mdns: settings.mdns,
@@ -141,11 +120,6 @@ async fn main() -> anyhow::Result<()> {
         },
         data_dir,
     });
-    if let Some(backups) = backups {
-        let data_dir = state.data_dir.clone();
-        let node = move || text::files(&data_dir, BACKED_UP);
-        backups.spawn(state.peer.library.clone(), node);
-    }
     let settings_store = state.settings.clone();
     for key in settings
         .admins

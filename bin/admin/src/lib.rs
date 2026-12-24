@@ -5,12 +5,15 @@
 //! - its programs, as files of Rust, which a model edits too, in a conversation beside them, until
 //!   they're published (see [`programs`]);
 //! - its members and their roles, its rule, and the models it lends its apps (see [`ledger`]);
-//! - the accounts with providers of models (see [`models`]) and the peers (see [`peers`]).
+//! - the accounts with providers of models (see [`models`]) and the peers (see [`peers`]);
+//! - the bucket its ledgers are backed up in (see [`backup`]).
 //!
 //! It's drawn with the apps' widgets but in a look of its own (see [`palette`]): cool slate around
 //! amber, square corners and a sidebar, so it's never taken for an app.
 
 pub mod admin;
+pub mod backup;
+mod backups;
 mod chat;
 mod ledger;
 pub mod model;
@@ -99,7 +102,9 @@ pub fn app() -> impl IntoElement {
         .child(body)
 }
 
-const SECTIONS: [&str; 4] = ["Programs", "Ledger", "Models", "Peers"];
+const SECTIONS: [&str; 5] = ["Programs", "Ledger", "Models", "Peers", "Backups"];
+/// the section that's of use without ledgers: they may be restored in it
+const BACKUPS: usize = 4;
 const SIDEBAR_WIDTH: f32 = 200.;
 
 #[derive(PartialEq)]
@@ -154,7 +159,7 @@ impl Component for Shell {
                     .text("Admin"),
             );
 
-        let content: Element = match (founding() || ledgers.is_empty(), section()) {
+        let content: Element = match (founding() || (ledgers.is_empty() && section() != BACKUPS), section()) {
             (true, _) => scrolled(NewLedger {
                 can_cancel: !ledgers.is_empty(),
                 on_done: EventHandler::new(move |()| {
@@ -165,11 +170,13 @@ impl Component for Shell {
             (false, 0) => programs::ProgramsScreen.into(),
             (false, 1) => scrolled(ledger::LedgerScreen),
             (false, 2) => scrolled(models::ModelsScreen),
+            (false, BACKUPS) => scrolled(backups::BackupsScreen),
             (false, _) => scrolled(peers::PeersScreen),
         };
         let nav = rect().width(Size::fill()).padding(8.).spacing(2.).children(
             SECTIONS.iter().enumerate().map(|(i, name)| {
-                let active = !founding() && !ledgers.is_empty() && i == section();
+                let active =
+                    !founding() && (!ledgers.is_empty() || i == BACKUPS) && i == section();
                 rect()
                     .horizontal()
                     .width(Size::fill())

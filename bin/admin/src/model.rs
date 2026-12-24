@@ -7,7 +7,10 @@ use freya::prelude::*;
 use futures_channel::mpsc;
 use futures_util::StreamExt;
 
-use crate::admin::{Admin, AiView, LedgerItem, LedgerView, PeersView};
+use crate::{
+    admin::{Admin, AiView, LedgerItem, LedgerView, PeersView},
+    backup::BackupView,
+};
 
 /// The views, all fetched at once.
 #[derive(Clone, PartialEq)]
@@ -17,6 +20,7 @@ pub struct Snapshot {
     pub ledger: Option<LedgerView>,
     pub ai: AiView,
     pub peers: PeersView,
+    pub backup: BackupView,
 }
 
 /// The admin, what it showed last, and the ledger shown. Provided to the whole UI as context.
@@ -88,6 +92,7 @@ impl Model {
             ledgers,
             ai: admin.ai(),
             peers: admin.peers(),
+            backup: admin.backups.view(),
         };
         let mut state = self.snapshot;
         state.set(Some(snapshot));

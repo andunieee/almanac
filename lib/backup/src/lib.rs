@@ -1,4 +1,4 @@
-//! Backups of what a server peer holds, as text (see [`journal`] and [`text`]), in a bucket of Amazon S3,
+//! Backups of the ledgers a peer holds, and of what else a service does, as text (see [`journal`] and [`text`]), in a bucket of Amazon S3,
 //! Backblaze B2 or anything that speaks S3's protocol:
 //!
 //! - `<prefix>/<node id>/ledgers/<ledger id>/<date>.txt.gz`: a ledger, whole but for its modules;
@@ -11,15 +11,17 @@
 
 mod bucket;
 pub mod journal;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 pub mod text;
 
 use almanac::{LedgerId, ModuleHash, Modules, Store};
 use almanac_common::entry::to_hex;
-use almanac_node::Library;
+use almanac_node::{Ledger, Library};
 use anyhow::{Context, ensure};
 use bucket::Bucket;
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     io::{BufWriter, Read, Write},
@@ -34,8 +36,11 @@ const MODULES: &str = "modules";
 const NODE_EXTENSION: &str = ".jsonl.gz";
 const LEDGER_EXTENSION: &str = ".txt.gz";
 
-/// Where backups are kept, from environment variables.
-#[derive(Deserialize, Clone, Debug)]
+/// The hash of what was put last in each place, not to put it again.
+pub type Kept = HashMap<String, ModuleHash>;
+
+/// Where backups are kept.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Config {
     pub bucket: String,
     /// the service's address: Amazon's for the region if it's not given
@@ -69,6 +74,21 @@ fn default_every() -> u64 {
 
 fn default_keep() -> usize {
     30
+}
+
+impl Default for Config {
+    fn default() -> Config {
+        Config {
+            bucket: String::new(),
+            endpoint: String::new(),
+            region: default_region(),
+            key_id: String::new(),
+            secret: String::new(),
+            prefix: default_prefix(),
+            every: default_every(),
+            keep: default_keep(),
+        }
+    }
 }
 
 impl Config {
@@ -149,7 +169,7 @@ impl Backups {
     ) {
         let node = Arc::new(node);
         tokio::spawn(async move {
-            let mut kept = HashMap::new();
+            let mut kept = Kept::new();
             loop {
                 if let Err(err) = self.run(&library, node.clone(), &mut kept).await {
                     eprintln!("backup: {err:#}");
@@ -159,12 +179,12 @@ impl Backups {
         });
     }
 
-    /// Backs up what isn't as `kept` has it: the hash of what was put last in each place.
+    /// Backs up what isn't as `kept` has it.
     async fn run<S: Store + Send + Sync + 'static>(
         &self,
         library: &Arc<Library<S>>,
         node: Arc<impl Fn() -> anyhow::Result<Vec<Line>> + Send + Sync + 'static>,
-        kept: &mut HashMap<String, ModuleHash>,
+        kept: &mut Kept,
     ) -> anyhow::Result<()> {
         let ledgers = library.list();
         if ledgers.is_empty() && kept.is_empty() {
@@ -184,41 +204,50 @@ impl Backups {
             Ok(text::modules(&lines))
         })
         .await;
-        self.keep(NODE, packed, kept).await;
+        let put = async { self.put(NODE, packed?, kept).await };
+        if let Err(err) = put.await {
+            eprintln!("backup of the node: {err:#}");
+        }
         for ledger in ledgers {
-            let place = format!("{LEDGERS}{}", ledger.id);
-            let packed = pack(move |out| journal::write_ledger(&ledger, out)).await;
-            self.keep(&place, packed, kept).await;
+            let id = ledger.id;
+            if let Err(err) = self.back_up(ledger, kept).await {
+                eprintln!("backup of ledger {id}: {err:#}");
+            }
         }
         Ok(())
     }
 
-    /// Puts `packed` in `place`, after the modules it names, if it changed. What fails is tried
-    /// again the next time.
-    async fn keep(
+    /// Backs up a ledger, unless it's as `kept` has it. Returns whether it did.
+    pub async fn back_up<S: Store + Send + Sync + 'static>(
+        &self,
+        ledger: Arc<Ledger<S>>,
+        kept: &mut Kept,
+    ) -> anyhow::Result<bool> {
+        let place = format!("{LEDGERS}{}", ledger.id);
+        let packed = pack(move |out| journal::write_ledger(&ledger, out)).await?;
+        self.put(&place, packed, kept).await
+    }
+
+    /// Puts `packed` in `place`, after the modules it names, if it changed. Returns whether it did.
+    async fn put(
         &self,
         place: &str,
-        packed: anyhow::Result<(Vec<u8>, Modules)>,
-        kept: &mut HashMap<String, ModuleHash>,
-    ) {
-        let result = async {
-            let (packed, modules) = packed?;
-            let hash = ModuleHash::of(&packed);
-            if kept.get(place) == Some(&hash) {
-                return Ok(());
-            }
-            self.put_modules(place, modules).await?;
-            let date = chrono::Utc::now().format("%Y-%m-%d");
-            let key = format!("{}{place}/{date}{}", self.root, extension(place));
-            let size = packed.len();
-            self.bucket.put(&key, packed).await?;
-            kept.insert(place.to_string(), hash);
-            println!("backed up {place} ({size} bytes)");
-            self.prune(place).await
-        };
-        if let Err(err) = result.await {
-            eprintln!("backup of {place}: {err:#}");
+        (packed, modules): (Vec<u8>, Modules),
+        kept: &mut Kept,
+    ) -> anyhow::Result<bool> {
+        let hash = ModuleHash::of(&packed);
+        if kept.get(place) == Some(&hash) {
+            return Ok(false);
         }
+        self.put_modules(place, modules).await?;
+        let date = chrono::Utc::now().format("%Y-%m-%d");
+        let key = format!("{}{place}/{date}{}", self.root, extension(place));
+        let size = packed.len();
+        self.bucket.put(&key, packed).await?;
+        kept.insert(place.to_string(), hash);
+        println!("backed up {place} ({size} bytes)");
+        self.prune(place).await?;
+        Ok(true)
     }
 
     /// Puts the modules of what's in `place` that aren't there.
@@ -304,6 +333,12 @@ pub struct Found<'a> {
 }
 
 impl Found<'_> {
+    pub fn list(&self) -> Vec<LedgerId> {
+        (self.newest.keys())
+            .filter_map(|place| place.strip_prefix(LEDGERS)?.parse().ok())
+            .collect()
+    }
+
     /// What the node kept besides its ledgers.
     pub async fn node(&self) -> anyhow::Result<Vec<Line>> {
         let key = self
@@ -414,68 +449,12 @@ async fn pack<T: Send + 'static>(
 mod tests {
     use super::*;
     use almanac::{Author, RedbStore, testing::COUNTER_WAT};
-    use axum::{
-        body::Bytes,
-        extract::{Query, State},
-        http::{Method, StatusCode, Uri},
-        response::{IntoResponse, Response},
-    };
-    use std::{path::Path, sync::Mutex};
-
-    type Objects = Arc<Mutex<BTreeMap<String, Vec<u8>>>>;
-
-    /// What a bucket called `b` answers, all in one page.
-    async fn answer(
-        State(objects): State<Objects>,
-        method: Method,
-        uri: Uri,
-        Query(query): Query<HashMap<String, String>>,
-        body: Bytes,
-    ) -> Response {
-        let mut objects = objects.lock().unwrap();
-        let key = uri.path().trim_start_matches("/b").trim_start_matches('/');
-        if query.contains_key("list-type") {
-            let listed: String = (objects.keys())
-                .filter(|key| key.starts_with(&query["prefix"]))
-                .map(|key| format!("<Contents><Key>{key}</Key></Contents>"))
-                .collect();
-            let xmlns = "http://s3.amazonaws.com/doc/2006-03-01/";
-            return format!(
-                "<ListBucketResult xmlns=\"{xmlns}\">{listed}<IsTruncated>false</IsTruncated>\
-                 </ListBucketResult>"
-            )
-            .into_response();
-        }
-        match method {
-            Method::PUT => drop(objects.insert(key.to_string(), body.to_vec())),
-            Method::DELETE => drop(objects.remove(key)),
-            _ => {
-                return match objects.get(key) {
-                    Some(object) => object.clone().into_response(),
-                    None => StatusCode::NOT_FOUND.into_response(),
-                };
-            }
-        }
-        StatusCode::OK.into_response()
-    }
+    use std::path::Path;
 
     #[tokio::test]
     async fn backups_come_back_from_the_bucket() {
-        let objects = Objects::default();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let config = Config {
-            bucket: "b".into(),
-            endpoint: format!("http://{}", listener.local_addr().unwrap()),
-            region: default_region(),
-            key_id: "id".into(),
-            secret: "secret".into(),
-            prefix: default_prefix(),
-            every: 1,
-            keep: 2,
-        };
-        let app = axum::Router::new().fallback(answer);
-        let app = app.with_state(objects.clone());
-        tokio::spawn(async move { axum::serve(listener, app).await });
+        let (mut config, objects) = testing::bucket().await;
+        config.keep = 2;
 
         let dirs = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let author = || Author::from_secret([1; 32]);
@@ -500,7 +479,7 @@ mod tests {
             let old = format!("{folder}/2020-01-0{day}{LEDGER_EXTENSION}");
             objects.lock().unwrap().insert(old, Vec::new());
         }
-        let mut kept = HashMap::new();
+        let mut kept = Kept::new();
         backups
             .run(&library, node.clone(), &mut kept)
             .await
@@ -521,7 +500,7 @@ mod tests {
             .await
             .unwrap();
         assert!(!objects.lock().unwrap().contains_key(&module));
-        let lost = backups.run(&empty, node, &mut HashMap::new()).await;
+        let lost = backups.run(&empty, node, &mut Kept::new()).await;
         assert!(lost.unwrap_err().to_string().contains("restore"));
 
         // without its modules a ledger isn't restored

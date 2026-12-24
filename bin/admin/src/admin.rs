@@ -6,7 +6,7 @@
 //! ledger's leader lends its members models of them, for inference and speech, in its config.
 //!
 //! Its data is under `DATA_DIR`, or `almanac-admin` in the platform's data directory:
-//! `ledgers/`, `iroh.key`, `ai.json`, `drafts/<ledger>/`, the files of each ledger's programs
+//! `ledgers/`, `iroh.key`, `ai.json`, `backup.json` (see [`crate::backup`]), `drafts/<ledger>/`, the files of each ledger's programs
 //! as they're being written (and in `.base/`, as they were published when they started being),
 //! `synced.json`, when each peer last synced each ledger, and `peers.json`, the tickets of peers
 //! added by hand.
@@ -27,6 +27,7 @@ use almanac_write::{
     fetch::{Fetch, Reach},
     programs::{self, Bench, Files, LANGUAGE, Program, write_draft},
 };
+use crate::backup::Keeper;
 use std::{
     collections::HashMap,
     future::Future,
@@ -249,6 +250,7 @@ pub struct Admin {
     /// the tickets of the peers added by hand
     tickets: Mutex<Vec<String>>,
     note: Mutex<String>,
+    pub backups: Arc<Keeper>,
     runtime: tokio::runtime::Runtime,
     listener: Listener,
 }
@@ -257,7 +259,7 @@ fn short(key: &[u8; 32]) -> String {
     to_hex(key)[..12].to_string()
 }
 
-fn ago(secs: u64) -> String {
+pub(crate) fn ago(secs: u64) -> String {
     let elapsed = almanac::now_secs().saturating_sub(secs);
     match elapsed {
         0..60 => "just now".into(),
@@ -268,14 +270,18 @@ fn ago(secs: u64) -> String {
 }
 
 /// What's in the JSON file `name` of `data_dir`, or the default if it isn't there or readable.
-fn read_json<T: serde::de::DeserializeOwned + Default>(data_dir: &Path, name: &str) -> T {
+pub(crate) fn read_json<T: serde::de::DeserializeOwned + Default>(data_dir: &Path, name: &str) -> T {
     std::fs::read(data_dir.join(name))
         .ok()
         .and_then(|json| serde_json::from_slice(&json).ok())
         .unwrap_or_default()
 }
 
-fn write_json(data_dir: &Path, name: &str, value: &impl serde::Serialize) -> Result<(), String> {
+pub(crate) fn write_json(
+    data_dir: &Path,
+    name: &str,
+    value: &impl serde::Serialize,
+) -> Result<(), String> {
     let path = data_dir.join(name);
     let partial = path.with_extension("partial");
     let json = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
@@ -321,7 +327,10 @@ impl Admin {
             let peer = ticket.clone();
             node.cmd_tx.send(net::Cmd::Connect { peer }).ok();
         }
+        let backups = Arc::new(Keeper::new(&data_dir, library.clone(), listener.clone()));
+        runtime.spawn(backups.clone().run());
         let admin = Arc::new(Admin {
+            backups,
             library,
             node,
             name,
@@ -975,6 +984,17 @@ impl Admin {
                 listener();
             }
         }
+    }
+
+    /// Puts ledgers back from their backups (see [`Keeper::restore`]).
+    pub fn restore(self: &Arc<Self>, which: String) -> impl Future<Output = Result<String, String>> + use<> {
+        let (backups, node) = (self.backups.clone(), self.node.cmd_tx.clone());
+        let ran = self.background(async move {
+            let result = backups.restore(&which).await;
+            node.send(net::Cmd::LedgersChanged).ok();
+            result
+        });
+        async move { ran.await? }
     }
 
     // the agent

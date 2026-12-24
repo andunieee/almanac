@@ -251,8 +251,15 @@ config it had. Its Peers tab adds peers by their tickets.
 
 ## Backups
 
-`almanac_server` backs up everything it holds in a bucket of Amazon S3, Backblaze B2, or anything
-else that speaks S3's protocol (Cloudflare R2, MinIO…), once it's told of one:
+Ledgers are backed up whole in a bucket of Amazon S3, Backblaze B2, or anything else that speaks
+S3's protocol (Cloudflare R2, MinIO…), by the peers that lead them:
+
+- **`alm backup`** backs up the ledger of the directory it's run in: have cron run it for daily ones.
+- **The admin app** backs up every ledger it holds, once its Backups tab is told of a bucket: every
+  hour while it's open, if they changed, and when it's asked to. It restores them there too.
+- **The service** backs up its users' ledgers ([its README](bin/service/README.md#backups)).
+
+`alm` is told of the bucket with options (see `alm backup --help`), or these variables:
 
 ```sh
 ALMANAC_BACKUP_BUCKET=my-almanac
@@ -260,13 +267,11 @@ ALMANAC_BACKUP_KEY_ID=…
 ALMANAC_BACKUP_SECRET=…
 ALMANAC_BACKUP_REGION=us-west-004        # us-east-1 if it's not given
 ALMANAC_BACKUP_ENDPOINT=https://s3.us-west-004.backblazeb2.com    # Amazon's if it's not given
-ALMANAC_BACKUP_EVERY=3600                # seconds between looking for changes
 ALMANAC_BACKUP_KEEP=30                   # daily backups kept of each ledger
 ALMANAC_BACKUP_PREFIX=almanac            # where in the bucket
 ```
 
-The key has to be able to list, read, write and delete objects. The service does the same, with
-`ALMANAC_SERVICE_BACKUP_…` ([its README](bin/service/README.md#backups)).
+The key has to be able to list, read, write and delete objects.
 
 Each ledger is a compressed text file, `<prefix>/<node id>/ledgers/<ledger id>/<date>.txt.gz`, made
 to be read:
@@ -297,26 +302,23 @@ Every version of every entry is there, times in UTC and values as JSON, then the
 programs, and at the end what only a peer reads: every config it had, which files its modules are,
 and the signatures ([`journal.rs`](lib/backup/src/journal.rs) says how it's written). The modules
 are beside it, in `modules/<hash>.wasm`, each put once and never deleted, as older backups may need
-them. With them, the newest text is enough; it's written when the ledger changed, over the one of
-the same day. `node/<date>.jsonl.gz` has the rest, as JSON lines: `server.json` and the reports,
-whose modules are in `node/modules/`.
+them. With them, the newest text is enough; it's written over the one of the same day.
 
-**What's not there is the node's key**, `<data dir>/iroh.key`: it never changes, so copy it once
-somewhere safe. Without it the ledgers can be read, but the node isn't their member anymore, and
-those only it led can't be changed by anyone. **Keep the bucket private**: it has the ledgers'
-entries, the keys of the models they lend, and the server's API keys.
+**What's not there is the peer's key**, `iroh.key` (in `.almanac/`, or in the admin app's data
+directory): it never changes, so copy it once somewhere safe. Without it the ledgers can be read,
+but the peer isn't their member anymore, and those only it led can't be changed by anyone. **Keep
+the bucket private**: it has the ledgers' entries, and the keys of the models they lend.
 
-To restore, put `iroh.key` in an empty data dir, and with the server stopped and the same
-variables, run:
+To restore a ledger with `alm`, put `iroh.key` in `.almanac/` in an empty directory, and there run:
 
 ```sh
-almanac_server restore                       # the newest backups
-almanac_server restore 2026-12-20            # as they were at the end of that day (UTC)
-almanac_server restore <node id>             # another node's, if its key was lost
+alm restore                       # the newest backup
+alm restore --date 2026-12-20     # as it was at the end of that day (UTC)
+alm restore --node <key>          # another peer's, if its key was lost
 ```
 
 Everything restored is checked as if it came from a peer, and the states are built again from the
-entries. A node that finds backups of its ledgers but holds none leaves them alone, and says so.
+entries.
 
 ## Testing
 
