@@ -1,0 +1,28 @@
+[package]
+name = "almanac_backup"
+version.workspace = true
+edition.workspace = true
+description = "Exports what a server peer holds as text, keeps it in an S3-compatible bucket, and restores it from there"
+
+[dependencies]
+anyhow = { workspace = true }
+base64 = "0.22"
+chrono = { workspace = true }
+envy = "0.4"
+flate2 = "1"
+almanac = { path = "../core", default-features = false }
+almanac_common = { path = "../common" }
+almanac_llm = { path = "../llm" }
+almanac_node = { path = "../node" }
+reqwest = { version = "0.13", default-features = false }
+rmp-serde = { workspace = true }
+rmpv = { workspace = true }
+rusty-s3 = { version = "0.12", default-features = false, features = ["rustcrypto", "xml"] }
+serde = { workspace = true }
+# floats have to be read back as they were: entries' signatures cover them
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+tokio = { workspace = true }
+
+[dev-dependencies]
+almanac = { path = "../core", default-features = false, features = ["backend-redb"] }
+tempfile = "3"

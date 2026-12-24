@@ -72,6 +72,10 @@ pub struct Config {
     /// what it charges: `ALMANAC_SERVICE_PRICE_<name>` (see [`Prices`])
     #[serde(skip, default)]
     pub prices: Prices,
+
+    /// where it's backed up: `ALMANAC_SERVICE_BACKUP_<name>` (see [`almanac_backup::Config`])
+    #[serde(skip, default)]
+    pub backup: Option<almanac_backup::Config>,
 }
 
 fn default_data_dir() -> PathBuf {
@@ -118,6 +122,7 @@ impl Config {
     pub fn from_env() -> anyhow::Result<Config> {
         let mut config: Config = envy::prefixed("ALMANAC_SERVICE_").from_env()?;
         config.prices = envy::prefixed("ALMANAC_SERVICE_PRICE_").from_env()?;
+        config.backup = almanac_backup::Config::from_env("ALMANAC_SERVICE_BACKUP_")?;
         Ok(config)
     }
 

@@ -6,7 +6,10 @@
 //! they're given, once.
 
 use crate::billing::{Metric, month_of};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{
+    Connection, OptionalExtension, params, params_from_iter,
+    types::{Value, ValueRef},
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -16,6 +19,12 @@ use std::{
 };
 
 pub type UserId = i64;
+
+/// A row of a table, by column.
+pub type Row = serde_json::Map<String, serde_json::Value>;
+
+/// The tables backups have, each after those it refers to.
+const BACKED_UP: &[&str] = &["users", "api_keys", "ledgers", "sources", "views", "usage"];
 
 pub struct Db {
     conn: Mutex<Connection>,
@@ -155,6 +164,84 @@ impl Db {
 
     fn conn(&self) -> MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    // backups
+
+    /// Every row of the tables backups have, with its table.
+    pub fn rows(&self) -> anyhow::Result<Vec<(String, Row)>> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let mut all = Vec::new();
+        for table in BACKED_UP {
+            let mut statement = tx.prepare(&format!("SELECT * FROM {table}"))?;
+            let columns: Vec<String> = (statement.column_names().iter())
+                .map(|c| c.to_string())
+                .collect();
+            let mut rows = statement.query([])?;
+            while let Some(row) = rows.next()? {
+                let mut values = Row::new();
+                for (i, column) in columns.iter().enumerate() {
+                    let value = match row.get_ref(i)? {
+                        ValueRef::Null => serde_json::Value::Null,
+                        ValueRef::Integer(n) => n.into(),
+                        ValueRef::Real(n) => n.into(),
+                        ValueRef::Text(text) => std::str::from_utf8(text)?.into(),
+                        ValueRef::Blob(_) => anyhow::bail!("{table}.{column} has bytes"),
+                    };
+                    values.insert(column.clone(), value);
+                }
+                all.push((table.to_string(), values));
+            }
+        }
+        Ok(all)
+    }
+
+    /// Whether it has no users.
+    pub fn is_empty(&self) -> anyhow::Result<bool> {
+        let none = "SELECT NOT EXISTS (SELECT 1 FROM users)";
+        Ok(self.conn().query_row(none, [], |r| r.get(0))?)
+    }
+
+    /// Puts back what [`Db::rows`] gave. Ledgers aren't charged for the time they were gone.
+    pub fn restore_rows(
+        &self,
+        rows: impl IntoIterator<Item = (String, Row)>,
+    ) -> anyhow::Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        for (table, row) in rows {
+            anyhow::ensure!(
+                BACKED_UP.contains(&table.as_str()),
+                "there's no table {table} here"
+            );
+            let columns: Vec<String> = (row.keys())
+                .map(|c| format!("\"{}\"", c.replace('"', "\"\"")))
+                .collect();
+            let values = (row.values())
+                .map(|value| {
+                    Ok(match value {
+                        serde_json::Value::Null => Value::Null,
+                        serde_json::Value::String(text) => Value::Text(text.clone()),
+                        serde_json::Value::Number(n) => match n.as_i64() {
+                            Some(n) => Value::Integer(n),
+                            None => Value::Real(n.as_f64().unwrap_or_default()),
+                        },
+                        other => anyhow::bail!("{table} can't have {other}"),
+                    })
+                })
+                .collect::<anyhow::Result<Vec<Value>>>()?;
+            let places = vec!["?"; values.len()].join(", ");
+            let columns = columns.join(", ");
+            let insert = format!("INSERT INTO {table} ({columns}) VALUES ({places})");
+            tx.execute(&insert, params_from_iter(values))?;
+        }
+        tx.execute(
+            "UPDATE ledgers SET sampled = ?",
+            [almanac::now_secs() as i64],
+        )?;
+        tx.commit()?;
+        Ok(())
     }
 
     // users

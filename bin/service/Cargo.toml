@@ -17,6 +17,7 @@ rand = "0.8"
 # rustls with ring and webpki's roots, as iroh has them: no C toolchain to build them with
 reqwest = { version = "0.13", default-features = false, features = ["form", "json", "rustls-no-provider"] }
 almanac = { path = "../../lib/core" }
+almanac_backup = { path = "../../lib/backup" }
 almanac_common = { path = "../../lib/common" }
 almanac_node = { path = "../../lib/node" }
 almanac_serve = { path = "../../lib/serve" }

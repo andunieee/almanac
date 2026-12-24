@@ -10,6 +10,7 @@ axum = "0.8"
 envy = "0.4"
 maud = "0.26"
 almanac = { path = "../../lib/core" }
+almanac_backup = { path = "../../lib/backup" }
 almanac_common = { path = "../../lib/common" }
 almanac_node = { path = "../../lib/node" }
 # what it serves, which other servers serve too

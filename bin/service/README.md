@@ -75,6 +75,20 @@ Prices are `ALMANAC_SERVICE_PRICE_<NAME>`, in US dollars (see `src/billing.rs`):
 Past their limit, what costs is refused with HTTP 402 and their views pause, until they raise it.
 Reading their ledgers stays free.
 
+## Backups
+
+With `ALMANAC_SERVICE_BACKUP_BUCKET`, `_BACKUP_KEY_ID` and `_BACKUP_SECRET` (and `_BACKUP_ENDPOINT`,
+`_BACKUP_REGION`, `_BACKUP_EVERY`, `_BACKUP_KEEP`, `_BACKUP_PREFIX`), every user's ledgers are backed
+up as text in a bucket of Amazon S3, Backblaze B2 or the like, as [the server's
+are](../../README.md#backups). `node/<date>.jsonl.gz` has the accounts, with their API keys (hashed),
+which ledgers are whose, sources, views and usage, and the programs being written; not the
+sessions: users sign in again after a restore. `iroh.key` isn't there: **copy it once somewhere
+safe**, as the service leads its users' ledgers with it.
+
+`almanac_service restore` puts it all back in a data dir with only `iroh.key` in it. Users aren't
+charged for the time in between, nor for backups. A ledger its user deletes isn't restored, but its
+last backups stay in the bucket until they're deleted there.
+
 ## Testing
 
 ```sh

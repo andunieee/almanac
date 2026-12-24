@@ -17,6 +17,7 @@ use std::{net::SocketAddr, sync::Arc};
 
 mod api;
 mod auth;
+mod backup;
 mod billing;
 mod config;
 mod db;
@@ -38,9 +39,16 @@ const MAX_JSON: usize = 2 * 1024 * 1024;
 async fn main() -> anyhow::Result<()> {
     almanac::limit_fuel();
     let config = config::Config::from_env()?;
+    let mut args = std::env::args().skip(1);
+    match args.next().as_deref() {
+        None => {}
+        Some("restore") => return backup::restore(&config, args).await,
+        Some(other) => anyhow::bail!("unknown command {other}: there's only `restore`"),
+    }
     let addr: SocketAddr = format!("{}:{}", config.host, config.port).parse()?;
     let state = start(config)?;
     meter::spawn(state.clone());
+    backup::spawn(&state)?;
     if state.config.provider().is_none() {
         println!(
             "no model set up (ALMANAC_SERVICE_LLM_PROVIDER): models won't write state modules or views"
