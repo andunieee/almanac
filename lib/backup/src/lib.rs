@@ -1,13 +1,14 @@
-//! Backups of what a server peer holds, as text (see [`text`]), in a bucket of Amazon S3,
+//! Backups of what a server peer holds, as text (see [`journal`] and [`text`]), in a bucket of Amazon S3,
 //! Backblaze B2 or anything that speaks S3's protocol:
 //!
-//! - `<prefix>/<node id>/ledgers/<ledger id>/<date>.jsonl.gz`: a ledger, whole;
+//! - `<prefix>/<node id>/ledgers/<ledger id>/<date>.txt.gz`: a ledger, whole;
 //! - `<prefix>/<node id>/node/<date>.jsonl.gz`: what else the node keeps, which it says.
 //!
 //! Each is written again when it changes, over the one of the same day, and those of the last
 //! [`Config::keep`] days it changed in are kept. The node's key is never there.
 
 mod bucket;
+pub mod journal;
 pub mod text;
 
 use almanac::{LedgerId, ModuleHash, Store};
@@ -19,15 +20,16 @@ use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use serde::Deserialize;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    io::{BufReader, BufWriter},
+    io::{BufWriter, Read, Write},
     sync::Arc,
     time::Duration,
 };
 use text::Line;
 
-const EXTENSION: &str = ".jsonl.gz";
 const NODE: &str = "node";
 const LEDGERS: &str = "ledgers/";
+const NODE_EXTENSION: &str = ".jsonl.gz";
+const LEDGER_EXTENSION: &str = ".txt.gz";
 
 /// Where backups are kept, from environment variables.
 #[derive(Deserialize, Clone, Debug)]
@@ -177,7 +179,7 @@ impl Backups {
         self.keep(NODE, packed, kept).await;
         for ledger in ledgers {
             let place = format!("{LEDGERS}{}", ledger.id);
-            let packed = pack(move |out| text::write_ledger(&ledger, out)).await;
+            let packed = pack(move |out| journal::write_ledger(&ledger, out)).await;
             self.keep(&place, packed, kept).await;
         }
         Ok(())
@@ -197,7 +199,7 @@ impl Backups {
                 return Ok(());
             }
             let date = chrono::Utc::now().format("%Y-%m-%d");
-            let key = format!("{}{place}/{date}{EXTENSION}", self.root);
+            let key = format!("{}{place}/{date}{}", self.root, extension(place));
             let size = packed.len();
             self.bucket.put(&key, packed).await?;
             kept.insert(place.to_string(), hash);
@@ -251,8 +253,17 @@ impl Backups {
 
 /// The place and the date of a backup, by its key.
 fn dated(key: &str) -> Option<(&str, &str)> {
-    let (place, date) = key.strip_suffix(EXTENSION)?.rsplit_once('/')?;
+    let (place, file) = key.rsplit_once('/')?;
+    let date = file.strip_suffix(extension(place))?;
     is_date(date).then_some((place, date))
+}
+
+/// What the files of a place, or of the end of its path, are called after their date.
+fn extension(place: &str) -> &'static str {
+    match place.rsplit('/').next() {
+        Some(NODE) => NODE_EXTENSION,
+        _ => LEDGER_EXTENSION,
+    }
 }
 
 pub struct Found<'a> {
@@ -269,7 +280,8 @@ impl Found<'_> {
             .get(NODE)
             .context("there's no backup of the node itself")?;
         println!("restoring {key}");
-        self.lines(key).await
+        let text = self.text(key).await?;
+        text::read_lines(text.as_bytes()).with_context(|| key.clone())
     }
 
     /// Puts the ledgers `wanted` says in `library`, but for those it has. Fails if any couldn't be,
@@ -288,9 +300,9 @@ impl Found<'_> {
                 continue;
             }
             println!("restoring {key}");
-            let restored = self.lines(key).await;
-            match restored.and_then(|lines| text::restore_ledger(library, lines)) {
-                Ok((id, left_out)) => {
+            let saved = (self.text(key).await).and_then(|text| journal::read_ledger(&text));
+            match saved.and_then(|saved| journal::restore_ledger(library, saved)) {
+                Ok(left_out) => {
                     if left_out > 0 {
                         eprintln!("  {left_out} versions of its entries aren't valid: left out");
                     }
@@ -313,10 +325,11 @@ impl Found<'_> {
         Ok(())
     }
 
-    async fn lines(&self, key: &str) -> anyhow::Result<Vec<Line>> {
+    async fn text(&self, key: &str) -> anyhow::Result<String> {
         let packed = self.bucket.get(key).await?;
-        text::read_lines(BufReader::new(GzDecoder::new(&packed[..])))
-            .with_context(|| key.to_string())
+        let mut text = String::new();
+        (GzDecoder::new(&packed[..]).read_to_string(&mut text)).with_context(|| key.to_string())?;
+        Ok(text)
     }
 }
 
@@ -330,7 +343,7 @@ async fn pack(
         let mut gz = GzEncoder::new(Vec::new(), Compression::default());
         let mut out = BufWriter::new(&mut gz);
         write(&mut out)?;
-        std::io::Write::flush(&mut out)?;
+        out.flush()?;
         drop(out);
         Ok(gz.finish()?)
     })

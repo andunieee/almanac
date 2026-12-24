@@ -268,11 +268,33 @@ ALMANAC_BACKUP_PREFIX=almanac            # where in the bucket
 The key has to be able to list, read, write and delete objects. The service does the same, with
 `ALMANAC_SERVICE_BACKUP_…` ([its README](bin/service/README.md#backups)).
 
-Each ledger is a file, `<prefix>/<node id>/ledgers/<ledger id>/<date>.jsonl.gz`, of compressed JSON
-lines: every config it had, its modules and their sources, and every version of every entry, as
-they were signed. It's whole, so the newest is enough; it's written when the ledger changed, over
-the one of the same day. `node/<date>.jsonl.gz` has the rest: `server.json` and the reports'
-modules.
+Each ledger is a compressed text file, `<prefix>/<node id>/ledgers/<ledger id>/<date>.txt.gz`, made
+to be read:
+
+```text
+almanac ledger, format 2
+id    a16b6882fc33cbac240246dc24ce741ab27975bd42c9cfc809c40f2b6fe0ed25
+name  "Trip"
+rule  "true"
+
+== people
+ana  leader  3739afacba60d659ea506d2d296240579cc53049408161fcf4a49b7174a42cf9
+
+== entries
+
+2026-12-24 10:30:13  expense  #000083df  by ana
+  amount   1000
+  paid_by  "ana"
+  edited 2026-12-24 12:15:02 #00000a41 by ana
+    expense
+    amount   310
+```
+
+Every version of every entry is there, times in UTC and values as JSON, then the sources of its
+programs, and at the end what only a peer reads: every config it had, its modules, and the
+signatures ([`journal.rs`](lib/backup/src/journal.rs) says how it's written). It's whole, so the
+newest is enough; it's written when the ledger changed, over the one of the same day.
+`node/<date>.jsonl.gz` has the rest, as JSON lines: `server.json` and the reports' modules.
 
 **What's not there is the node's key**, `<data dir>/iroh.key`: it never changes, so copy it once
 somewhere safe. Without it the ledgers can be read, but the node isn't their member anymore, and
