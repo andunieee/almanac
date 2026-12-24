@@ -290,6 +290,9 @@ ana  leader  3739afacba60d659ea506d2d296240579cc53049408161fcf4a49b7174a42cf9
     amount   310
 ```
 
+If the ledger has a schema that names what its entries refer to, the names come after the ids, like
+`{"product": "oil" (Olive oil), "n": 2}`: they're there to be read, and skipped when restoring.
+
 Every version of every entry is there, times in UTC and values as JSON, then the sources of its
 programs, and at the end what only a peer reads: every config it had, its modules, and the
 signatures ([`journal.rs`](lib/backup/src/journal.rs) says how it's written). It's whole, so the

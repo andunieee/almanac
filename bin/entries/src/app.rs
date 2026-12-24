@@ -1984,6 +1984,7 @@ impl App {
                         kind: e.kind.clone(),
                         entry: *id,
                         key: f.key.clone(),
+                        path: Vec::new(),
                         value: f.value.clone(),
                     })
             })

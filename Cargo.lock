@@ -8740,6 +8740,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "schema_orders"
+version = "0.1.0"
+dependencies = [
+ "almanac_common",
+ "almanac_wasm_shared",
+]
+
+[[package]]
 name = "schema_shop"
 version = "0.1.0"
 dependencies = [
@@ -9406,6 +9414,15 @@ dependencies = [
  "almanac_wasm_shared",
  "rmpv",
  "serde",
+]
+
+[[package]]
+name = "state_orders"
+version = "0.1.0"
+dependencies = [
+ "almanac_common",
+ "almanac_wasm_shared",
+ "rmpv",
 ]
 
 [[package]]

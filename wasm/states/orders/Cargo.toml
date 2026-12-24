@@ -1,0 +1,12 @@
+[package]
+name = "state_orders"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+almanac_common = { path = "../../../lib/common" }
+almanac_wasm_shared = { path = "../../sdk" }
+rmpv = { workspace = true }

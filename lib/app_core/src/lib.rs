@@ -2021,6 +2021,7 @@ fn entries_shown_by(
                     kind: entry.kind.clone(),
                     entry: Some(entry.id),
                     key: key.clone(),
+                    path: Vec::new(),
                     value: value.clone(),
                 };
                 requests.push(((n, at), request));

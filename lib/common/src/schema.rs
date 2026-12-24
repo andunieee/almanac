@@ -166,6 +166,9 @@ pub struct KeySchema {
     pub reference: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub time: Option<TimeShown>,
+    /// what's at some paths inside its values, from each value's root
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inside: Vec<PathSchema>,
 }
 
 impl EntrySchema {
@@ -264,6 +267,47 @@ impl KeySchema {
         self
     }
 
+    /// Says what's at some paths inside its values, which are maps or lists.
+    pub fn inside(mut self, about: PathSchema) -> Self {
+        self.inside.push(about);
+        self
+    }
+
+    /// The references in `value`, one of its values, and where in it each is.
+    pub fn references<'v>(&self, value: &'v Value) -> Vec<(Vec<PathKey>, &'v Value)> {
+        let mut found = Vec::new();
+        self.find_references(value, &mut Vec::new(), &mut found);
+        found
+    }
+
+    fn find_references<'v>(
+        &self,
+        value: &'v Value,
+        at: &mut Vec<PathKey>,
+        found: &mut Vec<(Vec<PathKey>, &'v Value)>,
+    ) {
+        let reference = (at.is_empty() && self.reference)
+            || (self.inside.iter()).any(|p| p.reference && p.matches(at));
+        if reference && !value.is_nil() {
+            found.push((at.clone(), value));
+        }
+        let mut visit = |key: PathKey, value: &'v Value| {
+            at.push(key);
+            self.find_references(value, at, found);
+            at.pop();
+        };
+        match value {
+            _ if self.inside.is_empty() => {}
+            Value::Array(items) => {
+                (items.iter().zip(0..)).for_each(|(v, i)| visit(PathKey::Index(i), v))
+            }
+            Value::Map(map) => (map.iter())
+                .filter_map(|(k, v)| Some((k.as_str()?, v)))
+                .for_each(|(k, v)| visit(PathKey::Key(k.into()), v)),
+            _ => {}
+        }
+    }
+
     pub fn choices(mut self, choices: impl IntoIterator<Item = impl Into<Value>>) -> Self {
         self.choices = Some(choices.into_iter().map(Into::into).collect());
         self
@@ -311,7 +355,18 @@ pub struct LabelRequest {
     #[serde(default)]
     pub entry: Option<EntryId>,
     pub key: String,
+    /// where in the key's value `value` is, if it's inside it (see [`KeySchema::inside`])
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub path: Vec<PathKey>,
     pub value: Value,
+}
+
+impl LabelRequest {
+    /// Whether it's about a value inside the key's, at a path `pattern` matches, written dotted
+    /// (`*.item`, see [`parse_pattern`]).
+    pub fn is_at(&self, pattern: &str) -> bool {
+        path_matches(&parse_pattern(pattern), &self.path)
+    }
 }
 
 /// What to call `value`, at `path` in the state (its keys, from the root): the name of what it

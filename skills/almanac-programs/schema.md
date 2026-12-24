@@ -95,6 +95,21 @@ state, cheaply. Names come from the current state, so give what's referred to id
 reused (a counter kept in the state, not list indexes, which shift when something is removed),
 or old entries end up named after something else.
 
+When the values are maps or lists with references inside, say where with `.inside()`, by paths
+from the value's root where `*` matches any key or index. `label()` is then asked about each, with
+`request.path` saying which it is and `request.value` being only the id:
+
+```rust
+KeySchema::new("shipments")
+    .inside(PathSchema::new("*.to.country").reference())
+    .inside(PathSchema::new("*.lines.*.product").reference())
+
+// in label()
+("order", "shipments") if request.is_at("*.lines.*.product") => …
+```
+
+Backups write these names next to the ids; apps only show those of whole values for now.
+
 ## Times
 
 `.date()` and `.datetime()` mark values that are times, in seconds since the unix epoch (as

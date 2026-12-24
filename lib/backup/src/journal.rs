@@ -26,15 +26,19 @@
 //!   happened says when: `written <time> #…`.
 //! - Values are JSON, or `msgpack:<base64>` where JSON would lose something. Names are as they
 //!   are, or JSON strings if they have spaces or could be taken for something else.
+//! - What a value refers to, as the ledger's schema names it now, comes after it in parentheses,
+//!   inside lists and maps too: `{"item": 3 (Olive oil), "n": 2}`. It's skipped when it's read.
 //! - It has all another peer needs to hold the ledger, which is checked when it's read as what
 //!   comes from peers is. Its state isn't there: it's built again from the entries.
 
 use almanac::{
-    Config, LedgerId, Lineage, ModuleHash, Modules, ReadTxn, SignedConfig, Store, Table,
+    Config, LedgerId, Lineage, ModuleHash, Modules, ReadTxn, SignedConfig, Store, Table, ViewError,
+    ViewSession,
 };
 use almanac_common::{
     entry::{Entry, EntryId, PeerPrefix, Signature, StoredEntry, from_hex, to_hex},
-    rmp_json::{json_value_to_rmp_value, rmp_value_to_json_value},
+    rmp_json::rmp_value_to_json_value,
+    schema::{LabelRequest, PathKey},
 };
 use almanac_node::{Ledger, Library};
 use anyhow::{Context, anyhow, bail, ensure};
@@ -50,13 +54,18 @@ const MSGPACK: &str = "msgpack:";
 /// the bits of an id after its seconds
 const REST_BITS: u32 = EntryId::COUNTER_BITS + EntryId::RANDOM_BITS;
 const BASE64_WIDTH: usize = 100;
+/// how many references the schema names in a call, which has a limit of fuel
+const LABELS_PER_CALL: usize = 256;
 
 type Key = [u8; 32];
+/// What the references in an entry are called, by the value they're in and where in it.
+type Labels = HashMap<(usize, Vec<PathKey>), String>;
 
 pub fn write_ledger<S: Store>(ledger: &Ledger<S>, out: &mut impl Write) -> anyhow::Result<()> {
     let env = ledger.env();
     let lineage = env.lineage().clone();
     let modules = ledger.modules();
+    let schema = env.schema_session();
     let db = env.shared_db();
     let txn = db.read()?;
     drop(env);
@@ -80,6 +89,16 @@ pub fn write_ledger<S: Store>(ledger: &Ledger<S>, out: &mut impl Write) -> anyho
     }
     entries.sort_by_cached_key(|e| (e.id, e.version_key()));
 
+    let mut labels = vec![Labels::new(); entries.len()];
+    let labelled = (schema.map_err(ViewError::from))
+        .and_then(|schema| schema.map_or(Ok(()), |mut s| label(&mut s, &entries, &mut labels)));
+    if let Err(err) = labelled {
+        eprintln!(
+            "{}: some references are left without names: {err}",
+            ledger.id
+        );
+    }
+
     writeln!(out, "{TITLE}")?;
     writeln!(out, "id    {}", ledger.id)?;
     writeln!(out, "name  {}", json(&config.name))?;
@@ -95,9 +114,12 @@ pub fn write_ledger<S: Store>(ledger: &Ledger<S>, out: &mut impl Write) -> anyho
 
     writeln!(out, "\n== entries")?;
     let names: HashMap<Key, String> = people.into_iter().collect();
+    let mut labels = labels.as_slice();
     for versions in entries.chunk_by(|a, b| a.id == b.id) {
+        let (theirs, rest) = labels.split_at(versions.len());
+        labels = rest;
         writeln!(out)?;
-        write_entry(versions, &names, out)?;
+        write_entry(versions, theirs, &names, out)?;
     }
 
     for source in &config.sources {
@@ -203,9 +225,47 @@ fn people(lineage: &Lineage, entries: &[Entry]) -> anyhow::Result<Vec<(Key, Stri
         .collect())
 }
 
+/// Asks the schema what the references in `entries` are called.
+fn label<S: Store>(
+    session: &mut ViewSession<S>,
+    entries: &[Entry],
+    labels: &mut [Labels],
+) -> Result<(), ViewError> {
+    let schema = session.schema()?;
+    let (mut places, mut requests) = (Vec::new(), Vec::new());
+    for (n, entry) in entries.iter().enumerate() {
+        for (i, (key, value)) in entry.values.iter().enumerate() {
+            let Some(about) = schema.key(&entry.kind, key) else {
+                continue;
+            };
+            for (path, value) in about.references(value) {
+                places.push((n, i));
+                requests.push(LabelRequest {
+                    kind: entry.kind.clone(),
+                    entry: Some(entry.id),
+                    key: key.clone(),
+                    path,
+                    value: value.clone(),
+                });
+            }
+        }
+    }
+    let calls = requests.chunks(LABELS_PER_CALL);
+    for (places, requests) in places.chunks(LABELS_PER_CALL).zip(calls) {
+        let named = session.labels(requests)?;
+        for (((n, i), request), name) in places.iter().zip(requests).zip(named) {
+            if let Some(name) = name {
+                labels[*n].insert((*i, request.path.clone()), name);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Writes an entry, by its versions, oldest first.
 fn write_entry(
     versions: &[Entry],
+    labels: &[Labels],
     names: &HashMap<Key, String>,
     out: &mut impl Write,
 ) -> anyhow::Result<()> {
@@ -228,9 +288,10 @@ fn write_entry(
             write!(out, "  written {}", stamp(first.version))?;
         }
         writeln!(out)?;
-        write_values(first, "  ", out)?;
+        write_values(first, &labels[0], "  ", out)?;
     }
-    for version in &versions[usize::from(!first.void)..] {
+    let edits = versions.iter().zip(labels).skip(usize::from(!first.void));
+    for (version, labels) in edits {
         let what = if version.void { "deleted" } else { "edited" };
         writeln!(
             out,
@@ -244,17 +305,23 @@ fn write_entry(
                 write!(out, "  until {}", time(until))?;
             }
             writeln!(out)?;
-            write_values(version, "    ", out)?;
+            write_values(version, labels, "    ", out)?;
         }
     }
     Ok(())
 }
 
-fn write_values(entry: &Entry, indent: &str, out: &mut impl Write) -> anyhow::Result<()> {
+fn write_values(
+    entry: &Entry,
+    labels: &Labels,
+    indent: &str,
+    out: &mut impl Write,
+) -> anyhow::Result<()> {
     let keys: Vec<String> = entry.values.iter().map(|(key, _)| word(key)).collect();
     let width = widest(keys.iter().map(String::as_str));
-    for (key, (_, value)) in keys.iter().zip(&entry.values) {
-        writeln!(out, "{indent}{key:width$}  {}", value_to_text(value))?;
+    for (i, (key, (_, value))) in keys.iter().zip(&entry.values).enumerate() {
+        let text = value_to_text(value, &|path| labels.get(&(i, path.to_vec())));
+        writeln!(out, "{indent}{key:width$}  {text}")?;
     }
     Ok(())
 }
@@ -302,34 +369,97 @@ fn encoded(value: &rmpv::Value) -> Vec<u8> {
     bytes
 }
 
-fn value_to_text(value: &rmpv::Value) -> String {
+/// `value`, with what `label` calls what's at each path in it.
+fn value_to_text<'a>(
+    value: &rmpv::Value,
+    label: &impl Fn(&[PathKey]) -> Option<&'a String>,
+) -> String {
     let bytes = encoded(value);
-    let text = rmp_value_to_json_value(value).to_string();
-    let same = text_to_value(&text).is_ok_and(|read| encoded(&read) == bytes);
-    match same && sorted(value) {
-        true => text,
-        false => format!("{MSGPACK}{}", BASE64_STANDARD.encode(bytes)),
+    let mut text = String::new();
+    push_json(value, label, &mut Vec::new(), &mut text);
+    if text_to_value(&text).is_ok_and(|read| encoded(&read) == bytes) {
+        return text;
     }
+    let mut text = format!("{MSGPACK}{}", BASE64_STANDARD.encode(bytes));
+    push_label(label(&[]), &mut text);
+    text
+}
+
+fn push_json<'a>(
+    value: &rmpv::Value,
+    label: &impl Fn(&[PathKey]) -> Option<&'a String>,
+    at: &mut Vec<PathKey>,
+    text: &mut String,
+) {
+    match value {
+        rmpv::Value::Array(items) => {
+            text.push('[');
+            for (i, item) in items.iter().enumerate() {
+                text.push_str(if i > 0 { ", " } else { "" });
+                at.push(PathKey::Index(i as u64));
+                push_json(item, label, at, text);
+                at.pop();
+            }
+            text.push(']');
+        }
+        rmpv::Value::Map(map) => {
+            text.push('{');
+            for (i, (key, item)) in map.iter().enumerate() {
+                text.push_str(if i > 0 { ", " } else { "" });
+                text.push_str(&rmp_value_to_json_value(key).to_string());
+                text.push_str(": ");
+                at.push(PathKey::Key(key.as_str().unwrap_or_default().to_string()));
+                push_json(item, label, at, text);
+                at.pop();
+            }
+            text.push('}');
+        }
+        _ => text.push_str(&rmp_value_to_json_value(value).to_string()),
+    }
+    push_label(label(at), text);
+}
+
+/// Adds a label, in one line and with its parentheses in pairs, so it's clear where it ends.
+fn push_label(label: Option<&String>, text: &mut String) {
+    let Some(label) = label else { return };
+    let mut label = label.replace(char::is_control, " ");
+    let open = label.chars().try_fold(0u32, |open, c| match c {
+        '(' => Some(open + 1),
+        ')' => open.checked_sub(1),
+        _ => Some(open),
+    });
+    if open != Some(0) {
+        label = label.replace('(', "[").replace(')', "]");
+    }
+    text.push_str(&format!(" ({})", label.trim()));
+}
+
+fn without_labels(text: &str) -> anyhow::Result<String> {
+    let mut kept = String::with_capacity(text.len());
+    let (mut quoted, mut escaped, mut open) = (false, false, 0);
+    for c in text.chars() {
+        match c {
+            '(' if !quoted => open += 1,
+            ')' if open > 0 => open -= 1,
+            _ if open > 0 => {}
+            _ => {
+                kept.push(c);
+                quoted ^= c == '"' && !escaped;
+                escaped = quoted && c == '\\' && !escaped;
+            }
+        }
+    }
+    ensure!(open == 0, "a label doesn't end");
+    Ok(kept)
 }
 
 fn text_to_value(text: &str) -> anyhow::Result<rmpv::Value> {
+    let text = without_labels(text)?;
     if let Some(base64) = text.strip_prefix(MSGPACK) {
-        let bytes = BASE64_STANDARD.decode(base64)?;
+        let bytes = BASE64_STANDARD.decode(base64.trim_end())?;
         return Ok(rmpv::decode::read_value(&mut bytes.as_slice())?);
     }
-    Ok(json_value_to_rmp_value(&serde_json::from_str(text)?))
-}
-
-/// Whether its maps are in the order of their keys, the only one every reader of JSON keeps.
-fn sorted(value: &rmpv::Value) -> bool {
-    match value {
-        rmpv::Value::Array(items) => items.iter().all(sorted),
-        rmpv::Value::Map(map) => {
-            map.windows(2).all(|w| w[0].0.as_str() < w[1].0.as_str())
-                && map.iter().all(|(_, v)| sorted(v))
-        }
-        _ => true,
-    }
+    Ok(serde_json::from_str(&text)?)
 }
 
 /// A ledger, as its text has it.
@@ -733,14 +863,106 @@ mod tests {
             (V::Binary(vec![0, 255]), false),
             (V::Ext(1, vec![2]), false),
             (map(&["a", "b"]), true),
-            (map(&["b", "a"]), false),
+            (map(&["b", "a"]), true),
             (V::Map(vec![(1.into(), 2.into())]), false),
             (deep, false),
         ] {
-            let text = value_to_text(&value);
-            assert_eq!(!text.starts_with(MSGPACK), plain, "{value}");
-            assert_eq!(encoded(&text_to_value(&text).unwrap()), encoded(&value));
+            for label in ["", "a (b) \"c", "a)\n(b", "((", "\\"].map(String::from) {
+                let text = value_to_text(&value, &|_| Some(&label));
+                assert_eq!(!text.starts_with(MSGPACK), plain, "{value}");
+                assert!(!text.contains('\n'));
+                assert_eq!(encoded(&text_to_value(&text).unwrap()), encoded(&value));
+            }
         }
+    }
+
+    #[test]
+    fn references_are_written_with_their_labels() {
+        let dirs = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let open = |dir: &Path| {
+            Library::<RedbStore>::open(dir, Author::from_secret([1; 32]))
+                .unwrap()
+                .0
+        };
+        let (library, other) = (open(dirs.0.path()), open(dirs.1.path()));
+        let schema = almanac_node::testing::schema("orders");
+        let hash = ModuleHash::of(&schema);
+        let ledger = library
+            .found_with(
+                "Orders",
+                "ana",
+                almanac_node::testing::state("orders"),
+                Modules::from([(hash, schema)]),
+                |c| c.schema = Some(hash),
+            )
+            .unwrap();
+
+        let map = |of: Vec<(&str, V)>| V::Map(of.into_iter().map(|(k, v)| (k.into(), v)).collect());
+        let line = |product: &str, n: u64| map(vec![("product", product.into()), ("n", n.into())]);
+        let shipments = V::Array(vec![
+            map(vec![
+                ("to", map(vec![("country", "br".into())])),
+                ("lines", V::Array(vec![line("oil", 2), line("salt", 1)])),
+            ]),
+            map(vec![
+                ("to", map(vec![("country", "pt".into())])),
+                ("lines", V::Array(vec![line("oil", 5)])),
+            ]),
+        ]);
+        let order = {
+            let mut env = ledger.env();
+            let mut add = |kind: &str, values: Vec<(&str, V)>| {
+                let values = values.into_iter().map(|(k, v)| (k.into(), v)).collect();
+                env.add(kind.into(), values, None).unwrap().id
+            };
+            let named = |id: &str, name: &str| vec![("id", id.into()), ("name", name.into())];
+            let of = |id, name, key, of: &str| [named(id, name), vec![(key, of.into())]].concat();
+            add("country", named("pt", "Portugal"));
+            add("country", named("br", "Brazil"));
+            add("supplier", of("alto", "Sitio Alto", "country", "pt"));
+            add("product", of("oil", "Oil", "supplier", "alto"));
+            add("product", of("salt", "Salt :)", "supplier", "alto"));
+            let order = add(
+                "order",
+                vec![("first", "oil".into()), ("shipments", shipments)],
+            );
+            // names are the ones things have now
+            add("product", of("oil", "Olive oil", "supplier", "alto"));
+            order
+        };
+
+        let mut text = Vec::new();
+        write_ledger(&ledger, &mut text).unwrap();
+        let text = String::from_utf8(text).unwrap();
+        for line in [
+            r#"  country  "pt" (Portugal)"#,
+            r#"  supplier  "alto" (Sitio Alto, from Portugal)"#,
+            r#"  first      "oil" (Olive oil (Sitio Alto, from Portugal))"#,
+            concat!(
+                r#"  shipments  [{"to": {"country": "br" (Brazil)}, "lines": ["#,
+                r#"{"product": "oil" (Olive oil (Sitio Alto, from Portugal)), "n": 2}, "#,
+                r#"{"product": "salt" (Salt :] [Sitio Alto, from Portugal]), "n": 1}]}, "#,
+                r#"{"to": {"country": "pt" (Portugal)}, "lines": ["#,
+                r#"{"product": "oil" (Olive oil (Sitio Alto, from Portugal)), "n": 5}]}]"#,
+            ),
+        ] {
+            assert!(text.lines().any(|l| l == line), "{line}\n\n{text}");
+        }
+
+        // what labels say doesn't matter: signatures wouldn't be valid if any were kept
+        let relabelled = text.replace("Olive oil (", "Lard (");
+        assert_ne!(relabelled, text);
+        let saved = read_ledger(&relabelled).unwrap();
+        assert_eq!(restore_ledger(&other, saved).unwrap(), 0);
+        let restored = other.get(&ledger.id).unwrap();
+        let ordered = |ledger: &Ledger<RedbStore>| {
+            let history = ledger.env().history(order).unwrap();
+            history.into_iter().map(|s| s.entry).collect::<Vec<_>>()
+        };
+        assert_eq!(ordered(&restored), ordered(&ledger));
+        let mut again = Vec::new();
+        write_ledger(&restored, &mut again).unwrap();
+        assert_eq!(text, String::from_utf8(again).unwrap());
     }
 
     #[test]

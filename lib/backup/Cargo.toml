@@ -16,7 +16,7 @@ almanac_llm = { path = "../llm" }
 almanac_node = { path = "../node" }
 reqwest = { version = "0.13", default-features = false }
 rmp-serde = { workspace = true }
-rmpv = { workspace = true }
+rmpv = { workspace = true, features = ["with-serde"] }
 rusty-s3 = { version = "0.12", default-features = false, features = ["rustcrypto", "xml"] }
 serde = { workspace = true }
 # floats have to be read back as they were: entries' signatures cover them
