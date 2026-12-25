@@ -201,6 +201,13 @@ pub struct KindForm {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Suggestion {
+    pub value: Value,
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct KeyForm {
     pub name: String,
     #[serde(default)]

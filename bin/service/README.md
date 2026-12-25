@@ -75,7 +75,9 @@ What a ledger's schema says shows in the dashboard: entries' forms with date inp
 and the entries and the state with times as dates and references by the names of what they refer
 to (what they are shows when they're hovered). `POST /api/<ledger>/labels`, with
 `{"entries": [LabelRequest…], "state": [StateLabelRequest…]}`, asks the schema to name references
-all at once, for any client.
+all at once, for any client. `POST /api/<ledger>/suggest`, with a `SuggestRequest`
+(`{"kind": …, "key": …, "values": [[key, value]…]}`), answers what it suggests for a value of an
+entry being made, which the form offers by their labels.
 
 ## What users pay for
 

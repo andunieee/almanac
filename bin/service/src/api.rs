@@ -17,7 +17,7 @@ use crate::{
 use almanac::Role;
 use almanac_common::{
     entry::EntryOutput,
-    schema::{EntrySchema, LabelRequest, StateLabelRequest},
+    schema::{EntrySchema, LabelRequest, StateLabelRequest, SuggestRequest, Suggestion},
 };
 use almanac_serve::{
     ApiError,
@@ -214,6 +214,29 @@ pub async fn form(
         })
         .await?;
     Ok(Json(schema))
+}
+
+/// What the ledger's schema suggests for a value of an entry being made: nothing if it has none.
+pub async fn suggest(
+    State(state): S,
+    Path(ledger): Path<String>,
+    method: Method,
+    headers: HeaderMap,
+    Json(request): Json<SuggestRequest>,
+) -> Result<Json<Vec<Suggestion>>, ApiError> {
+    caller(&state, &method, &headers)?.reaches(&state, &ledger, false)?;
+    let suggestions = state
+        .peer
+        .with_env(&ledger, move |env| {
+            let session = env
+                .schema_session()
+                .map_err(almanac_serve::ledgers::run_error)?;
+            Ok(session
+                .and_then(|mut session| session.suggest(&request).ok())
+                .unwrap_or_default())
+        })
+        .await?;
+    Ok(Json(suggestions))
 }
 
 #[derive(Default, Deserialize)]

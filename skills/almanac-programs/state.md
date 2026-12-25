@@ -32,6 +32,10 @@ An `Entry` has `kind: String`, `when() -> u64` (unix seconds, UTC), and values r
 `get_raw_value(name) -> Option<&rmpv::Value>`. Its `id` never changes and no other entry has it:
 `entry.id.to_string()` is 16 hex digits.
 
+What people type in the apps' own forms as digits comes as a number, even when it's text to you: a
+phone, a plate, a name like "208". Read those with
+`entry.get_string(k).or_else(|| entry.get_i64(k).map(|n| n.to_string()))`, or they get lost.
+
 Members add entries while offline, and those get to the others later but are applied by when they
 happened, before some that were already there. So what came first, second or third can change.
 

@@ -5,6 +5,7 @@ use crate::{Problem, api, encode, programs::Programs, shell::Shell, short, shown
 use leptos::{prelude::*, task::spawn_local};
 use leptos_router::hooks::{use_navigate, use_params_map, use_query_map};
 use serde_json::{Map, Value, json};
+use std::collections::HashMap;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
@@ -89,6 +90,25 @@ fn typed(text: &str) -> Value {
     }
 }
 
+/// Suggestions with what to show for each: its label, and its value too if others have that label.
+fn offered(suggestions: Vec<api::Suggestion>) -> Vec<(String, Value)> {
+    let mut times = HashMap::<String, u32>::new();
+    for label in suggestions.iter().filter_map(|s| s.label.clone()) {
+        *times.entry(label).or_default() += 1;
+    }
+    suggestions
+        .into_iter()
+        .map(|s| {
+            let text = match s.label {
+                Some(label) if times[&label] == 1 => label,
+                Some(label) => format!("{label} ({})", show(&s.value)),
+                None => show(&s.value),
+            };
+            (text, s.value)
+        })
+        .collect()
+}
+
 fn show(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
@@ -134,6 +154,38 @@ fn Entries(detail: api::LedgerDetail) -> impl IntoView {
     let at = RwSignal::new(String::new());
     let error = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);
+    // what's suggested for each key, once it's been asked
+    let suggested = RwSignal::new(HashMap::<String, Vec<(String, Value)>>::new());
+    let meant = move |key: &str, text: &str| {
+        suggested
+            .with_untracked(|s| {
+                let offered = s.get(key)?;
+                let (_, value) = offered.iter().find(|(shown, _)| shown == text.trim())?;
+                Some(value.clone())
+            })
+            .unwrap_or_else(|| typed(text))
+    };
+    let ask = {
+        let id = id.clone();
+        move |key: String| {
+            let kind = kind.get_untracked();
+            let so_far: Vec<(String, Value)> = values
+                .get_untracked()
+                .into_iter()
+                .filter(|(k, text)| *k != key && !k.is_empty() && !text.trim().is_empty())
+                .map(|(k, text)| (k.clone(), meant(&k, &text)))
+                .collect();
+            let url = format!("/api/{id}/suggest");
+            spawn_local(async move {
+                let body = json!({ "kind": kind, "key": key, "values": so_far });
+                if let Ok(found) = api::post::<Vec<api::Suggestion>>(&url, &body).await {
+                    suggested.update(|s| {
+                        s.insert(key, offered(found));
+                    });
+                }
+            });
+        }
+    };
 
     let schema = move || {
         form.get()
@@ -160,6 +212,7 @@ fn Entries(detail: api::LedgerDetail) -> impl IntoView {
                     .collect()
             })
             .unwrap_or_default();
+        suggested.set(HashMap::new());
         values.set(keys);
     });
 
@@ -185,7 +238,7 @@ fn Entries(detail: api::LedgerDetail) -> impl IntoView {
                             return;
                         }
                     },
-                    None => typed(&text),
+                    None => meant(key.trim(), &text),
                 };
                 data.insert(key.trim().to_string(), value);
             }
@@ -259,7 +312,17 @@ fn Entries(detail: api::LedgerDetail) -> impl IntoView {
                                 let kind = if time == "date" { "date" } else { "datetime-local" };
                                 view! { <input type=kind prop:value=value on:input=move |e| set(event_target_value(&e))/> }.into_any()
                             } else if choices.is_empty() {
-                                view! { <input prop:value=value on:input=move |e| set(event_target_value(&e))/> }.into_any()
+                                let list = format!("suggested-{n}");
+                                let (ask, asked, about) = (ask.clone(), key.clone(), key.clone());
+                                view! {
+                                    <input list=list.clone() autocomplete="off" prop:value=value
+                                        on:focus=move |_| ask(asked.clone())
+                                        on:input=move |e| set(event_target_value(&e))/>
+                                    <datalist id=list>
+                                        {move || suggested.with(|s| s.get(&about).cloned()).unwrap_or_default().into_iter()
+                                            .map(|(shown, _)| view! { <option value=shown></option> }).collect_view()}
+                                    </datalist>
+                                }.into_any()
                             } else {
                                 view! {
                                     <select on:change=move |e| set(event_target_value(&e))>

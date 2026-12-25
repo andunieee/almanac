@@ -138,6 +138,7 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/api/{ledger}/entries", get(api::entries))
         .route("/api/{ledger}/form", get(api::form))
         .route("/api/{ledger}/labels", post(api::labels))
+        .route("/api/{ledger}/suggest", post(api::suggest))
         .route("/api/usage", get(api::usage))
         // the dashboard's
         .route("/app/api/info", get(api::info))
