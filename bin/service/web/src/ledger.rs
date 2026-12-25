@@ -3,7 +3,7 @@
 
 use crate::{Problem, api, encode, programs::Programs, shell::Shell, short, shown, when};
 use leptos::{prelude::*, task::spawn_local};
-use leptos_router::hooks::{use_navigate, use_params_map};
+use leptos_router::hooks::{use_navigate, use_params_map, use_query_map};
 use serde_json::{Map, Value, json};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -27,7 +27,11 @@ pub fn Ledger() -> impl IntoView {
         let id = id.get();
         async move { api::get::<api::LedgerDetail>(&format!("/app/api/ledgers/{id}")).await }
     });
-    let tab = RwSignal::new(Tab::Entries);
+    let first = match use_query_map().read_untracked().get("tab").as_deref() {
+        Some("programs") => Tab::Programs,
+        _ => Tab::Entries,
+    };
+    let tab = RwSignal::new(first);
     let tab_button = move |which: Tab, label: &'static str| {
         view! {
             <button class:on=move || tab.get() == which on:click=move |_| tab.set(which)>{label}</button>

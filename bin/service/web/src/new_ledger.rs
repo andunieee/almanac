@@ -1,6 +1,6 @@
-//! A new ledger, and the state module it runs: a template, a copy of the one of another of the
-//! user's ledgers, or Rust they write. A model writes its programs with them once it's made, in
-//! its programs.
+//! A new ledger: what it's for, which the agent then writes its programs from; or the state module
+//! it runs: a template, a copy of the one of another of the
+//! user's ledgers, or Rust they write.
 
 use crate::{Problem, api, shell::Shell};
 use leptos::{prelude::*, task::spawn_local};
@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 #[derive(Clone, Copy, PartialEq)]
 enum From {
+    Agent,
     Template,
     Copy,
     Source,
@@ -24,6 +25,13 @@ pub fn NewLedger() -> impl IntoView {
     // the ledger whose state module to copy, or to start from
     let picked = RwSignal::new(String::new());
     let source = RwSignal::new(String::new());
+    let wanted = RwSignal::new(String::new());
+    let models = move || info.get().and_then(Result::ok).is_some_and(|i| i.models);
+    Effect::new(move |_| {
+        if models() {
+            from.set(From::Agent);
+        }
+    });
     let error = RwSignal::new(None::<String>);
     let note = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);
@@ -90,7 +98,16 @@ pub fn NewLedger() -> impl IntoView {
                 error.set(Some("Name it first.".into()));
                 return;
             }
+            let said = match from.get_untracked() {
+                From::Agent => Some(wanted.get_untracked()),
+                _ => None,
+            };
+            if said.as_ref().is_some_and(|s| s.trim().is_empty()) {
+                error.set(Some("Say what it's for.".into()));
+                return;
+            }
             let state_from = match from.get_untracked() {
+                From::Agent => json!({ "template": "counter" }),
                 From::Template => json!({ "template": template.get_untracked() }),
                 From::Copy => match picked_ledger() {
                     Some(p) => p,
@@ -107,7 +124,15 @@ pub fn NewLedger() -> impl IntoView {
                 let body = json!({ "name": name_now, "from": state_from });
                 match api::post::<api::Ledger>("/app/api/ledgers", &body).await {
                     Ok(ledger) => {
-                        navigate(&format!("/app/ledgers/{}", ledger.id), Default::default())
+                        let mut page = format!("/app/ledgers/{}", ledger.id);
+                        if let Some(said) = said {
+                            let chat =
+                                format!("{page}/programs/chat").replace("/app/", "/app/api/");
+                            // why it didn't start shows when it's asked again there
+                            let _ = api::post::<Value>(&chat, &json!({ "said": said })).await;
+                            page += "?tab=programs";
+                        }
+                        navigate(&page, Default::default())
                     }
                     Err(err) => error.set(Some(err)),
                 }
@@ -130,13 +155,23 @@ pub fn NewLedger() -> impl IntoView {
                     <input placeholder="Trip to Lisbon" prop:value=move || name.get() on:input=move |e| name.set(event_target_value(&e))/>
                 </label>
                 <fieldset>
-                    <legend>"The state module it runs"</legend>
+                    <legend>"What it does"</legend>
                     <nav class="tabs">
+                        {move || models().then(|| tab(From::Agent, "Describe it"))}
                         {tab(From::Template, "A template")}
                         {tab(From::Copy, "Copy one of my ledgers'")}
                         {tab(From::Source, "Write Rust")}
                     </nav>
                     {move || match from.get() {
+                        From::Agent => view! {
+                            <textarea rows="6"
+                                placeholder="I keep houseplants. I want to record when I water each one, and see which are due…"
+                                prop:value=move || wanted.get_untracked()
+                                on:input=move |e| wanted.set(event_target_value(&e))></textarea>
+                            <p class="muted small">"An agent writes its app from this: what's recorded, how it's entered \
+                                and what's shown. It takes some minutes; then you publish it, and ask for changes \
+                                whenever you like."</p>
+                        }.into_any(),
                         From::Template => view! {
                             <div class="cards pick">
                                 {templates().into_iter().map(|t| {
@@ -172,7 +207,6 @@ pub fn NewLedger() -> impl IntoView {
                 {move || note.get().map(|n| view! { <p class="success">{n}</p> })}
                 <Problem error=error/>
                 <button type="submit" disabled=move || busy.get()>"Make the ledger"</button>
-                <p class="muted small">"A model can write its programs with you once it's made, in its programs."</p>
             </form>
         </Shell>
     }

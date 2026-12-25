@@ -134,7 +134,7 @@ tfoot tr.due td { font-weight: 700; font-size: 1.05rem; border-top: 2px solid va
 .programs .editor { display: flex; flex-direction: column; gap: .75rem; }
 .programs .chat { display: flex; flex-direction: column; gap: .75rem; max-height: 80vh; overflow-y: auto; }
 .programs pre.error { white-space: pre-wrap; font-size: .8rem; }
-@media (max-width: 70rem) { .programs { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 70rem) { .programs { grid-template-columns: minmax(0, 1fr); } .programs .chat { order: -1; max-height: none; } }
 
 /* the agent at work */
 .steps { margin: 0; padding-left: 1.1rem; display: flex; flex-direction: column; gap: .3rem; font-size: .9rem; }

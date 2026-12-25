@@ -277,7 +277,7 @@ pub fn Programs(ledger: api::Ledger, reload: RwSignal<u32>) -> impl IntoView {
                     <p class="muted small">"This service doesn't lead the ledger: its leader publishes its programs."</p>
                 </Show>
                 {move || programs.with(|p| p.as_ref().and_then(|p| p.published.clone())).map(|done| match done {
-                    Ok(done) => view! { <p class="success">{done}</p> }.into_any(),
+                    Ok(done) => view! { <p class="success">{done}" To use it on a phone, see the Phone tab."</p> }.into_any(),
                     Err(why) => view! { <pre class="error">{why}</pre> }.into_any(),
                 })}
                 <Problem error=error/>
