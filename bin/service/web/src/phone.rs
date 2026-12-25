@@ -1,7 +1,8 @@
 //! A ledger on a phone: the Android app, and an invite for it to scan or paste.
 
-use crate::{Problem, api, copy};
+use crate::{Problem, api, copy, join::link};
 use leptos::{prelude::*, task::spawn_local};
+use leptos_router::hooks::use_query_map;
 use qrcode::{QrCode, render::svg};
 use serde_json::{Value, json};
 
@@ -20,7 +21,7 @@ pub fn Phone(ledger: api::Ledger) -> impl IntoView {
     let busy = RwSignal::new(false);
     let leads = ledger.leads;
     let url = StoredValue::new(format!("/api/{}/invite", ledger.id));
-    let make = move |_| {
+    let make = move || {
         error.set(None);
         busy.set(true);
         spawn_local(async move {
@@ -31,6 +32,10 @@ pub fn Phone(ledger: api::Ledger) -> impl IntoView {
             busy.set(false);
         });
     };
+    // it was just made, to be used on a phone
+    if leads && use_query_map().read_untracked().get("tab").as_deref() == Some("phone") {
+        make();
+    }
     view! {
         <section class="panel stack">
             <h2>"1. Get the app"</h2>
@@ -47,21 +52,25 @@ pub fn Phone(ledger: api::Ledger) -> impl IntoView {
         </section>
         <section class="panel stack">
             <h2>"2. Bring this ledger to it"</h2>
-            <p>"Make an invite, and in the app scan it, or copy it here and press Paste there. The phone \
-                becomes a member, and gets the ledger with its views. Each invite is used once."</p>
+            <p>"Scan the invite with the phone's camera, or in the app, or send its link to whoever it's for. \
+                The phone becomes a member, and gets the ledger with its views. Each invite is used once."</p>
             {(!leads).then(|| view! {
                 <p class="muted">"The service doesn't lead this ledger: ask who does for an invite."</p>
             })}
-            <button on:click=make disabled=move || busy.get() || !leads>
+            <button on:click=move |_| make() disabled=move || busy.get() || !leads>
                 {move || if invite.get().is_some() { "Make another" } else { "Make an invite" }}
             </button>
             <Problem error=error/>
             {move || invite.get().map(|made| {
+                let made = link(&made);
                 let copied = made.clone();
                 view! {
                     {code(&made).map(|svg| view! { <div class="qr" inner_html=svg></div> })}
-                    <p class="mono small">{made}</p>
-                    <button class="plain" on:click=move |_| copy(&copied)>"Copy the invite"</button>
+                    <p class="mono small">{made.clone()}</p>
+                    <p class="row">
+                        <button class="plain" on:click=move |_| copy(&copied)>"Copy the link"</button>
+                        <a class="button plain" rel="external" href=made>"I'm on the phone"</a>
+                    </p>
                 }
             })}
         </section>

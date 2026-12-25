@@ -30,6 +30,7 @@ pub fn Ledger() -> impl IntoView {
     });
     let first = match use_query_map().read_untracked().get("tab").as_deref() {
         Some("programs") => Tab::Programs,
+        Some("phone") => Tab::Phone,
         _ => Tab::Entries,
     };
     let tab = RwSignal::new(first);

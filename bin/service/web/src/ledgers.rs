@@ -2,9 +2,17 @@
 
 use crate::{api, dollars, shell::Shell, short};
 use leptos::prelude::*;
+use leptos_router::hooks::use_navigate;
 
 #[component]
 pub fn Ledgers() -> impl IntoView {
+    // back from signing in with Google, on the way to making a ledger from a setup
+    let navigate = use_navigate();
+    Effect::new(move |_| {
+        if crate::setup::remembered().is_some() {
+            navigate("/app/new", Default::default());
+        }
+    });
     let ledgers = LocalResource::new(|| api::get::<Vec<api::Ledger>>("/api/ledgers"));
     let bill = LocalResource::new(|| api::get::<api::Bill>("/app/api/usage"));
     view! {

@@ -116,6 +116,7 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/", get(web::page))
         .route("/login", get(web::page))
         .route("/signup", get(web::page))
+        .route("/join", get(web::page))
         .route("/app", get(web::page))
         .route(web::APK, get(web::apk))
         .route("/app/{*path}", get(web::app))

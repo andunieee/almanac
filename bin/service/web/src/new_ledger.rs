@@ -1,14 +1,15 @@
 //! A new ledger: what it's for, which the agent then writes its programs from; or the state module
 //! it runs: a template, a copy of the one of another of the
-//! user's ledgers, or Rust they write.
+//! user's ledgers, or Rust they write; or a setup another page sent them with.
 
-use crate::{Problem, api, shell::Shell};
+use crate::{Problem, api, setup, shell::Shell};
 use leptos::{prelude::*, task::spawn_local};
-use leptos_router::hooks::use_navigate;
+use leptos_router::hooks::{use_navigate, use_query_map};
 use serde_json::{Value, json};
 
 #[derive(Clone, Copy, PartialEq)]
 enum From {
+    Setup,
     Agent,
     Template,
     Copy,
@@ -26,9 +27,14 @@ pub fn NewLedger() -> impl IntoView {
     let picked = RwSignal::new(String::new());
     let source = RwSignal::new(String::new());
     let wanted = RwSignal::new(String::new());
+    // the address of the setup it's made from, and the setup
+    let address = use_query_map().read_untracked().get("setup").filter(|s| !s.is_empty());
+    let address = address.or_else(setup::remembered);
+    let sent = StoredValue::new(address.clone().unwrap_or_default());
+    let ready = RwSignal::new(None::<Value>);
     let models = move || info.get().and_then(Result::ok).is_some_and(|i| i.models);
     Effect::new(move |_| {
-        if models() {
+        if models() && from.get_untracked() != From::Setup {
             from.set(From::Agent);
         }
     });
@@ -36,6 +42,30 @@ pub fn NewLedger() -> impl IntoView {
     let note = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);
     let navigate = use_navigate();
+    if let Some(address) = address {
+        from.set(From::Setup);
+        setup::remember(&address);
+        spawn_local(async move {
+            if api::get::<api::User>("/app/api/me").await.is_err() {
+                return;
+            }
+            setup::forget();
+            let read = setup::read(address).await;
+            // they may have left the page meanwhile
+            let Some(named) = name.try_get_untracked() else {
+                return;
+            };
+            match read {
+                Ok(read) => {
+                    if named.is_empty() {
+                        name.set(read["name"].as_str().unwrap_or_default().to_string());
+                    }
+                    ready.set(Some(read));
+                }
+                Err(err) => error.set(Some(err)),
+            }
+        });
+    }
 
     let templates = move || {
         info.get()
@@ -106,7 +136,15 @@ pub fn NewLedger() -> impl IntoView {
                 error.set(Some("Say what it's for.".into()));
                 return;
             }
+            let of_setup = from.get_untracked() == From::Setup;
             let state_from = match from.get_untracked() {
+                From::Setup => match ready.get_untracked() {
+                    Some(setup) => json!({ "setup": setup }),
+                    None => {
+                        error.set(Some("The setup isn't here yet.".into()));
+                        return;
+                    }
+                },
                 From::Agent => json!({ "template": "counter" }),
                 From::Template => json!({ "template": template.get_untracked() }),
                 From::Copy => match picked_ledger() {
@@ -132,6 +170,9 @@ pub fn NewLedger() -> impl IntoView {
                             let _ = api::post::<Value>(&chat, &json!({ "said": said })).await;
                             page += "?tab=programs";
                         }
+                        if of_setup {
+                            page += "?tab=phone";
+                        }
                         navigate(&page, Default::default())
                     }
                     Err(err) => error.set(Some(err)),
@@ -154,7 +195,17 @@ pub fn NewLedger() -> impl IntoView {
                 <label>"Name"
                     <input placeholder="Trip to Lisbon" prop:value=move || name.get() on:input=move |e| name.set(event_target_value(&e))/>
                 </label>
-                <fieldset>
+                <Show when=move || from.get() == From::Setup>
+                    {move || ready.get().map(|read| view! { <setup::About setup=read address=sent.get_value()/> })}
+                    <p><button type="button" class="plain" on:click=move |_| {
+                        error.set(None);
+                        from.set(From::Template);
+                    }>"Start from something else"</button></p>
+                </Show>
+                <Show when=move || busy.get() && from.get() == From::Setup>
+                    <p class="muted">"Compiling its programs. The first time takes a minute."</p>
+                </Show>
+                <fieldset style:display=move || if from.get() == From::Setup { "none" } else { "" }>
                     <legend>"What it does"</legend>
                     <nav class="tabs">
                         {move || models().then(|| tab(From::Agent, "Describe it"))}
@@ -163,6 +214,7 @@ pub fn NewLedger() -> impl IntoView {
                         {tab(From::Source, "Write Rust")}
                     </nav>
                     {move || match from.get() {
+                        From::Setup => ().into_any(),
                         From::Agent => view! {
                             <textarea rows="6"
                                 placeholder="I keep houseplants. I want to record when I water each one, and see which are due…"

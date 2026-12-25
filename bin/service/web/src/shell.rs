@@ -12,7 +12,12 @@ pub fn Shell(children: Children) -> impl IntoView {
     let navigate = use_navigate();
     Effect::new(move |_| {
         if let Some(Err(_)) = me.get() {
-            navigate("/login", Default::default());
+            // who comes with a setup is likely new here
+            let page = match crate::setup::remembered() {
+                Some(_) => "/signup",
+                None => "/login",
+            };
+            navigate(page, Default::default());
         }
     });
     let location = use_location();

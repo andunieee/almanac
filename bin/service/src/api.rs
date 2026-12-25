@@ -25,6 +25,7 @@ use almanac_serve::{
         ConfigRequest, ConfigResponse, EntriesParams, EntryRequest, EntryResponse, LedgerOutput,
         ModuleResponse, ledger_output,
     },
+    write::setup::Setup,
 };
 use axum::{
     Json,
@@ -415,7 +416,15 @@ pub async fn template_source(Path(id): Path<String>) -> Result<String, ApiError>
 #[derive(Deserialize)]
 pub struct NewLedger {
     name: String,
-    from: From,
+    from: NewFrom,
+}
+
+/// What a ledger is made from: a state module, or a setup, with all of its programs.
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum NewFrom {
+    Setup { setup: Setup },
+    State(From),
 }
 
 /// Founds a ledger running a template, a copy of the state module of one of the user's ledgers,
@@ -428,7 +437,13 @@ pub async fn new_ledger(
 ) -> Result<Json<LedgerOutput>, ApiError> {
     let caller = dashboard(&state, &method, &headers)?;
     caller.may_spend(&state)?;
-    let made = modules::make(&state, &caller, request.from).await?;
+    let from = match request.from {
+        NewFrom::Setup { setup } => {
+            return found_from(&state, &caller, request.name, setup).await.map(Json);
+        }
+        NewFrom::State(from) => from,
+    };
+    let made = modules::make(&state, &caller, from).await?;
     let mut ledger = found_for(&state, &caller, request.name, made.wasm.clone()).await?;
     if let Some(source) = &made.source {
         modules::keep_source(&state, &caller, &made.wasm, source)?;
@@ -441,6 +456,30 @@ pub async fn new_ledger(
         ledger = ledger_output(&*state.peer.ledger(&ledger.id)?);
     }
     Ok(Json(ledger))
+}
+
+/// Founds a ledger for the user from a setup, compiling the programs that weren't before.
+async fn found_from(
+    state: &AppState,
+    caller: &Caller,
+    name: String,
+    setup: Setup,
+) -> Result<LedgerOutput, ApiError> {
+    caller.may_add()?;
+    setup.check().map_err(ApiError::bad_request)?;
+    let mut built = BTreeMap::new();
+    for (file, source) in &setup.files {
+        built.insert(file.clone(), modules::compiled(state, caller, source).await?);
+    }
+    let (library, me) = (state.peer.library.clone(), state.peer.name.clone());
+    let ledger = tokio::task::spawn_blocking(move || setup.found(&library, &me, &name, built))
+        .await
+        .map_err(ApiError::internal_anyhow)?
+        .map_err(ApiError::bad_request)?;
+    state.peer.changed();
+    let ledger = ledger_output(&ledger);
+    claim(state, caller.user.id, &ledger.id)?;
+    Ok(ledger)
 }
 
 #[derive(Serialize)]

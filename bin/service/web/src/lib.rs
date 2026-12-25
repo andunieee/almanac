@@ -13,6 +13,7 @@ mod account;
 mod api;
 mod backups;
 mod home;
+mod join;
 mod keys;
 mod landing;
 mod ledger;
@@ -20,6 +21,7 @@ mod ledgers;
 mod new_ledger;
 mod phone;
 mod programs;
+mod setup;
 mod shell;
 mod shown;
 mod usage;
@@ -39,6 +41,7 @@ fn App() -> impl IntoView {
                 <Route path=path!("/") view=landing::Landing/>
                 <Route path=path!("/login") view=account::SignIn/>
                 <Route path=path!("/signup") view=account::SignUp/>
+                <Route path=path!("/join") view=join::Join/>
                 <Route path=path!("/app") view=ledgers::Ledgers/>
                 <Route path=path!("/app/new") view=new_ledger::NewLedger/>
                 <Route path=path!("/app/ledgers/:id") view=ledger::Ledger/>

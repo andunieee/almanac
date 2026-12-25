@@ -50,7 +50,7 @@ pub fn SignIn() -> impl IntoView {
         spawn_local(async move {
             let body = json!({ "secret": secret.get_untracked() });
             match api::post::<api::User>("/app/api/login", &body).await {
-                Ok(_) => navigate("/app", Default::default()),
+                Ok(_) => navigate(crate::setup::or_else("/app"), Default::default()),
                 Err(err) => error.set(Some(err)),
             }
             busy.set(false);

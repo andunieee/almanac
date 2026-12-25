@@ -55,6 +55,16 @@ Compiling users' programs takes, besides it, the SDK (`target/wasm-sdk`), the ve
 it with its `wasm32-unknown-unknown` target (`RUSTC`), a glibc no older than the one the SDK was built
 with, and Linux 6.7 or newer, for the sandbox `rustc` runs in.
 
+## Setups
+
+`/app/new?setup=<address>` makes a ledger from a setup (see [The admin app](../../README.md#the-admin-app)):
+other sites link to it. The browser reads the setup, so it's served with
+`Access-Control-Allow-Origin: *`, and remembers its address while its user makes an account. The new
+ledger opens on its **Phone** tab, with an invite made.
+
+An invite there is a link, `<public url>/join#alm…`, which a phone's camera reads: its page has the
+app, and opens the invite in it (`almanac://join/alm…`), where the user confirms joining.
+
 ## Taking ledgers elsewhere
 
 The service is where ledgers start, not where they have to stay. A ledger's **Take it home**
