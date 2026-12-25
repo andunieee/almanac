@@ -579,3 +579,53 @@ async fn users_sign_in_with_their_secret_or_google() {
     let (_, me) = service.call(&bo_again, "GET", "/app/api/me", None).await;
     assert_eq!(me["id"], bo_id);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn users_back_up_in_their_own_buckets() {
+    let (bucket, objects) = almanac_backup::testing::bucket().await;
+    let form = json!({
+        "bucket": bucket.bucket, "url": bucket.endpoint, "key_id": "id", "secret": "hush",
+    });
+    let Some(strict) = service() else {
+        return;
+    };
+    let (ana, _) = strict.sign_up().await;
+    let (status, why) = strict
+        .call(&ana, "PUT", "/app/api/bucket", Some(form.clone()))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{why}");
+
+    let service = service_with(json!({"buckets_anywhere": true})).unwrap();
+    let (ana, _) = service.sign_up().await;
+    let (bo, _) = service.sign_up().await;
+    let mut ids = Vec::new();
+    for who in [&ana, &bo] {
+        let request = json!({"name": "Trip", "from": {"template": "counter"}});
+        let (status, ledger) = service
+            .call(who, "POST", "/app/api/ledgers", Some(request))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{ledger}");
+        ids.push(ledger["id"].as_str().unwrap().to_string());
+    }
+    let (status, set) = service
+        .call(&ana, "PUT", "/app/api/bucket", Some(form))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{set}");
+    let mut now = set;
+    while now["busy"] == true {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        now = service.call(&ana, "GET", "/app/api/bucket", None).await.1;
+    }
+    assert_eq!(now["error"], Value::Null);
+    assert!(now["last"].is_u64() && !now.to_string().contains("hush"));
+    let has = |id: &str| objects.lock().unwrap().keys().any(|key| key.contains(id));
+    assert!(has(&ids[0]) && !has(&ids[1]));
+
+    let (_, theirs) = service.call(&bo, "GET", "/app/api/bucket", None).await;
+    assert_eq!(
+        (&theirs["on"], &theirs["key_id"]),
+        (&json!(false), &json!(""))
+    );
+    let (_, gone) = service.call(&ana, "DELETE", "/app/api/bucket", None).await;
+    assert_eq!(gone["on"], false);
+}

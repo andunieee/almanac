@@ -16,6 +16,7 @@
 
 mod bucket;
 pub mod journal;
+mod public;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod text;
@@ -36,6 +37,8 @@ use std::{
 };
 use text::Line;
 
+/// the most a text may be, unpacked
+const MAX_TEXT: u64 = 1 << 30;
 const NODE: &str = "node";
 const LEDGERS: &str = "ledgers/";
 const MODULES: &str = "modules";
@@ -66,6 +69,9 @@ pub struct Config {
     /// how many days' backups of each thing are kept
     #[serde(default = "default_keep")]
     pub keep: usize,
+    /// it's a stranger's: only reached over https, at a public address, and not read without end
+    #[serde(skip)]
+    pub strangers: bool,
 }
 
 fn default_region() -> String {
@@ -95,6 +101,7 @@ impl Default for Config {
             prefix: default_prefix(),
             every: default_every(),
             keep: default_keep(),
+            strangers: false,
         }
     }
 }
@@ -272,10 +279,8 @@ impl Backups {
         }
         let first_today = !there.contains(&self.key_today(&place));
         let new = self.put(&place, packed, kept).await?;
-        println!(
-            "  {sent} of its {} files of entries",
-            journal.parts().count()
-        );
+        let all = journal.parts().count();
+        println!("  {sent} of its {all} files of entries");
         if first_today {
             self.sweep(&folder, &there, &journal).await?;
         }
@@ -408,7 +413,10 @@ fn part_key(folder: &str, of: &str, name: &str) -> String {
 async fn text_of(bucket: &Bucket, key: &str) -> anyhow::Result<String> {
     let packed = bucket.get(key).await?;
     let mut text = String::new();
-    (GzDecoder::new(&packed[..]).read_to_string(&mut text)).with_context(|| key.to_string())?;
+    (GzDecoder::new(&packed[..]).take(MAX_TEXT))
+        .read_to_string(&mut text)
+        .with_context(|| key.to_string())?;
+    ensure!((text.len() as u64) < MAX_TEXT, "{key} is too big");
     Ok(text)
 }
 

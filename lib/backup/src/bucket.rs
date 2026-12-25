@@ -1,6 +1,6 @@
 //! A bucket of an S3-compatible service.
 
-use crate::Config;
+use crate::{Config, public};
 use anyhow::{Context, bail, ensure};
 use reqwest::{RequestBuilder, StatusCode};
 use rusty_s3::{Credentials, S3Action, UrlStyle, actions::ListObjectsV2};
@@ -9,11 +9,15 @@ use std::time::Duration;
 /// How long a request may take, and its signature is valid for.
 const TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const TRIES: u32 = 4;
+/// The most a stranger's bucket may answer with, and the pages its lists may have.
+const MAX_ANSWER: usize = 64 * 1024 * 1024;
+const MAX_PAGES: usize = 1000;
 
 pub struct Bucket {
     http: reqwest::Client,
     bucket: rusty_s3::Bucket,
     credentials: Credentials,
+    strangers: bool,
 }
 
 impl Bucket {
@@ -23,14 +27,22 @@ impl Bucket {
             endpoint => endpoint.to_string(),
         };
         let url = endpoint.parse().with_context(|| endpoint.clone())?;
+        let mut http = almanac_llm::http_builder("almanac-backup")
+            .connect_timeout(Duration::from_secs(20))
+            .timeout(TIMEOUT);
+        if config.strangers {
+            public::check(&url)?;
+            http = http
+                .dns_resolver(public::Resolver)
+                .redirect(reqwest::redirect::Policy::none())
+                .no_proxy();
+        }
         let (name, region) = (config.bucket.clone(), config.region.clone());
         let bucket = rusty_s3::Bucket::new(url, UrlStyle::Path, name, region)
             .with_context(|| endpoint.clone())?;
         Ok(Bucket {
-            http: almanac_llm::http_builder("almanac-backup")
-                .connect_timeout(Duration::from_secs(20))
-                .timeout(TIMEOUT)
-                .build()?,
+            http: http.build()?,
+            strangers: config.strangers,
             bucket,
             credentials: Credentials::new(config.key_id.clone(), config.secret.clone()),
         })
@@ -39,7 +51,7 @@ impl Bucket {
     pub async fn put(&self, key: &str, body: Vec<u8>) -> anyhow::Result<()> {
         let action = self.bucket.put_object(Some(&self.credentials), key);
         let request = || self.http.put(action.sign(TIMEOUT)).body(body.clone());
-        send(request)
+        self.send(request)
             .await
             .with_context(|| format!("putting {key}"))?;
         Ok(())
@@ -48,7 +60,7 @@ impl Bucket {
     pub async fn get(&self, key: &str) -> anyhow::Result<Vec<u8>> {
         let action = self.bucket.get_object(Some(&self.credentials), key);
         let request = || self.http.get(action.sign(TIMEOUT));
-        send(request)
+        self.send(request)
             .await
             .with_context(|| format!("getting {key}"))
     }
@@ -56,7 +68,7 @@ impl Bucket {
     pub async fn delete(&self, key: &str) -> anyhow::Result<()> {
         let action = self.bucket.delete_object(Some(&self.credentials), key);
         let request = || self.http.delete(action.sign(TIMEOUT));
-        send(request)
+        self.send(request)
             .await
             .with_context(|| format!("deleting {key}"))?;
         Ok(())
@@ -66,14 +78,21 @@ impl Bucket {
     pub async fn list(&self, prefix: &str) -> anyhow::Result<Vec<String>> {
         let mut keys = Vec::new();
         let mut token: Option<String> = None;
+        let mut pages = 0;
         loop {
+            pages += 1;
+            ensure!(
+                !self.strangers || pages <= MAX_PAGES,
+                "there's too much in {prefix}"
+            );
             let mut action = self.bucket.list_objects_v2(Some(&self.credentials));
             action.with_prefix(prefix);
             if let Some(token) = &token {
                 action.with_continuation_token(token.clone());
             }
             let request = || self.http.get(action.sign(TIMEOUT));
-            let listed = send(request)
+            let listed = self
+                .send(request)
                 .await
                 .with_context(|| format!("listing {prefix}"))?;
             let listed = ListObjectsV2::parse_response(std::str::from_utf8(&listed)?)?;
@@ -90,28 +109,36 @@ impl Bucket {
             }
         }
     }
-}
 
-/// Sends a request, a few times if the service is busy or can't be reached.
-async fn send(request: impl Fn() -> RequestBuilder) -> anyhow::Result<Vec<u8>> {
-    let mut tries = 0;
-    loop {
-        // without its address, which is signed
-        let failed = match answer(request()).await.map_err(|e| e.without_url()) {
-            Ok((status, body)) if status.is_success() => return Ok(body),
-            Ok((status, body)) => {
-                let why = message(&body);
-                let busy = status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS;
-                ensure!(busy, "{status}: {why}");
-                format!("{status}: {why}")
-            }
-            Err(err) => format!("{:#}", anyhow::Error::from(err)),
+    /// Sends a request, a few times if the service is busy or can't be reached.
+    async fn send(&self, request: impl Fn() -> RequestBuilder) -> anyhow::Result<Vec<u8>> {
+        let most = if self.strangers {
+            MAX_ANSWER
+        } else {
+            usize::MAX
         };
-        tries += 1;
-        if tries == TRIES {
-            bail!("{failed}");
+        let mut tries = 0;
+        loop {
+            // without its address, which is signed
+            let failed = match answer(request(), most).await.map_err(|e| e.without_url()) {
+                Ok((status, body)) if status.is_success() => {
+                    ensure!(body.len() < most, "the answer is too big");
+                    return Ok(body);
+                }
+                Ok((status, body)) => {
+                    let why = message(&body);
+                    let busy = status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS;
+                    ensure!(busy, "{status}: {why}");
+                    format!("{status}: {why}")
+                }
+                Err(err) => format!("{:#}", anyhow::Error::from(err)),
+            };
+            tries += 1;
+            if tries == TRIES {
+                bail!("{failed}");
+            }
+            tokio::time::sleep(Duration::from_secs(1 << tries)).await;
         }
-        tokio::time::sleep(Duration::from_secs(1 << tries)).await;
     }
 }
 
@@ -123,7 +150,14 @@ fn message(body: &[u8]) -> String {
         .unwrap_or_else(|| body.chars().take(200).collect())
 }
 
-async fn answer(request: RequestBuilder) -> reqwest::Result<(StatusCode, Vec<u8>)> {
-    let response = request.send().await?;
-    Ok((response.status(), response.bytes().await?.to_vec()))
+/// Its status, and what it has, up to `most` bytes.
+async fn answer(request: RequestBuilder, most: usize) -> reqwest::Result<(StatusCode, Vec<u8>)> {
+    let mut response = request.send().await?;
+    let mut body = Vec::new();
+    while body.len() < most
+        && let Some(chunk) = response.chunk().await?
+    {
+        body.extend_from_slice(&chunk[..chunk.len().min(most - body.len())]);
+    }
+    Ok((response.status(), body))
 }

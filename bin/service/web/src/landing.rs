@@ -40,6 +40,9 @@ pub fn Landing() -> impl IntoView {
                 <p class="actions">
                     <a class="button big" href="/signup">"Start building"</a>
                     <a class="button big plain" href="#uses">"See what people build"</a>
+                    {move || info().and_then(|i| i.apk).map(|apk| view! {
+                        <a class="button big plain" rel="external" href=apk download="almanac.apk">"Get the Android app"</a>
+                    })}
                 </p>
             </section>
 

@@ -11,6 +11,7 @@ enum Tab {
     Programs,
     Entries,
     State,
+    Phone,
     Settings,
     Home,
     Api,
@@ -52,6 +53,7 @@ pub fn Ledger() -> impl IntoView {
                             {tab_button(Tab::Entries, "Entries")}
                             {tab_button(Tab::State, "State")}
                             {tab_button(Tab::Programs, "Programs")}
+                            {tab_button(Tab::Phone, "Phone")}
                             {tab_button(Tab::Settings, "Settings")}
                             {tab_button(Tab::Home, "Take it home")}
                             {tab_button(Tab::Api, "API")}
@@ -60,6 +62,7 @@ pub fn Ledger() -> impl IntoView {
                             Tab::Entries => view! { <Entries detail=detail.get_value()/> }.into_any(),
                             Tab::State => view! { <State ledger=detail.with_value(|d| d.ledger.clone())/> }.into_any(),
                             Tab::Programs => view! { <Programs ledger=detail.with_value(|d| d.ledger.clone()) reload=reload/> }.into_any(),
+                            Tab::Phone => view! { <crate::phone::Phone ledger=detail.with_value(|d| d.ledger.clone())/> }.into_any(),
                             Tab::Settings => view! { <Settings ledger=detail.with_value(|d| d.ledger.clone()) reload=reload/> }.into_any(),
                             Tab::Home => view! { <crate::home::Home ledger=detail.with_value(|d| d.ledger.clone()) reload=reload/> }.into_any(),
                             Tab::Api => view! { <Api detail=detail.get_value()/> }.into_any(),

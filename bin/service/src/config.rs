@@ -69,6 +69,13 @@ pub struct Config {
     #[serde(default)]
     pub fetch_allow: String,
 
+    /// let users' buckets be at any address, http ones and this machine's network too (a MinIO)
+    #[serde(default)]
+    pub buckets_anywhere: bool,
+    /// the Android app, to be downloaded from its pages
+    #[serde(default)]
+    pub apk: Option<PathBuf>,
+
     /// what it charges: `ALMANAC_SERVICE_PRICE_<name>` (see [`Prices`])
     #[serde(skip, default)]
     pub prices: Prices,

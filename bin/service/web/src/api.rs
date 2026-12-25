@@ -88,6 +88,9 @@ pub struct Info {
     pub open_signup: bool,
     /// whether one may sign in with Google
     pub google: bool,
+    /// where the Android app is downloaded from
+    #[serde(default)]
+    pub apk: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -272,6 +275,21 @@ pub struct ApiKey {
     pub ledgers: Option<Vec<String>>,
     pub write: bool,
     pub created: u64,
+}
+
+/// The user's own bucket, and how backing up there is going.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Bucket {
+    /// there's one set
+    pub on: bool,
+    pub bucket: String,
+    pub url: String,
+    pub region: String,
+    pub key_id: String,
+    pub node: String,
+    pub busy: bool,
+    pub last: Option<u64>,
+    pub error: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]

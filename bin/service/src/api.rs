@@ -14,13 +14,6 @@ use crate::{
     state::AppState,
     views,
 };
-use axum::{
-    Json,
-    body::Bytes,
-    extract::{Path, Query, State},
-    http::{HeaderMap, Method, header},
-    response::{IntoResponse, Response},
-};
 use almanac::Role;
 use almanac_common::{
     entry::EntryOutput,
@@ -32,6 +25,13 @@ use almanac_serve::{
         ConfigRequest, ConfigResponse, EntriesParams, EntryRequest, EntryResponse, LedgerOutput,
         ModuleResponse, ledger_output,
     },
+};
+use axum::{
+    Json,
+    body::Bytes,
+    extract::{Path, Query, State},
+    http::{HeaderMap, Method, header},
+    response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -368,11 +368,16 @@ pub async fn info(State(state): S) -> Json<Value> {
         "models": state.config.provider().is_some(),
         "open_signup": state.config.open_signup,
         "google": state.config.google_client_id.is_some(),
+        "apk": state.config.apk.is_some().then_some(crate::web::APK),
     }))
 }
 
 /// The caller, signed in to the dashboard.
-fn dashboard(state: &AppState, method: &Method, headers: &HeaderMap) -> Result<Caller, ApiError> {
+pub fn dashboard(
+    state: &AppState,
+    method: &Method,
+    headers: &HeaderMap,
+) -> Result<Caller, ApiError> {
     let caller = caller(state, method, headers)?;
     caller.signed_in()?;
     Ok(caller)
@@ -799,9 +804,7 @@ pub async fn usage(
 ) -> Result<Json<Value>, ApiError> {
     let caller = caller(&state, &method, &headers)?;
     let user = caller.user.id;
-    let month = query
-        .month
-        .unwrap_or_else(|| month_of(almanac::now_secs()));
+    let month = query.month.unwrap_or_else(|| month_of(almanac::now_secs()));
     let usage = state.db.usage(user, &month).map_err(internal)?;
     let invoice = state.config.prices.invoice(&month, &usage);
     let by_ledger: BTreeMap<String, Value> = state

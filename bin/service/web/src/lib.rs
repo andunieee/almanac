@@ -11,12 +11,14 @@ use wasm_bindgen::prelude::wasm_bindgen;
 
 mod account;
 mod api;
+mod backups;
 mod home;
 mod keys;
 mod landing;
 mod ledger;
 mod ledgers;
 mod new_ledger;
+mod phone;
 mod programs;
 mod shell;
 mod shown;
@@ -42,6 +44,7 @@ fn App() -> impl IntoView {
                 <Route path=path!("/app/ledgers/:id") view=ledger::Ledger/>
                 <Route path=path!("/app/views") view=views::Views/>
                 <Route path=path!("/app/keys") view=keys::Keys/>
+                <Route path=path!("/app/backups") view=backups::Backups/>
                 <Route path=path!("/app/usage") view=usage::Usage/>
                 <Route path=path!("/app/account") view=account::Account/>
             </Routes>

@@ -28,15 +28,32 @@ just run-service   # on http://127.0.0.1:7400, with its data in ./data
 It's set up with environment variables (see `src/config.rs`): `ALMANAC_SERVICE_HOST`, `_PORT`,
 `_DATA_DIR`, `_PUBLIC_URL`, `_SDK`, `_OPEN_SIGNUP` and `_INVITES`. A model writes ledgers' programs
 with their users once one is set up: `ALMANAC_SERVICE_LLM_PROVIDER` (`anthropic`, `openai`…), `_LLM_API_KEY`
-and `_LLM_MODEL`. It reads how to from the skill in `skills/almanac-programs`, on GitHub, and
-it may read only that on the web, with GET, besides the addresses `ALMANAC_SERVICE_FETCH_ALLOW`
+and `_LLM_MODEL`. It reads how to from the skill in `skills/almanac-programs`, which the service is
+built with, and it may read nothing else on the web, but, with GET, the addresses `ALMANAC_SERVICE_FETCH_ALLOW`
 names (comma-separated, each with what's under it: `https://docs.example.com/api/`).
+
+`ALMANAC_SERVICE_APK` names the Android app (what `just build-android` makes), which its pages then
+offer to download, at `/almanac.apk`. A ledger's **Phone** tab has it, with invites to scan or paste.
 
 An account is a secret, which its user signs in with and which only its hash is kept of. They
 may sign in with Google too, once `ALMANAC_SERVICE_GOOGLE_CLIENT_ID` and
 `_GOOGLE_CLIENT_SECRET` name an OAuth client (a web application in a Google Cloud project, whose
 redirect URI is `<public url>/app/auth/google/callback`): the first time makes an account, and a
 signed-in user may link one to theirs.
+
+### On a server
+
+`deploy/` has a systemd unit, a Caddyfile and the variables. The binary is static:
+
+```sh
+just service-web wasm-sdk
+CC_x86_64_unknown_linux_musl=musl-gcc \
+  cargo build --release -p almanac_service --target x86_64-unknown-linux-musl
+```
+
+Compiling users' programs takes, besides it, the SDK (`target/wasm-sdk`), the very `rustc` that built
+it with its `wasm32-unknown-unknown` target (`RUSTC`), a glibc no older than the one the SDK was built
+with, and Linux 6.7 or newer, for the sandbox `rustc` runs in.
 
 ## Taking ledgers elsewhere
 
@@ -77,11 +94,25 @@ Reading their ledgers stays free.
 
 ## Backups
 
+### In users' own buckets
+
+A user may say, in **Backups**, where a bucket of theirs is (its address, and an API key's id and
+secret): their ledgers are backed up there every hour if they changed, and when they ask, [as `alm
+backup` does](../../README.md#backups), for nothing. `alm restore --node <the service's key>` brings one
+back on a computer of theirs. The key's secret is kept in `service.db`, as it is, and in the service's
+own backups; the dashboard never shows it again.
+
+Only https addresses with a public name are reached, and never this machine's network, unless
+`ALMANAC_SERVICE_BUCKETS_ANYWHERE` is `true` (for a MinIO beside it).
+
+### In the service's
+
+
 With `ALMANAC_SERVICE_BACKUP_BUCKET`, `_BACKUP_KEY_ID` and `_BACKUP_SECRET` (and `_BACKUP_ENDPOINT`,
 `_BACKUP_REGION`, `_BACKUP_EVERY`, `_BACKUP_KEEP`, `_BACKUP_PREFIX`), every user's ledgers are backed
 up as text in a bucket of Amazon S3, Backblaze B2 or the like, [as `alm backup`
 does](../../README.md#backups), every `_BACKUP_EVERY` seconds (3600). `node/<date>.jsonl.gz` has the accounts, with their API keys (hashed),
-which ledgers are whose, sources, views and usage, and the programs being written; not the
+which ledgers are whose, sources, views, usage and buckets, and the programs being written; not the
 sessions: users sign in again after a restore. `iroh.key` isn't there: **copy it once somewhere
 safe**, as the service leads its users' ledgers with it.
 

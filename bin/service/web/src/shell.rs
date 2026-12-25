@@ -39,6 +39,7 @@ pub fn Shell(children: Children) -> impl IntoView {
                 <a href="/app" class:on=move || here("/app")>"Ledgers"</a>
                 <a href="/app/views" class:on=move || here("/app/views")>"Views"</a>
                 <a href="/app/keys" class:on=move || here("/app/keys")>"API keys"</a>
+                <a href="/app/backups" class:on=move || here("/app/backups")>"Backups"</a>
                 <a href="/app/usage" class:on=move || here("/app/usage")>"Usage"</a>
                 <a href="/app/account" class:on=move || here("/app/account")>"Account"</a>
                 <span class="who">{move || me.get().and_then(Result::ok).and_then(|u| u.google)}</span>

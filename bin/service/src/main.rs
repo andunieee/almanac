@@ -5,20 +5,21 @@
 //! their own keys. They pay for what their state modules and views burn, what their ledgers keep,
 //! and what models write for them (see `billing`), up to a limit they set.
 
+use almanac::MdbxStore;
+use almanac_node::{Library, net};
+use almanac_serve::{ledgers::Peer, llm::Client, reports::Reports as Views, write::fetch::Fetch};
 use axum::{
     Router,
     extract::DefaultBodyLimit,
     routing::{get, post, put},
 };
-use almanac::MdbxStore;
-use almanac_node::{Library, net};
-use almanac_serve::{ledgers::Peer, llm::Client, reports::Reports as Views, write::fetch::Fetch};
 use std::{net::SocketAddr, sync::Arc};
 
 mod api;
 mod auth;
 mod backup;
 mod billing;
+mod buckets;
 mod config;
 mod db;
 mod google;
@@ -49,6 +50,7 @@ async fn main() -> anyhow::Result<()> {
     let state = start(config)?;
     meter::spawn(state.clone());
     backup::spawn(&state)?;
+    buckets::spawn(state.clone());
     if state.config.provider().is_none() {
         println!(
             "no model set up (ALMANAC_SERVICE_LLM_PROVIDER): models won't write state modules or views"
@@ -96,6 +98,7 @@ fn start(config: config::Config) -> anyhow::Result<Arc<AppState>> {
         fetch: Fetch::new("almanac-service", config.reach()?),
         http: google::http_client(),
         programs: programs::Programs::new(data_dir.join("drafts")),
+        buckets: buckets::Buckets::default(),
         modules_dir,
         config,
     });
@@ -114,6 +117,7 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/login", get(web::page))
         .route("/signup", get(web::page))
         .route("/app", get(web::page))
+        .route(web::APK, get(web::apk))
         .route("/app/{*path}", get(web::app))
         // the ledger API
         .route(
@@ -181,6 +185,11 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/app/api/views/{id}/link", post(api::new_link))
         .route("/app/api/keys", get(api::list_keys).post(api::new_key))
         .route("/app/api/keys/{id}", axum::routing::delete(api::remove_key))
+        .route(
+            "/app/api/bucket",
+            get(buckets::show).put(buckets::set).delete(buckets::forget),
+        )
+        .route("/app/api/bucket/now", post(buckets::now))
         .route("/app/api/usage", get(api::usage))
         .route("/app/api/limit", put(api::set_limit))
         .layer(DefaultBodyLimit::max(MAX_JSON))

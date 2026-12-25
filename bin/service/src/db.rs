@@ -6,6 +6,7 @@
 //! they're given, once.
 
 use crate::billing::{Metric, month_of};
+use almanac_backup::Config as Bucket;
 use rusqlite::{
     Connection, OptionalExtension, params, params_from_iter,
     types::{Value, ValueRef},
@@ -24,7 +25,9 @@ pub type UserId = i64;
 pub type Row = serde_json::Map<String, serde_json::Value>;
 
 /// The tables backups have, each after those it refers to.
-const BACKED_UP: &[&str] = &["users", "api_keys", "ledgers", "sources", "views", "usage"];
+const BACKED_UP: &[&str] = &[
+    "users", "api_keys", "ledgers", "sources", "views", "usage", "buckets",
+];
 
 pub struct Db {
     conn: Mutex<Connection>,
@@ -155,6 +158,11 @@ impl Db {
                  metric TEXT NOT NULL,
                  amount INTEGER NOT NULL,
                  PRIMARY KEY (user_id, month, ledger, metric)
+             );
+             -- where users have their ledgers backed up, with the key to it
+             CREATE TABLE IF NOT EXISTS buckets (
+                 user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                 json TEXT NOT NULL
              );",
         )?;
         Ok(Db {
@@ -621,6 +629,40 @@ impl Db {
             "DELETE FROM views WHERE user_id = ? AND id = ?",
             params![user, id],
         )? > 0)
+    }
+
+    // buckets
+
+    pub fn set_bucket(&self, user: UserId, bucket: Option<&Bucket>) -> anyhow::Result<()> {
+        let conn = self.conn();
+        match bucket {
+            Some(bucket) => conn.execute(
+                "INSERT OR REPLACE INTO buckets (user_id, json) VALUES (?, ?)",
+                params![user, serde_json::to_string(bucket)?],
+            )?,
+            None => conn.execute("DELETE FROM buckets WHERE user_id = ?", [user])?,
+        };
+        Ok(())
+    }
+
+    pub fn bucket(&self, user: UserId) -> anyhow::Result<Option<Bucket>> {
+        let json: Option<String> = self
+            .conn()
+            .query_row("SELECT json FROM buckets WHERE user_id = ?", [user], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        Ok(json.map(|json| serde_json::from_str(&json)).transpose()?)
+    }
+
+    /// Who has a bucket.
+    pub fn with_buckets(&self) -> anyhow::Result<Vec<UserId>> {
+        let conn = self.conn();
+        let mut statement = conn.prepare("SELECT user_id FROM buckets")?;
+        let users = statement
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        Ok(users)
     }
 
     // usage
