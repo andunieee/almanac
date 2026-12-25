@@ -184,7 +184,31 @@ pub fn use_init_palette_with(new: fn(bool) -> Palette) -> Palette {
             theme.set(p.freya_theme());
         }
     });
+    #[cfg(not(target_os = "android"))]
+    use_side_effect(move || set_window_icon(state.read().dark));
     palette
+}
+
+#[cfg(not(target_os = "android"))]
+fn set_window_icon(dark: bool) {
+    use freya::winit::icon::{Icon, RgbaIcon};
+
+    let bytes: &[u8] = if dark {
+        include_bytes!("../../../icons/web/icon-192-dark.png")
+    } else {
+        include_bytes!("../../../icons/web/icon-192.png")
+    };
+    let Ok(image) = image::load_from_memory(bytes) else {
+        return;
+    };
+    let image = image.into_rgba8();
+    let (width, height) = image.dimensions();
+    let Ok(icon) = RgbaIcon::new(image.into_raw(), width, height) else {
+        return;
+    };
+    Platform::get().with_window(Platform::window_id(), move |window| {
+        window.set_window_icon(Some(Icon::from(icon)));
+    });
 }
 
 /// Black or white, whichever reads better on `background`.
