@@ -32,7 +32,10 @@ and no schema. The files are the ledger's own: when the leader publishes them, e
 and every member runs what it compiled to.
 
 Read the file about a program before you write or change one: each has the code it starts from,
-and what it can do.
+and all it can do. What isn't there isn't possible: don't probe for it, find another way with what
+there is, or tell the leader. Write the state module first, then the schema, then the views, one
+at a time, and get each to compile and work before the next. Don't leave files in the ledger that
+were only to try something.
 
 ## Your tools
 

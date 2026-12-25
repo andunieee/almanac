@@ -1,0 +1,1 @@
+../../wasm/views/shop/src/lib.rs

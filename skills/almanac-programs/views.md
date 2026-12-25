@@ -2,7 +2,11 @@
 
 What the members' apps show of the state, and the entries they ask for. A view is a
 [hypereffect](https://andunieee.github.io/hypereffect/) server: it sends elements and signals,
-and hears actions. The apps draw it, on phones and desktops.
+and hears actions. The apps draw it, on phones and desktops. All it takes to write one is on
+this page: nothing else is exported, so don't look for more by compiling guesses.
+
+[example_view.rs](example_view.rs) is a whole view, of a shop: read it before you write your
+first. It shows lists of rows with buttons, forms, reading the state, and dates.
 
 ```rust
 use almanac_common::{key::KeyPart, key_path};
@@ -33,6 +37,15 @@ impl View for LedgerView {
 A view is made (with `Default`) for each session, and kept between calls: it can keep what the user
 is doing (a tab, a cart) in its fields.
 
+A view only has the **state**, read with `state_get`:
+
+- **there's no clock**: nothing says what time it is now. Show dates as they are ("due 2026-12-30"),
+  sorted, instead of what's late or due today. An entry added without `when` happens now, and the
+  state module, which sees its `when()`, can keep it;
+- **it can't list entries**: what it shows of them, `state.rs` has to keep in the state;
+- a path nothing was written to fails to read: `state_get::<T>(path).ok()`, or
+  `.unwrap_or_default()`. A map is read whole into a `BTreeMap<String, T>`.
+
 ## Elements
 
 `out.element(button("save").parent("main").label("Save").on_press(Handler::action("save")))`.
@@ -47,6 +60,34 @@ The constructors are `column`, `row`, `card`, `list`, `tabs`, `tab`, `dialog`, `
 `disabled`, `error`, `empty` (what an empty `list` says), `wrap` (rows), `open` (dialogs),
 `min`, `max`, `step`. Controls (`input`, `checkbox`, `select`, `slider`, `tabs`) read and write
 the signal at `.bind("path")`.
+
+All they take, besides `visible` (and `disabled`, for controls); the first of the variants is the
+default unless another is marked `*`:
+
+| element | attributes |
+| --- | --- |
+| `column` | `gap` (`none`, `small`, `medium`*, `large`), `align` (`start`, `center`, `end`, `stretch`*) |
+| `row` | `gap`, `align`, `justify` (`start`, `center`, `end`, `between`), `wrap` (bool) |
+| `card` | `title`, `gap` |
+| `list` | `empty`; its children are its rows, any elements |
+| `tabs` | `bind` (the id of the tab shown), `on_change`; its children are only `tab`s |
+| `tab` | `label`, `gap`; only inside `tabs` |
+| `dialog` | `open` (bool), `title`, `on_dismiss`; only at the root, with no parent |
+| `text` | `text`, `variant` (`h1`, `h2`, `h3`, `body`*, `caption`, `code`) |
+| `notice` | `title`, `text`, `variant` (`info`, `success`, `warning`, `failure`) |
+| `badge` | `text`, `variant` (`neutral`, `info`, `success`, `warning`, `failure`) |
+| `image` | `src`, `alt`, `variant` (`inline`, `thumbnail`, `avatar`, `full`) |
+| `progress` | `value` (0 to 1), `label`, `variant` (`bar`, `spinner`) |
+| `button` | `label`, `variant` (`secondary`*, `primary`, `plain`, `success`, `failure`), `on_press` |
+| `input` | `bind`, `label`, `placeholder`, `error`, `variant` (`text`, `multiline`, `password`, `number`, `email`), `on_change`, `on_submit` |
+| `checkbox` | `bind`, `label`, `variant` (`checkbox`, `switch`), `on_change` |
+| `select` | `bind`, `label`, `options`, `variant` (`dropdown`, `radio`, `segmented`), `on_change` |
+| `slider` | `bind`, `label`, `min`, `max`, `step`, `on_change` |
+
+There are no tables: a list with a `row` for each thing does it. Rows get narrow on a phone: put
+long text in a `column`. Elements show after those sent before them in the same parent, unless
+`.before("id")` says where. For rows that come and go, keep the ids you sent in the view's fields,
+and `out.remove` those that are gone.
 
 ## Signals
 

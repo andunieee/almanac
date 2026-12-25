@@ -71,7 +71,10 @@ pub const SKILL: &str =
 
 macro_rules! skill {
     ($($file:literal),*) => {
-        &[$(($file, include_str!(concat!("../../../skills/almanac-programs/", $file)))),*]
+        &[
+            ("example_view.rs", include_str!("../../../wasm/views/shop/src/lib.rs")),
+            $(($file, include_str!(concat!("../../../skills/almanac-programs/", $file)))),*
+        ]
     };
 }
 const SKILL_FILES: &[(&str, &str)] = skill![
