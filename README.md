@@ -251,7 +251,7 @@ config it had. Its Peers tab adds peers by their tickets.
 
 ## Backups
 
-Ledgers are backed up whole in a bucket of Amazon S3, Backblaze B2, or anything else that speaks
+Ledgers are backed up in a bucket of Amazon S3, Backblaze B2, or anything else that speaks
 S3's protocol (Cloudflare R2, MinIO…), by the peers that lead them:
 
 - **`alm backup`** backs up the ledger of the directory it's run in: have cron run it for daily ones.
@@ -273,19 +273,12 @@ ALMANAC_BACKUP_PREFIX=almanac            # where in the bucket
 
 The key has to be able to list, read, write and delete objects.
 
-Each ledger is a compressed text file, `<prefix>/<node id>/ledgers/<ledger id>/<date>.txt.gz`, made
-to be read:
+Each ledger is a folder, `<prefix>/<node id>/ledgers/<ledger id>/`, of compressed text files made to
+be read. Its entries are in files of their own, 5000 in each, by when they were written:
+`entries/<number>-<hash>.txt.gz`, each entry with its edits under it:
 
 ```text
-almanac ledger, format 3
-id    a16b6882fc33cbac240246dc24ce741ab27975bd42c9cfc809c40f2b6fe0ed25
-name  "Trip"
-rule  "true"
-
-== people
-ana  leader  3739afacba60d659ea506d2d296240579cc53049408161fcf4a49b7174a42cf9
-
-== entries
+almanac entries, format 4
 
 2026-12-24 10:30:13  expense  #000083df  by ana
   amount   1000
@@ -295,14 +288,35 @@ ana  leader  3739afacba60d659ea506d2d296240579cc53049408161fcf4a49b7174a42cf9
     amount   310
 ```
 
+The rest of it is in `<date>.txt.gz`:
+
+```text
+almanac ledger, format 4
+id    a16b6882fc33cbac240246dc24ce741ab27975bd42c9cfc809c40f2b6fe0ed25
+name  "Trip"
+rule  "true"
+
+== people
+ana  leader  3739afacba60d659ea506d2d296240579cc53049408161fcf4a49b7174a42cf9
+
+== entries
+00001-5d41402abc4b2a76b9719d911017c592  1
+```
+
+A file of entries is named by what it has, and sent once: a backup only sends those that changed,
+which for new entries is the last one, and the small one of the day. An edit changes the file its
+entry is in. Files that no day's backup names anymore are deleted.
+
 If the ledger has a schema that names what its entries refer to, the names come after the ids, like
 `{"product": "oil" (Olive oil), "n": 2}`: they're there to be read, and skipped when restoring.
+They're the ones things had when the file was sent: a new name alone doesn't send it again.
 
-Every version of every entry is there, times in UTC and values as JSON, then the sources of its
-programs, and at the end what only a peer reads: every config it had, which files its modules are,
-and the signatures ([`journal.rs`](lib/backup/src/journal.rs) says how it's written). The modules
-are beside it, in `modules/<hash>.wasm`, each put once and never deleted, as older backups may need
-them. With them, the newest text is enough; it's written over the one of the same day.
+Every version of every entry is there, times in UTC and values as JSON. The day's file goes on with
+the sources of the ledger's programs, and what only a peer reads: every config it had, and which
+files its modules are ([`journal.rs`](lib/backup/src/journal.rs) says how it's written). The entries'
+signatures are in `signatures/`, by the same names, and the modules in `modules/<hash>.wasm`, each
+put once and never deleted, as older backups may need them. The day's file is written over the
+one of the same day.
 
 **What's not there is the peer's key**, `iroh.key` (in `.almanac/`, or in the admin app's data
 directory): it never changes, so copy it once somewhere safe. Without it the ledgers can be read,

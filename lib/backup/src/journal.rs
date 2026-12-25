@@ -1,10 +1,14 @@
-//! A ledger as text made to be read, like a journal: who's in it and its entries first, each
-//! with its edits under it, then the sources of its programs, and at the end what only a peer
-//! reads (every config it had, which files its modules are, and the signatures of the entries'
-//! versions):
+//! A ledger as text made to be read, like a journal, in a few files:
+//!
+//! - the ledger itself: who's in it, which files its entries are in, the sources of its programs,
+//!   and at the end what only a peer reads (every config it had, which files its modules are);
+//! - its entries, each with its edits under it, [`PART`] in each file, by when they were written:
+//!   new ones only change the last file. Each is named by its number and the hash of what it
+//!   has, so one that's kept already needn't be again;
+//! - for each of those, the signatures of its entries' versions, in the same order.
 //!
 //! ```text
-//! almanac ledger, format 3
+//! almanac ledger, format 4
 //! id    a16b…
 //! name  "Trip"
 //! rule  "true"
@@ -13,6 +17,12 @@
 //! ana  leader  3739…
 //!
 //! == entries
+//! 00001-5d41…  5000
+//! 00002-9b74…  1
+//! ```
+//!
+//! ```text
+//! almanac entries, format 4
 //!
 //! 2026-12-24 10:30:13  expense  #000083df  by ana
 //!   amount   1000
@@ -27,10 +37,12 @@
 //!   happened says when: `written <time> #…`.
 //! - Values are JSON, or `msgpack:<base64>` where JSON would lose something. Names are as they
 //!   are, or JSON strings if they have spaces or could be taken for something else.
-//! - What a value refers to, as the ledger's schema names it now, comes after it in parentheses,
-//!   inside lists and maps too: `{"item": 3 (Olive oil), "n": 2}`. It's skipped when it's read.
-//! - With the files it names, `<hash>.wasm`, it has all another peer needs to hold the ledger,
-//!   which is checked when it's read as what comes from peers is. Its state isn't there: it's built again from the entries.
+//! - What a value refers to, as the ledger's schema named it when the file was written, comes
+//!   after it in parentheses, inside lists and maps too: `{"item": 3 (Olive oil), "n": 2}`. It's
+//!   skipped when it's read, and isn't in the file's hash.
+//! - With the files it names, it has all another peer needs to hold the ledger, which is checked
+//!   when it's read as what comes from peers is. Its state isn't there: it's built again from the
+//!   entries.
 
 use almanac::{
     Config, LedgerId, Lineage, ModuleHash, Modules, ReadTxn, SignedConfig, Store, Table, ViewError,
@@ -46,9 +58,15 @@ use anyhow::{Context, anyhow, bail, ensure};
 use base64::{Engine, prelude::BASE64_STANDARD};
 use chrono::{DateTime, NaiveDateTime};
 use serde_json::Value;
-use std::{collections::HashMap, io::Write, iter::Peekable, ops::ControlFlow, str::Split};
+use std::{
+    collections::HashMap, io::Write, iter::Peekable, ops::ControlFlow, str::Split, sync::Arc,
+};
 
-const TITLE: &str = "almanac ledger, format 3";
+/// How many entries are in each file.
+pub const PART: usize = 5000;
+const TITLE: &str = "almanac ledger, format 4";
+const ENTRIES_TITLE: &str = "almanac entries, format 4";
+const SIGNATURES_TITLE: &str = "almanac signatures, format 4";
 const END: &str = "== end";
 const TIME: &str = "%Y-%m-%d %H:%M:%S";
 const MSGPACK: &str = "msgpack:";
@@ -66,104 +84,199 @@ pub fn file_name(hash: &ModuleHash) -> String {
     format!("{hash}.wasm")
 }
 
-/// Writes a ledger. Returns the modules it names, which are to be kept as files.
-pub fn write_ledger<S: Store>(ledger: &Ledger<S>, out: &mut impl Write) -> anyhow::Result<Modules> {
-    let env = ledger.env();
-    let lineage = env.lineage().clone();
-    let modules = ledger.modules();
-    let schema = env.schema_session();
-    let db = env.shared_db();
-    let txn = db.read()?;
-    drop(env);
-    let config = lineage.config();
+/// A ledger as it was at some moment, to be written.
+pub struct Journal {
+    id: LedgerId,
+    lineage: Lineage,
+    modules: Arc<Modules>,
+    people: Vec<(Key, String)>,
+    names: HashMap<Key, String>,
+    parts: Vec<Part>,
+}
 
-    let mut entries = Vec::new();
-    let mut failed = None;
-    txn.visit(Table::Log, &[], &mut |_, bytes| {
-        match rmp_serde::from_slice::<StoredEntry>(bytes) {
-            Ok(stored) => entries.push(stored.entry),
-            Err(err) => failed = Some(err),
+/// The entries of a file.
+struct Part {
+    name: String,
+    /// their versions, by id and then oldest first
+    versions: Vec<Entry>,
+    /// how many they are
+    entries: usize,
+}
+
+impl Journal {
+    /// `ledger` as it is now, with up to `size` entries in each file.
+    pub fn of<S: Store>(ledger: &Ledger<S>, size: usize) -> anyhow::Result<Journal> {
+        let env = ledger.env();
+        let lineage = env.lineage().clone();
+        let modules = ledger.modules();
+        let db = env.shared_db();
+        let txn = db.read()?;
+        drop(env);
+
+        let mut versions = Vec::new();
+        let mut failed = None;
+        txn.visit(Table::Log, &[], &mut |_, bytes| {
+            match rmp_serde::from_slice::<StoredEntry>(bytes) {
+                Ok(stored) => versions.push(stored.entry),
+                Err(err) => failed = Some(err),
+            }
+            match failed {
+                None => ControlFlow::Continue(()),
+                Some(_) => ControlFlow::Break(()),
+            }
+        })?;
+        drop(txn);
+        if let Some(err) = failed {
+            return Err(err.into());
         }
-        match failed {
-            None => ControlFlow::Continue(()),
-            Some(_) => ControlFlow::Break(()),
-        }
-    })?;
-    drop(txn);
-    if let Some(err) = failed {
-        return Err(err.into());
-    }
-    entries.sort_by_cached_key(|e| (e.id, e.version_key()));
+        versions.sort_by_cached_key(|e| (e.id, e.version_key()));
+        let people = people(&lineage, &versions)?;
 
-    let mut labels = vec![Labels::new(); entries.len()];
-    let labelled = (schema.map_err(ViewError::from))
-        .and_then(|schema| schema.map_or(Ok(()), |mut s| label(&mut s, &entries, &mut labels)));
-    if let Err(err) = labelled {
-        eprintln!(
-            "{}: some references are left without names: {err}",
-            ledger.id
-        );
-    }
-
-    writeln!(out, "{TITLE}")?;
-    writeln!(out, "id    {}", ledger.id)?;
-    writeln!(out, "name  {}", json(&config.name))?;
-    writeln!(out, "rule  {}", json(&config.rule))?;
-
-    let people = people(&lineage, &entries)?;
-    writeln!(out, "\n== people")?;
-    let width = widest(people.iter().map(|(_, name)| name.as_str()));
-    for (key, name) in &people {
-        let role = config.role_of(key).map_or("former", |r| r.as_str());
-        writeln!(out, "{name:width$}  {role:6}  {}", to_hex(key))?;
-    }
-
-    writeln!(out, "\n== entries")?;
-    let names: HashMap<Key, String> = people.into_iter().collect();
-    let mut labels = labels.as_slice();
-    for versions in entries.chunk_by(|a, b| a.id == b.id) {
-        let (theirs, rest) = labels.split_at(versions.len());
-        labels = rest;
-        writeln!(out)?;
-        write_entry(versions, theirs, &names, out)?;
-    }
-
-    for source in &config.sources {
-        let bytes = module(&modules, &source.text)?;
-        if let Ok(text) = std::str::from_utf8(bytes) {
-            writeln!(out, "\n== source {}", word(&source.file))?;
-            for line in text.split('\n') {
-                writeln!(out, "  {line}")?;
+        let mut entries: Vec<Vec<Entry>> = Vec::new();
+        for version in versions {
+            match entries.last_mut() {
+                Some(entry) if entry[0].id == version.id => entry.push(version),
+                _ => entries.push(vec![version]),
             }
         }
-    }
-
-    writeln!(out, "\n== configs")?;
-    for signed in &lineage.configs {
-        let mut config = serde_json::to_value(&signed.config)?;
-        bytes_to_hex(&mut config);
-        writeln!(out, "{} {config}", to_hex(&signed.signature))?;
-    }
-
-    writeln!(out, "\n== modules")?;
-    let mut files = Modules::new();
-    for (name, hash) in named(config) {
-        let bytes = module(&modules, &hash)?;
-        let source = config.sources.iter().any(|s| s.text == hash);
-        if source && std::str::from_utf8(bytes).is_ok() {
-            continue;
+        entries.sort_by_key(|versions| (versions[0].version, versions[0].id));
+        let mut journal = Journal {
+            id: ledger.id,
+            lineage,
+            modules,
+            names: people.iter().cloned().collect(),
+            people,
+            parts: Vec::new(),
+        };
+        let mut entries = entries.into_iter();
+        loop {
+            let mut part: Vec<Vec<Entry>> = entries.by_ref().take(size.max(1)).collect();
+            if part.is_empty() {
+                return Ok(journal);
+            }
+            part.sort_by_key(|versions| versions[0].id);
+            let mut part = Part {
+                name: String::new(),
+                entries: part.len(),
+                versions: part.into_iter().flatten().collect(),
+            };
+            let mut has = Vec::new();
+            journal.write_part(&part, &vec![Labels::new(); part.versions.len()], &mut has)?;
+            write_signatures(&part, &mut has)?;
+            let hash = ModuleHash::of(&has).to_hex();
+            part.name = format!("{:05}-{}", journal.parts.len() + 1, &hash[..32]);
+            journal.parts.push(part);
         }
-        writeln!(out, "{}  {}", word(&name), file_name(&hash))?;
-        files.insert(hash, bytes.clone());
     }
 
-    writeln!(out, "\n== signatures")?;
-    for entry in &entries {
+    /// What the files of its entries are called.
+    pub fn parts(&self) -> impl Iterator<Item = &str> {
+        self.parts.iter().map(|part| part.name.as_str())
+    }
+
+    /// Writes the `n`th file of entries, with what `ledger`'s schema calls what they refer to.
+    pub fn write_entries<S: Store>(
+        &self,
+        n: usize,
+        ledger: &Ledger<S>,
+        out: &mut impl Write,
+    ) -> anyhow::Result<()> {
+        let part = &self.parts[n];
+        let mut labels = vec![Labels::new(); part.versions.len()];
+        let schema = ledger.env().schema_session();
+        let labelled = (schema.map_err(ViewError::from)).and_then(|schema| {
+            schema.map_or(Ok(()), |mut s| label(&mut s, &part.versions, &mut labels))
+        });
+        if let Err(err) = labelled {
+            eprintln!("{}: some references are left without names: {err}", self.id);
+        }
+        self.write_part(part, &labels, out)
+    }
+
+    /// Writes the signatures of the `n`th file of entries.
+    pub fn write_signatures(&self, n: usize, out: &mut impl Write) -> anyhow::Result<()> {
+        write_signatures(&self.parts[n], out)
+    }
+
+    fn write_part(
+        &self,
+        part: &Part,
+        mut labels: &[Labels],
+        out: &mut impl Write,
+    ) -> anyhow::Result<()> {
+        writeln!(out, "{ENTRIES_TITLE}")?;
+        for versions in part.versions.chunk_by(|a, b| a.id == b.id) {
+            let (theirs, rest) = labels.split_at(versions.len());
+            labels = rest;
+            writeln!(out)?;
+            write_entry(versions, theirs, &self.names, out)?;
+        }
+        writeln!(out, "\n{END}")?;
+        Ok(())
+    }
+
+    /// Writes the ledger, but for its entries. Returns the modules it names, which are to be kept
+    /// as files.
+    pub fn write_ledger(&self, out: &mut impl Write) -> anyhow::Result<Modules> {
+        let config = self.lineage.config();
+        writeln!(out, "{TITLE}")?;
+        writeln!(out, "id    {}", self.id)?;
+        writeln!(out, "name  {}", json(&config.name))?;
+        writeln!(out, "rule  {}", json(&config.rule))?;
+
+        writeln!(out, "\n== people")?;
+        let width = widest(self.people.iter().map(|(_, name)| name.as_str()));
+        for (key, name) in &self.people {
+            let role = config.role_of(key).map_or("former", |r| r.as_str());
+            writeln!(out, "{name:width$}  {role:6}  {}", to_hex(key))?;
+        }
+
+        writeln!(out, "\n== entries")?;
+        for part in &self.parts {
+            writeln!(out, "{}  {}", part.name, part.entries)?;
+        }
+
+        for source in &config.sources {
+            let bytes = module(&self.modules, &source.text)?;
+            if let Ok(text) = std::str::from_utf8(bytes) {
+                writeln!(out, "\n== source {}", word(&source.file))?;
+                for line in text.split('\n') {
+                    writeln!(out, "  {line}")?;
+                }
+            }
+        }
+
+        writeln!(out, "\n== configs")?;
+        for signed in &self.lineage.configs {
+            let mut config = serde_json::to_value(&signed.config)?;
+            bytes_to_hex(&mut config);
+            writeln!(out, "{} {config}", to_hex(&signed.signature))?;
+        }
+
+        writeln!(out, "\n== modules")?;
+        let mut files = Modules::new();
+        for (name, hash) in named(config) {
+            let bytes = module(&self.modules, &hash)?;
+            let source = config.sources.iter().any(|s| s.text == hash);
+            if source && std::str::from_utf8(bytes).is_ok() {
+                continue;
+            }
+            writeln!(out, "{}  {}", word(&name), file_name(&hash))?;
+            files.insert(hash, bytes.clone());
+        }
+        writeln!(out, "\n{END}")?;
+        Ok(files)
+    }
+}
+
+fn write_signatures(part: &Part, out: &mut impl Write) -> anyhow::Result<()> {
+    writeln!(out, "{SIGNATURES_TITLE}")?;
+    for entry in &part.versions {
         let signature = BASE64_STANDARD.encode(signature(entry)?.bytes);
         writeln!(out, "{} {} {signature}", entry.id, entry.version)?;
     }
-    writeln!(out, "\n{END}")?;
-    Ok(files)
+    writeln!(out, "{END}")?;
+    Ok(())
 }
 
 fn module<'a>(modules: &'a Modules, hash: &ModuleHash) -> anyhow::Result<&'a Vec<u8>> {
@@ -470,9 +583,14 @@ fn text_to_value(text: &str) -> anyhow::Result<rmpv::Value> {
 pub struct Saved {
     id: LedgerId,
     lineage: Lineage,
+    people: HashMap<String, Key>,
     modules: Modules,
     entries: Vec<Entry>,
     files: Vec<ModuleHash>,
+    /// the files of its entries, with how many each has
+    parts: Vec<(String, usize)>,
+    /// how many of them were given
+    given: usize,
 }
 
 impl Saved {
@@ -483,6 +601,28 @@ impl Saved {
 
     pub fn add_file(&mut self, bytes: Vec<u8>) {
         self.modules.insert(ModuleHash::of(&bytes), bytes);
+    }
+
+    /// The files its entries are in, to be given with [`Self::add_entries`], in order.
+    pub fn parts(&self) -> Vec<String> {
+        self.parts.iter().map(|(name, _)| name.clone()).collect()
+    }
+
+    /// Adds the next file of entries, and that of their signatures.
+    pub fn add_entries(&mut self, entries: &str, signatures: &str) -> anyhow::Result<()> {
+        let (name, count) = self.parts.get(self.given).context("there are no more")?;
+        let people = &self.people;
+        let mut versions = whole(entries, |lines| read_entries(lines, people))
+            .with_context(|| format!("the entries of {name}"))?;
+        ensure!(
+            versions.chunk_by(|a, b| a.id == b.id).count() == *count,
+            "{name} doesn't have the {count} entries it should"
+        );
+        whole(signatures, |lines| read_signatures(lines, &mut versions))
+            .with_context(|| format!("the signatures of {name}"))?;
+        self.entries.extend(versions);
+        self.given += 1;
+        Ok(())
     }
 }
 
@@ -592,13 +732,51 @@ impl<'a> Lines<'a> {
     }
 }
 
-pub fn read_ledger(text: &str) -> anyhow::Result<Saved> {
+/// What `read` reads from `text`, all of it.
+fn whole<T>(text: &str, read: impl FnOnce(&mut Lines) -> anyhow::Result<T>) -> anyhow::Result<T> {
     let mut lines = Lines {
         lines: text.split('\n').peekable(),
         at: 0,
     };
     let read = read(&mut lines);
     read.with_context(|| format!("line {}", lines.at))
+}
+
+pub fn read_ledger(text: &str) -> anyhow::Result<Saved> {
+    whole(text, read)
+}
+
+fn read_entries(lines: &mut Lines, people: &HashMap<String, Key>) -> anyhow::Result<Vec<Entry>> {
+    ensure!(
+        lines.next()? == ENTRIES_TITLE,
+        "they aren't entries, in a format known here"
+    );
+    let mut entries = Vec::new();
+    while let Some(line) = lines.inside()? {
+        read_entry(line, lines, people, &mut entries)?;
+    }
+    ensure!(lines.next()? == END, "it should end");
+    Ok(entries)
+}
+
+fn read_signatures(lines: &mut Lines, entries: &mut [Entry]) -> anyhow::Result<()> {
+    ensure!(
+        lines.next()? == SIGNATURES_TITLE,
+        "they aren't signatures, in a format known here"
+    );
+    for entry in entries {
+        let mut words = Words(lines.inside()?.context("some are missing")?);
+        let of = (words.next()?.parse()?, words.next()?.parse()?);
+        ensure!(
+            (entry.id, entry.version) == of,
+            "it isn't of the next version in the entries"
+        );
+        let signature = entry.signature.as_mut().context("no author")?;
+        signature.bytes = fixed(BASE64_STANDARD.decode(words.next()?).ok())?;
+    }
+    ensure!(lines.inside()?.is_none(), "it isn't of any entry");
+    ensure!(lines.next()? == END, "it should end");
+    Ok(())
 }
 
 fn read(lines: &mut Lines) -> anyhow::Result<Saved> {
@@ -613,8 +791,8 @@ fn read(lines: &mut Lines) -> anyhow::Result<Saved> {
         }
     }
     let mut people = HashMap::new();
-    let (mut configs, mut modules, mut entries) = (Vec::new(), Modules::new(), Vec::new());
-    let (mut signed, mut files) = (0, Vec::new());
+    let (mut configs, mut modules) = (Vec::new(), Modules::new());
+    let (mut parts, mut files) = (Vec::new(), Vec::new());
     loop {
         let title = lines.next()?;
         if title == END {
@@ -635,7 +813,8 @@ fn read(lines: &mut Lines) -> anyhow::Result<Saved> {
             }
             "entries" => {
                 while let Some(line) = lines.inside()? {
-                    read_entry(line, lines, &people, &mut entries)?;
+                    let mut words = Words(line);
+                    parts.push((words.next()?, words.next()?.parse()?));
                 }
             }
             "source" => {
@@ -666,31 +845,18 @@ fn read(lines: &mut Lines) -> anyhow::Result<Saved> {
                     files.push(hash.parse()?);
                 }
             }
-            "signatures" => {
-                while let Some(line) = lines.inside()? {
-                    let mut words = Words(line);
-                    let of = (words.next()?.parse()?, words.next()?.parse()?);
-                    let entry: &mut Entry = (entries.get_mut(signed))
-                        .filter(|e: &&mut Entry| (e.id, e.version) == of)
-                        .context("it isn't of the next version in the entries")?;
-                    let signature = entry.signature.as_mut().context("no author")?;
-                    signature.bytes = fixed(BASE64_STANDARD.decode(words.next()?).ok())?;
-                    signed += 1;
-                }
-            }
             other => bail!("there's no section {other} in this format"),
         }
     }
-    ensure!(
-        signed == entries.len(),
-        "some of the entries have no signature"
-    );
     Ok(Saved {
         id: id.context("it doesn't say its id")?,
         lineage: Lineage { configs },
+        people,
         modules,
-        entries,
+        entries: Vec::new(),
         files,
+        parts,
+        given: 0,
     })
 }
 
@@ -779,7 +945,12 @@ pub fn restore_ledger<S: Store + Send + 'static>(
     if let Some(hash) = (saved.files.iter()).find(|h| !saved.modules.contains_key(h)) {
         bail!("{} is missing", file_name(hash));
     }
-    let entries = saved.entries;
+    ensure!(
+        saved.given == saved.parts.len(),
+        "some of its entries are missing"
+    );
+    let mut entries = saved.entries;
+    entries.sort_by_cached_key(|e| (e.id, e.version_key()));
     let ledger = library.join(saved.lineage, saved.modules)?;
     let restored = (|| {
         let mut env = ledger.env();
@@ -864,10 +1035,44 @@ mod tests {
     use rmpv::Value as V;
     use std::path::Path;
 
-    fn read_with(text: &str, files: &Modules) -> Saved {
-        let mut saved = read_ledger(text).unwrap();
-        assert_eq!(saved.files().len(), files.len());
-        files.values().for_each(|f| saved.add_file(f.clone()));
+    /// A ledger's files: itself, its entries with their signatures, and its modules.
+    #[derive(Debug, PartialEq)]
+    struct Texts {
+        ledger: String,
+        parts: Vec<(String, String)>,
+        files: Modules,
+    }
+
+    fn write(ledger: &Ledger<RedbStore>, size: usize) -> Texts {
+        let text = |write: &mut dyn FnMut(&mut Vec<u8>)| {
+            let mut out = Vec::new();
+            write(&mut out);
+            String::from_utf8(out).unwrap()
+        };
+        let journal = Journal::of(ledger, size).unwrap();
+        let mut files = Modules::new();
+        Texts {
+            ledger: text(&mut |out| files = journal.write_ledger(out).unwrap()),
+            parts: (0..journal.parts().count())
+                .map(|n| {
+                    (
+                        text(&mut |out| journal.write_entries(n, ledger, out).unwrap()),
+                        text(&mut |out| journal.write_signatures(n, out).unwrap()),
+                    )
+                })
+                .collect(),
+            files,
+        }
+    }
+
+    fn read_all(texts: &Texts) -> Saved {
+        let mut saved = read_ledger(&texts.ledger).unwrap();
+        assert_eq!(saved.files().len(), texts.files.len());
+        assert_eq!(saved.parts().len(), texts.parts.len());
+        texts.files.values().for_each(|f| saved.add_file(f.clone()));
+        for (entries, signatures) in &texts.parts {
+            saved.add_entries(entries, signatures).unwrap();
+        }
         saved
     }
 
@@ -956,9 +1161,8 @@ mod tests {
             order
         };
 
-        let mut text = Vec::new();
-        let files = write_ledger(&ledger, &mut text).unwrap();
-        let text = String::from_utf8(text).unwrap();
+        let mut texts = write(&ledger, PART);
+        let text = texts.parts[0].0.clone();
         for line in [
             r#"  country  "pt" (Portugal)"#,
             r#"  supplier  "alto" (Sitio Alto, from Portugal)"#,
@@ -977,17 +1181,16 @@ mod tests {
         // what labels say doesn't matter: signatures wouldn't be valid if any were kept
         let relabelled = text.replace("Olive oil (", "Lard (");
         assert_ne!(relabelled, text);
-        let saved = read_with(&relabelled, &files);
-        assert_eq!(restore_ledger(&other, saved).unwrap(), 0);
+        texts.parts[0].0 = relabelled;
+        assert_eq!(restore_ledger(&other, read_all(&texts)).unwrap(), 0);
         let restored = other.get(&ledger.id).unwrap();
         let ordered = |ledger: &Ledger<RedbStore>| {
             let history = ledger.env().history(order).unwrap();
             history.into_iter().map(|s| s.entry).collect::<Vec<_>>()
         };
         assert_eq!(ordered(&restored), ordered(&ledger));
-        let mut again = Vec::new();
-        write_ledger(&restored, &mut again).unwrap();
-        assert_eq!(text, String::from_utf8(again).unwrap());
+        texts.parts[0].0 = text;
+        assert_eq!(write(&restored, PART), texts);
     }
 
     #[test]
@@ -1052,25 +1255,64 @@ mod tests {
             .unwrap();
         ledger.env().add("k".into(), vec![], None).unwrap();
 
-        let mut text = Vec::new();
-        let files = write_ledger(&ledger, &mut text).unwrap();
-        let text = String::from_utf8(text).unwrap();
-        assert!(restore_ledger(&other, read_ledger(&text).unwrap()).is_err());
-        let left_out = restore_ledger(&other, read_with(&text, &files)).unwrap();
-        assert_eq!(left_out, 0, "{text}");
+        let texts = write(&ledger, 2);
+        assert_eq!(texts.parts.len(), 3);
+        let mut saved = read_ledger(&texts.ledger).unwrap();
+        assert!(restore_ledger(&other, read_ledger(&texts.ledger).unwrap()).is_err());
+        texts.files.values().for_each(|f| saved.add_file(f.clone()));
+        assert!(restore_ledger(&other, saved).is_err());
+        let left_out = restore_ledger(&other, read_all(&texts)).unwrap();
+        assert_eq!(left_out, 0, "{texts:?}");
         let restored = other.get(&ledger.id).unwrap();
         assert_eq!(restored.lineage(), ledger.lineage());
         assert_eq!(restored.modules(), ledger.modules());
         assert!(restored.env().settled().unwrap());
         assert_eq!(restored.env().history(id).unwrap().len(), 4);
-        let mut again = Vec::new();
-        write_ledger(&restored, &mut again).unwrap();
-        assert_eq!(text, String::from_utf8(again).unwrap());
+        assert_eq!(write(&restored, 2), texts);
 
-        // cut anywhere, it isn't taken for a whole one
-        let lines: Vec<&str> = text.lines().collect();
-        for n in 0..lines.len() {
-            assert!(read_ledger(&lines[..n].join("\n")).is_err(), "{n}");
+        // cut anywhere, they aren't taken for whole ones
+        let cuts = |text: &str| {
+            let lines: Vec<String> = text.lines().map(String::from).collect();
+            (0..lines.len()).map(move |n| lines[..n].join("\n"))
+        };
+        assert!(cuts(&texts.ledger).all(|cut| read_ledger(&cut).is_err()));
+        let (entries, signatures) = &texts.parts[0];
+        let empty = || read_ledger(&texts.ledger).unwrap();
+        assert!(cuts(entries).all(|cut| empty().add_entries(&cut, signatures).is_err()));
+        assert!(cuts(signatures).all(|cut| empty().add_entries(entries, &cut).is_err()));
+    }
+
+    #[test]
+    fn new_entries_change_only_the_last_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let author = Author::from_secret([1; 32]);
+        let library = Library::<RedbStore>::open(dir.path(), author).unwrap().0;
+        let ledger = library.found("Shop", "ana", COUNTER_WAT.into()).unwrap();
+        let add = |when| {
+            let mut env = ledger.env();
+            env.add("k".into(), vec![], when).unwrap().id
+        };
+        let first = add(None);
+        for _ in 0..4 {
+            add(None);
         }
+        let parts = || -> Vec<String> {
+            let journal = Journal::of(&ledger, 2).unwrap();
+            journal.parts().map(String::from).collect()
+        };
+        let before = parts();
+        assert_eq!(before.len(), 3);
+        // also those that happened before the others
+        add(Some(10));
+        add(Some(20));
+        let after = parts();
+        assert_eq!(after.len(), 4);
+        assert_eq!(after[..2], before[..2]);
+        assert_ne!(after[2], before[2]);
+        // and an edit, that of the entry it's of
+        ledger.env().edit(first, None, "k2".into(), vec![]).unwrap();
+        let edited = parts();
+        assert_ne!(edited[0], after[0]);
+        assert_eq!(edited[1..], after[1..]);
     }
 }
