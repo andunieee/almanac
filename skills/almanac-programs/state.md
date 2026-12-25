@@ -29,7 +29,11 @@ entry leaves no trace in the state: the writes of an entry only count if it retu
 
 An `Entry` has `kind: String`, `when() -> u64` (unix seconds, UTC), and values read with
 `get_string(name) -> Option<String>`, `get_i64(name)`, `get_f64(name)`, `get_bool(name)`, and
-`get_raw_value(name) -> Option<&rmpv::Value>`.
+`get_raw_value(name) -> Option<&rmpv::Value>`. Its `id` never changes and no other entry has it:
+`entry.id.to_string()` is 16 hex digits.
+
+Members add entries while offline, and those get to the others later but are applied by when they
+happened, before some that were already there. So what came first, second or third can change.
 
 ## The state
 
@@ -44,6 +48,10 @@ ending in an index names, moving the ones after it down, or the last one into it
 `.unwrap_or_default()` for those.
 
 Keep the state shaped for what people will want to read from it: totals and counts kept up to
-date as entries come, rather than lists to add up later. Give what entries refer to ids that are
-never reused (a counter kept in the state, not list indexes, which shift when something is
-removed), so the schema can name them (see [schema.md](schema.md)).
+date as entries come, rather than lists to add up later.
+
+What other entries refer to (a client, an item) goes in a map by the id of the entry that added
+it, `key_path!("clients", entry.id.to_string().as_str())`, and they refer to it by that string,
+which the schema can name (see [schema.md](schema.md)). Never number things with a counter or by
+their place in a list: an entry that arrives late renumbers those after it, and what refers to
+them ends up at something else. If people want short numbers, show them, but don't refer by them.

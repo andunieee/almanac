@@ -91,9 +91,9 @@ apps would otherwise show bare. `label()` (optional) names such a value: it's gi
 `request.value`, and `request.entry` (the entry's `EntryId`, whose `.secs()` is when it
 happened; `None` for one not added yet), and answers `Some(name)` read from the state, or
 `None`. It's called for many values at once and the names are cached, so it only reads the
-state, cheaply. Names come from the current state, so give what's referred to ids that are never
-reused (a counter kept in the state, not list indexes, which shift when something is removed),
-or old entries end up named after something else.
+state, cheaply. Names come from the current state, so refer to things by the id of the entry that
+added them (see [state.md](state.md)), not by a counter or a list index, which shift, or old
+entries end up named after something else.
 
 When the values are maps or lists with references inside, say where with `.inside()`, by paths
 from the value's root where `*` matches any key or index. `label()` is then asked about each, with
