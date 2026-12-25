@@ -1,5 +1,6 @@
 //! Joining a ledger with an invite its leader made: scanned, pasted or typed. It's what the app
-//! shows while it has no ledger, and it's in the settings after.
+//! shows while it has no ledger, and it's in the settings after. Or
+//! opened from its link.
 
 use freya::prelude::*;
 
@@ -94,5 +95,48 @@ impl Component for JoinScreen {
                         }))
                     })
             })
+    }
+}
+
+/// Asks before joining with the invite whose link was opened: any page can open one.
+#[derive(PartialEq)]
+pub struct OpenedInvite;
+
+impl Component for OpenedInvite {
+    fn render(&self) -> impl IntoElement {
+        let p = use_palette();
+        let model = use_model();
+        let nav = use_nav();
+        let mut opened = platform::use_opened();
+        let mut problem = use_state(|| None::<String>);
+        let join = move |()| {
+            let link = opened.peek().clone().unwrap_or_default();
+            match model.join(link.trim()) {
+                None => {
+                    opened.set(None);
+                    nav.show_view();
+                }
+                failed => problem.set(failed),
+            }
+        };
+        rect()
+            .width(Size::fill())
+            .spacing(12.)
+            .child(text("You opened an invite to a ledger."))
+            .child(small(
+                "Join it if you know who made the invite. This device becomes a member, and gets \
+                 the ledger, its entries and its views.",
+                p.text_muted,
+            ))
+            .maybe_child(failure(&p, problem.read().clone()))
+            .child(
+                button_row()
+                    .child(Btn::new("Join").on_press(join))
+                    .child(
+                        Btn::new("Not now")
+                            .outline()
+                            .on_press(move |()| opened.set(None)),
+                    ),
+            )
     }
 }

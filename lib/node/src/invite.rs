@@ -44,12 +44,15 @@ impl fmt::Display for Invite {
     }
 }
 
+/// Reads one as it's printed, or at the end of a link to it (`https://…/join#alm…`,
+/// `almanac://join/alm…`).
 impl FromStr for Invite {
     type Err = anyhow::Error;
 
     fn from_str(s: &str) -> anyhow::Result<Invite> {
         let s: String = s.split_whitespace().collect();
-        Invite::decode_string(&s).map_err(|_| anyhow::anyhow!("that isn't an invite"))
+        let s = s.rsplit(['#', '/']).next().unwrap_or_default();
+        Invite::decode_string(s).map_err(|_| anyhow::anyhow!("that isn't an invite"))
     }
 }
 
@@ -71,6 +74,9 @@ mod tests {
         let (start, end) = text.split_at(20);
         let pasted = format!(" \n\t{start}\n  {end} \r\n");
         assert_eq!(pasted.parse::<Invite>().unwrap(), invite);
+        for link in ["https://example.com/join#", "almanac://join/"] {
+            assert_eq!(format!("{link}{text}").parse::<Invite>().unwrap(), invite);
+        }
         assert!("almxyz".parse::<Invite>().is_err());
         assert!(invite.leader_addr().relay_urls().next().is_some());
     }

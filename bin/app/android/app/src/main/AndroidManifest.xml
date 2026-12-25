@@ -48,6 +48,13 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- invites, from the page their links lead to: almanac://join/alm… -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="almanac" android:host="join" />
+            </intent-filter>
         </activity>
         <!-- hands the files reports make to the apps they're shared with -->
         <provider

@@ -10,6 +10,9 @@ public final class Native {
     /** Room taken by the system bars, and the keyboard's height (0 when hidden), in logical pixels. */
     static native void insets(float left, float top, float right, float bottom, float keyboard);
 
+    /** An invite's link was opened with the app. */
+    static native void opened(String link);
+
     /** A camera frame: RGBA8888, `rowStride` bytes a row, to be turned `rotation` degrees. */
     static native void cameraFrame(java.nio.ByteBuffer buffer, int width, int height, int rowStride, int rotation);
 

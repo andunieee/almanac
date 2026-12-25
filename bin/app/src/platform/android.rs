@@ -34,6 +34,9 @@ static PENDING: Mutex<Option<Pending>> = Mutex::new(None);
 static INSETS: Mutex<(Option<Insets>, Option<mpsc::UnboundedSender<Insets>>)> =
     Mutex::new((None, None));
 
+static OPENED: Mutex<(Option<String>, Option<mpsc::UnboundedSender<String>>)> =
+    Mutex::new((None, None));
+
 /// Keeps the app handle for calls into Java; call first thing in `android_main`.
 pub fn init(app: AndroidApp) {
     let _ = APP.set(app);
@@ -173,6 +176,23 @@ pub(crate) fn watch_insets(mut state: State<Insets>) {
     });
 }
 
+/// Feeds the invites' links the app is opened with into `state`, for the life of the app.
+pub(crate) fn watch_opened(mut state: State<Option<String>>) {
+    let (tx, mut rx) = mpsc::unbounded();
+    {
+        let mut slot = OPENED.lock().unwrap();
+        if let Some(link) = slot.0.take() {
+            state.set(Some(link));
+        }
+        slot.1 = Some(tx);
+    }
+    spawn_in_window(async move {
+        while let Some(link) = rx.next().await {
+            state.set(Some(link));
+        }
+    });
+}
+
 /// Takes the focus off the text field that has it, if one does: onto Freya's root node, which
 /// leaves nothing focused.
 fn release_text_focus() {
@@ -233,4 +253,22 @@ pub extern "system" fn Java_almanac_android_Native_insets(
     if let Some(tx) = &slot.1 {
         let _ = tx.unbounded_send(insets);
     }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_almanac_android_Native_opened(
+    mut unowned_env: EnvUnowned<'_>,
+    _class: JClass<'_>,
+    link: JString<'_>,
+) {
+    let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
+        let link = link.try_to_string(env)?;
+        let mut slot = OPENED.lock().unwrap();
+        match &slot.1 {
+            Some(tx) => drop(tx.unbounded_send(link)),
+            None => slot.0 = Some(link),
+        }
+        Ok(())
+    });
+    outcome.resolve::<jni::errors::ThrowRuntimeExAndDefault>();
 }

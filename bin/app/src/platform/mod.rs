@@ -34,13 +34,25 @@ pub fn use_keyboard_pan(_insets: Insets) -> f32 {
 #[cfg(target_os = "android")]
 pub use android::use_keyboard_pan;
 
-/// Sets up what the platform reports (the insets, on Android). Call once, at the root.
+/// An invite's link the app was opened with, until it's joined with or put off.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Opened(pub State<Option<String>>);
+
+pub fn use_opened() -> State<Option<String>> {
+    use_consume::<Opened>().0
+}
+
+/// Sets up what the platform reports (the insets and the links it's opened with, on Android).
+/// Call once, at the root.
 pub fn use_init_platform() {
     let insets = use_provide_context(|| State::create(Insets::default()));
     #[cfg(target_os = "android")]
     use_hook(move || android::watch_insets(insets));
+    let opened = use_provide_context(|| Opened(State::create(None)));
+    #[cfg(target_os = "android")]
+    use_hook(move || android::watch_opened(opened.0));
     #[cfg(not(target_os = "android"))]
-    let _ = insets;
+    let _ = (insets, opened);
 }
 
 pub fn use_insets() -> Insets {

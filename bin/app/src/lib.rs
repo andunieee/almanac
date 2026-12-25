@@ -23,7 +23,7 @@ use crate::{
     ask::AskScreen,
     dictation::DictationBar,
     entries::EntriesScreen,
-    join::JoinScreen,
+    join::{JoinScreen, OpenedInvite},
     ledger_view::DrawnView,
     ledgers::LedgersScreen,
     model::{Model, Snapshot, use_model},
@@ -200,9 +200,12 @@ impl Component for Shell {
             .read()
             .as_ref()
             .is_some_and(|s| !s.joining.is_empty());
+        let mut opened = platform::use_opened();
         let on_key = move |e: Event<KeyboardEventData>| {
             if platform::is_back(&e.key) {
-                if joining() {
+                if opened.peek().is_some() {
+                    opened.set(None);
+                } else if joining() {
                     joining.set(false);
                 } else if settings() {
                     settings.set(false);
@@ -228,7 +231,16 @@ impl Component for Shell {
                         .text(name.to_string()),
                 )
         };
-        let (header, tabs, content): (Element, Option<Rect>, Element) = if settings() && joining() {
+        let (header, tabs, content): (Element, Option<Rect>, Element) = if opened.read().is_some() {
+            let back = Btn::new("‹ Not now")
+                .text()
+                .on_press(move |()| opened.set(None));
+            (
+                titled(Some(back), "Join a ledger").into(),
+                None,
+                OpenedInvite.into(),
+            )
+        } else if settings() && joining() {
             let back = Btn::new("‹ Back")
                 .text()
                 .on_press(move |()| joining.set(false));

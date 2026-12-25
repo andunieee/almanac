@@ -126,6 +126,21 @@ public class AlmanacActivity extends NativeActivity {
         lock.setReferenceCounted(false);
         lock.acquire();
         edgeToEdge();
+        opened(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        opened(intent);
+    }
+
+    /** Hands Rust the link the app was opened with, unless it's only opened again from the recents. */
+    private static void opened(Intent intent) {
+        if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction())) return;
+        if ((intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return;
+        String link = intent.getDataString();
+        if (link != null) Native.opened(link);
     }
 
     /**
