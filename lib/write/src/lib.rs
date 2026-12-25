@@ -14,6 +14,7 @@ pub mod project;
 #[cfg(target_os = "linux")]
 mod sandbox;
 pub mod script;
+pub mod setup;
 pub mod simulation;
 pub mod states;
 

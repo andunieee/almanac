@@ -28,6 +28,10 @@ use almanac_app::{
 };
 
 use crate::model::{Model, Snapshot, use_model};
+use almanac_write::setup::Setup;
+
+/// The setup it was opened to found a ledger from, if there's one: its address or its file.
+pub static SETUP: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
 /// Where the admin keeps its data: `DATA_DIR`, or `almanac-admin` in the platform's data
 /// directory.
@@ -116,7 +120,7 @@ impl Component for Shell {
         let p = use_palette();
         let model = use_model();
         let mut section = use_state(|| 0usize);
-        let mut founding = use_state(|| false);
+        let mut founding = use_state(|| SETUP.get().is_some());
         let (ledgers, ledger) = model
             .read()
             .as_ref()
@@ -263,7 +267,8 @@ fn scrolled(content: impl Into<Element>) -> Element {
         .into()
 }
 
-/// Founds a ledger: all it takes is a name.
+/// Founds a ledger: all it takes is a name, and it may start from a setup, with the programs of
+/// one for some use.
 #[derive(PartialEq)]
 struct NewLedger {
     can_cancel: bool,
@@ -274,18 +279,53 @@ impl Component for NewLedger {
     fn render(&self) -> impl IntoElement {
         let p = use_palette();
         let model = use_model();
-        let name = use_state(String::new);
-        let mut busy = use_state(|| false);
+        let mut name = use_state(String::new);
+        let from = use_state(|| SETUP.get().cloned().unwrap_or_default());
+        let mut setup = use_state(|| None::<Setup>);
+        let mut busy = use_state(|| None::<&'static str>);
         let mut problem = use_state(|| None::<String>);
+        let read = {
+            let model = model.clone();
+            move |()| {
+                let model = model.clone();
+                busy.set(Some("Reading it…"));
+                problem.set(None);
+                spawn(async move {
+                    match model.admin.setup(from.peek().clone()).await {
+                        Ok(read) => {
+                            if name.peek().trim().is_empty() {
+                                name.set(read.name.clone());
+                            }
+                            setup.set(Some(read));
+                        }
+                        Err(err) => problem.set(Some(err)),
+                    }
+                    busy.set(None);
+                });
+            }
+        };
+        use_hook({
+            let mut read = read.clone();
+            move || {
+                if SETUP.get().is_some() {
+                    read(());
+                }
+            }
+        });
         let found = {
             let (model, on_done) = (model.clone(), self.on_done.clone());
             move |()| {
                 let (model, on_done) = (model.clone(), on_done.clone());
-                busy.set(true);
+                busy.set(Some("Compiling…"));
                 problem.set(None);
                 spawn(async move {
-                    let founded = model.admin.found(name.peek().clone()).await;
-                    busy.set(false);
+                    let named = name.peek().clone();
+                    let picked = setup.peek().clone();
+                    let founded = match picked {
+                        Some(setup) => model.admin.found_from(named, setup).await,
+                        None => model.admin.found(named).await,
+                    };
+                    busy.set(None);
                     match founded {
                         Ok(id) => {
                             model.select(&id);
@@ -297,31 +337,73 @@ impl Component for NewLedger {
             }
         };
         let on_done = self.on_done.clone();
+        let idle = busy.read().is_none();
+        let start: Element = match &*setup.read() {
+            Some(setup) => rect()
+                .width(Size::fill())
+                .spacing(4.)
+                .child(small("It starts from this setup:", p.text_muted))
+                .child(text(setup.name.clone()))
+                .child(small(setup.description.clone(), p.text_muted))
+                .child(small(
+                    setup.files.keys().cloned().collect::<Vec<_>>().join(", "),
+                    p.text_muted,
+                ))
+                .into(),
+            None => small(
+                "It starts with a state module that counts entries by kind, and a schema, a view \
+                 and a report to write before they're published. Or it starts from a setup, which \
+                 has them written for some use.",
+                p.text_muted,
+            )
+            .into(),
+        };
         card(&p)
             .child(title("New ledger"))
             .child(small(
-                "This device leads it, as its only member until it adds others. It starts \
-                 with a state module that counts entries by kind, and a schema, a view and a \
-                 report to write before they're published.",
+                "This device leads it, as its only member until it adds others.",
                 p.text_muted,
             ))
             .child(
                 Field::new(name)
                     .label("Its name".to_string())
-                    .enabled(!busy())
+                    .enabled(idle)
                     .on_submit({
                         let mut found = found.clone();
                         move |_: String| found(())
                     }),
             )
+            .child(start)
+            .maybe(setup.read().is_none(), |el| {
+                el.child(
+                    Field::new(from)
+                        .label("A setup's address or file".to_string())
+                        .enabled(idle)
+                        .on_submit({
+                            let mut read = read.clone();
+                            move |_: String| read(())
+                        }),
+                )
+            })
             .maybe_child(failure(&p, problem.read().clone()))
             .child(
                 button_row()
                     .child(
-                        Btn::new(if busy() { "Compiling…" } else { "Found it" })
-                            .enabled(!busy())
+                        Btn::new(busy.read().unwrap_or("Found it"))
+                            .enabled(idle)
                             .on_press(found),
                     )
+                    .child(if setup.read().is_some() {
+                        Btn::new("Without the setup")
+                            .outline()
+                            .enabled(idle)
+                            .on_press(move |()| setup.set(None))
+                    } else {
+                        Btn::new("Read the setup")
+                            .outline()
+                            .enabled(idle)
+                            .on_press(read)
+                    })
                     .maybe(self.can_cancel, |row| {
                         row.child(
                             Btn::new("Cancel")

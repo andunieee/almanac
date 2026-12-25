@@ -249,6 +249,12 @@ Models tab; its Ledger tab has the members, their roles and when each last synce
 models the ledger lends, its state (rebuilt there, when the state module halted, say) and every
 config it had. Its Peers tab adds peers by their tickets.
 
+A ledger may start from a **setup**: the programs of a kind of ledger, without entries, as
+`{"almanac_setup": 1, "name", "description", "rule", "files": {"state.rs": "…"}}` (see
+`lib/write/src/setup.rs`; `rule` may be left out). **New ledger** reads one from its address, from
+that of a site that has it at `/setup.json`, or from a file, and so does
+`almanac-admin <address or file>`.
+
 ## Backups
 
 Ledgers are backed up in a bucket of Amazon S3, Backblaze B2, or anything else that speaks

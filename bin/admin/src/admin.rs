@@ -26,6 +26,7 @@ use almanac_node::{
 use almanac_write::{
     fetch::{Fetch, Reach},
     programs::{self, Bench, Files, LANGUAGE, Program, write_draft},
+    setup::{self, Setup},
 };
 use crate::backup::Keeper;
 use std::{
@@ -37,6 +38,8 @@ use std::{
 
 /// Replies the agent may take to answer one message.
 const MAX_TURNS: usize = 80;
+/// How long reading a setup may take.
+const SETUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// What the UI hears when anything changed, from any thread.
 pub type Listener = Arc<dyn Fn() + Send + Sync>;
@@ -474,6 +477,64 @@ impl Admin {
             .collect();
         ledgers.sort_by_key(|l| l.name.to_lowercase());
         ledgers
+    }
+
+    /// Reads the setup `from` names: a file, or the address of one or of the page that offers it.
+    pub fn setup(&self, from: String) -> impl Future<Output = Result<Setup, String>> + use<> {
+        let job = async move {
+            let from = from.trim();
+            if from.is_empty() {
+                return Err("Give the setup's address, or its file.".to_string());
+            }
+            if let Ok(json) = std::fs::read(from) {
+                return Setup::parse(&json);
+            }
+            let url = setup::address(from);
+            let failed = |e: llm::reqwest::Error| format!("It couldn't be read from {url}: {e}");
+            let http = (llm::http_builder("almanac-admin").timeout(SETUP_TIMEOUT).build())
+                .map_err(failed)?;
+            let mut response = (http.get(&url).send().await)
+                .and_then(|r| r.error_for_status())
+                .map_err(failed)?;
+            let mut json = Vec::new();
+            while let Some(chunk) = response.chunk().await.map_err(failed)? {
+                json.extend_from_slice(&chunk);
+                if json.len() > setup::MAX_SIZE {
+                    break;
+                }
+            }
+            Setup::parse(&json)
+        };
+        let ran = self.background(job);
+        async move { ran.await? }
+    }
+
+    /// Founds a ledger called `name` from a setup, whose programs are compiled here.
+    pub fn found_from(
+        self: &Arc<Self>,
+        name: String,
+        setup: Setup,
+    ) -> impl Future<Output = Result<String, String>> + use<> {
+        let admin = self.clone();
+        let job = async move {
+            let name = name.trim();
+            if name.is_empty() {
+                return Err("Give the ledger a name.".to_string());
+            }
+            let mut built = std::collections::BTreeMap::new();
+            for (file, source) in &setup.files {
+                let wasm = programs::compile(file, source, &admin.sdk)
+                    .await
+                    .map_err(|e| format!("{file} didn't compile: {e}"))?;
+                built.insert(file.clone(), wasm);
+            }
+            let ledger = setup.found(&admin.library, &admin.name, name, built)?;
+            admin.node.cmd_tx.send(net::Cmd::LedgersChanged).ok();
+            admin.changed();
+            Ok(ledger.id.to_hex())
+        };
+        let ran = self.background(job);
+        async move { ran.await? }
     }
 
     /// Founds a ledger called `name`, which this device leads, with the files of a new ledger:

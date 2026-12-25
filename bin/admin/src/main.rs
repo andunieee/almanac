@@ -1,6 +1,7 @@
 //! The admin app. Its data is under `DATA_DIR`, or `almanac-admin` in the platform's data
 //! directory; it compiles programs with the wasm SDK it embeds, or the one `ALMANAC_WASM_SDK`
-//! says.
+//! says. Given a setup's address or file (`almanac-admin mechanic.example.com`), it opens on
+//! founding a ledger from it.
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
@@ -10,6 +11,9 @@ const ICON: &[u8] = include_bytes!("../../../icons/web/icon-512.png");
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+    if let Some(setup) = std::env::args().nth(1) {
+        almanac_admin::SETUP.set(setup).ok();
+    }
     launch(
         LaunchConfig::new().with_window(
             WindowConfig::new(almanac_admin::app)
