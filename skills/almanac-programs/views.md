@@ -87,7 +87,8 @@ default unless another is marked `*`:
 There are no tables: a list with a `row` for each thing does it. Rows get narrow on a phone: put
 long text in a `column`. Elements show after those sent before them in the same parent, unless
 `.before("id")` says where. For rows that come and go, keep the ids you sent in the view's fields,
-and `out.remove` those that are gone.
+and `out.remove` those that are gone. A row sent again keeps its place: when their order changes,
+remove them and send them again in the new one.
 
 ## Signals
 
