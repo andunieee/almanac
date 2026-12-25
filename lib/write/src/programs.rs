@@ -65,9 +65,30 @@ pub const LANGUAGE: &str = "rust";
 
 /// Where the skill that says how to write the programs is (`skills/almanac-programs` in the
 /// repository), with the files it points to: the model reads it with the `fetch` tool, which
-/// must reach it.
+/// answers with the files this was built with.
 pub const SKILL: &str =
     "https://raw.githubusercontent.com/almanac/almanac/master/skills/almanac-programs/";
+
+macro_rules! skill {
+    ($($file:literal),*) => {
+        &[$(($file, include_str!(concat!("../../../skills/almanac-programs/", $file)))),*]
+    };
+}
+const SKILL_FILES: &[(&str, &str)] = skill![
+    "SKILL.md",
+    "cli.md",
+    "reports.md",
+    "schema.md",
+    "state.md",
+    "views.md"
+];
+
+/// What the file of the skill at `url` has.
+pub fn skill_file(url: &almanac_llm::reqwest::Url) -> Option<&'static str> {
+    let name = url.as_str().strip_prefix(SKILL)?;
+    let (_, text) = SKILL_FILES.iter().find(|(file, _)| *file == name)?;
+    Some(text)
+}
 
 /// What the model is told in a conversation about the programs of the ledger called `name`.
 pub fn system(name: &str) -> String {
@@ -358,7 +379,11 @@ pub fn published_note(compiled: usize, rejected: usize) -> String {
 /// `ours`, written from `base`, with what changed from it to `theirs`, published since. Returns
 /// the files, and those changed both ways, which have both changes between conflict marks.
 pub fn rebase(base: &Files, ours: &Files, theirs: &Files) -> (Files, Vec<String>) {
-    let mut names: Vec<&String> = base.keys().chain(ours.keys()).chain(theirs.keys()).collect();
+    let mut names: Vec<&String> = base
+        .keys()
+        .chain(ours.keys())
+        .chain(theirs.keys())
+        .collect();
     names.sort();
     names.dedup();
     let mut files = Files::new();
@@ -1103,14 +1128,24 @@ mod tests {
     #[test]
     fn rebase_brings_in_what_was_published() {
         let files = |pairs: &[(&str, &str)]| -> Files {
-            (pairs.iter()).map(|(n, t)| (n.to_string(), t.to_string())).collect()
+            (pairs.iter())
+                .map(|(n, t)| (n.to_string(), t.to_string()))
+                .collect()
         };
         let base = files(&[("state.rs", "a\n-\nb\n"), ("view_main.rs", "v\n")]);
-        let ours = files(&[("state.rs", "A\n-\nb\n"), ("view_main.rs", "v\n"), ("schema.rs", "s\n")]);
+        let ours = files(&[
+            ("state.rs", "A\n-\nb\n"),
+            ("view_main.rs", "v\n"),
+            ("schema.rs", "s\n"),
+        ]);
         let theirs = files(&[("state.rs", "a\n-\nB\n"), ("report_r.rs", "r\n")]);
         let (merged, conflicts) = rebase(&base, &ours, &theirs);
         assert!(conflicts.is_empty());
-        let expected = [("state.rs", "A\n-\nB\n"), ("schema.rs", "s\n"), ("report_r.rs", "r\n")];
+        let expected = [
+            ("state.rs", "A\n-\nB\n"),
+            ("schema.rs", "s\n"),
+            ("report_r.rs", "r\n"),
+        ];
         assert_eq!(merged, files(&expected));
     }
 

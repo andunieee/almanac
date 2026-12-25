@@ -7,6 +7,7 @@ use crate::llm::{
     http_builder,
     reqwest::{Method, Url, header::HeaderMap, redirect},
 };
+use crate::programs;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
@@ -129,6 +130,9 @@ impl Fetch {
                 "{url} isn't one of the addresses that can be read."
             ));
         }
+        if let Some(text) = programs::skill_file(&url) {
+            return Ok(said("HTTP 200 OK, text/markdown", text, true, args.from));
+        }
         let mut request = match &*self.reach {
             Reach::Anywhere => {
                 let method = args.method.as_deref().unwrap_or("GET").trim();
@@ -170,26 +174,11 @@ impl Fetch {
                 break;
             }
         }
-        let mut said = format!("HTTP {status}, {kind}");
-        match std::str::from_utf8(&body) {
-            Ok(text) => {
-                let from = (args.from.unwrap_or(0) as usize).min(text.len());
-                let from = (0..=from)
-                    .rev()
-                    .find(|&i| text.is_char_boundary(i))
-                    .unwrap_or(0);
-                said.push_str(&format!(", {} bytes", text.len()));
-                if !whole {
-                    said.push_str(" (the first of more)");
-                }
-                if from > 0 {
-                    said.push_str(&format!(", from byte {from}"));
-                }
-                said.push_str(":\n\n");
-                said.push_str(&text[from..]);
-            }
-            Err(_) => said.push_str(&format!(", {} bytes, which isn't text.", body.len())),
-        }
+        let head = format!("HTTP {status}, {kind}");
+        let said = match std::str::from_utf8(&body) {
+            Ok(text) => said(&head, text, whole, args.from),
+            Err(_) => format!("{head}, {} bytes, which isn't text.", body.len()),
+        };
         match status.is_success() {
             true => Ok(said),
             false => Err(said),
@@ -210,6 +199,25 @@ impl Fetch {
             (true, method) => format!("{method} {url}: {line}"),
         }
     }
+}
+
+/// What the model is told of a body that's text, from byte `from`.
+fn said(head: &str, text: &str, whole: bool, from: Option<u64>) -> String {
+    let from = (from.unwrap_or(0) as usize).min(text.len());
+    let from = (0..=from)
+        .rev()
+        .find(|&i| text.is_char_boundary(i))
+        .unwrap_or(0);
+    let mut said = format!("{head}, {} bytes", text.len());
+    if !whole {
+        said.push_str(" (the first of more)");
+    }
+    if from > 0 {
+        said.push_str(&format!(", from byte {from}"));
+    }
+    said.push_str(":\n\n");
+    said.push_str(&text[from..]);
+    said
 }
 
 #[derive(Deserialize)]
@@ -240,9 +248,7 @@ mod tests {
         let allows = |url: &str| reach.allows(&Url::parse(url).unwrap());
         assert!(allows("https://raw.example.com/almanac/skills/SKILL.md"));
         assert!(allows("https://raw.example.com/almanac/skills/a/b.md"));
-        assert!(!allows(
-            "https://raw.example.com/almanac/skills/../secrets"
-        ));
+        assert!(!allows("https://raw.example.com/almanac/skills/../secrets"));
         assert!(!allows("https://raw.example.com/almanac/skillsx"));
         assert!(!allows("http://raw.example.com/almanac/skills/SKILL.md"));
         assert!(!allows(
