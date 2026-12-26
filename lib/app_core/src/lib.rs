@@ -37,6 +37,7 @@ use almanac::{
     ViewSession, entry_values, now_secs,
 };
 use almanac_common::entry::{EntryId, PeerPrefix, StoredEntry};
+use almanac_i18n::{Language, t};
 pub use almanac_common::schema::PathKey;
 use almanac_common::schema::{
     EntrySchema, LabelRequest, PathSchema, StateLabelRequest, parse_path,
@@ -62,6 +63,9 @@ use std::{
 /// The models this device picked of those the ledgers lend for inference, in its data.
 const INFERENCE: &str = "inference.json";
 
+/// The language the user picked, if they did, in its data.
+const LANGUAGE: &str = "language";
+
 /// The paths of the ledgers' states this device left unfolded, in its data.
 const UNFOLDED: &str = "unfolded.json";
 
@@ -81,7 +85,7 @@ impl From<anyhow::Error> for AppError {
 impl From<RunError> for AppError {
     fn from(err: RunError) -> Self {
         match err {
-            RunError::Rejected(reason) => AppError::Failed(format!("Not allowed: {reason}")),
+            RunError::Rejected(reason) => AppError::Failed(t!("not-allowed", why = reason.to_string())),
             err => AppError::Failed(err.to_string()),
         }
     }
@@ -421,7 +425,7 @@ impl Shared {
         self.node
             .cmd_tx
             .send(cmd)
-            .map_err(|_| failed("The sync node is gone."))
+            .map_err(|_| failed(t!("node-gone")))
     }
 
     fn current(&self) -> Option<(Arc<Ledger>, Arc<Engine<RedbStore>>)> {
@@ -495,7 +499,7 @@ impl Shared {
     fn current_ledger(&self) -> Result<Arc<Ledger>, AppError> {
         self.current()
             .map(|(ledger, _)| ledger)
-            .ok_or_else(|| failed("There's no ledger."))
+            .ok_or_else(|| failed(t!("no-ledger")))
     }
 
     /// Runs a ledger's view called `view` (or else its first), dropping the one running, or
@@ -649,6 +653,8 @@ impl AlmanacApp {
         said: &dyn Fn(String),
     ) -> Result<Arc<Self>, AppError> {
         let data_dir = data_dir.map(PathBuf::from).unwrap_or_else(default_data_dir);
+        let language = std::fs::read_to_string(data_dir.join(LANGUAGE)).ok();
+        almanac_i18n::pick(language.and_then(|tag| Language::of(tag.trim())));
         let secret = net::load_or_create_secret(&data_dir)?;
         let name = std::fs::read_to_string(data_dir.join("name"))
             .map(|n| n.trim().to_string())
@@ -659,15 +665,13 @@ impl AlmanacApp {
         let ledgers = data_dir.join("ledgers");
         let opening = |name: &str, step| {
             said(match step {
-                Opening::Compiling => format!("Opening {name}: compiling its programs…"),
-                Opening::Applying => {
-                    format!("Opening {name}: running its entries through its state module…")
-                }
+                Opening::Compiling => t!("opening-compiling", ledger = name),
+                Opening::Applying => t!("opening-applying", ledger = name),
             })
         };
         let (library, problems) =
             Library::open_saying(&ledgers, net::author_of(&secret), &opening)?;
-        said("Starting its view, and syncing…".into());
+        said(t!("opening-view"));
         let library = Arc::new(library);
         let book = Arc::new(Mutex::new(PeerBook::open(data_dir.join("peers.json"))?));
         for problem in problems {
@@ -744,10 +748,10 @@ impl AlmanacApp {
             Some((ledger, view_name, engine)) => {
                 let (tree, status) = engine.view();
                 let halted = ledger.env().halted().ok().flatten().map(|(id, why)| {
-                    format!(
-                        "It's halted at the entry of {}, and shows its state from right before \
-                         it, until that entry changes or the ledger does: {why}",
-                        time::label(id.secs(), None)
+                    t!(
+                        "halted",
+                        when = time::label(id.secs(), None),
+                        why = why.to_string()
                     )
                 });
                 let config = ledger.config();
@@ -775,9 +779,7 @@ impl AlmanacApp {
                 },
                 // while one is joined, how that goes
                 status: match own.is_empty() {
-                    true => "There's no ledger yet: get one from a peer, or found one in the \
-                             admin app."
-                        .into(),
+                    true => t!("no-ledger-yet"),
                     false => own,
                 },
                 dictation: false,
@@ -814,7 +816,7 @@ impl AlmanacApp {
     pub fn select_view(&self, id: String, view: String) -> Result<(), AppError> {
         let ledger = self.ledger(&id)?;
         if ledger.config().view(&view).is_none() {
-            return Err(failed(format!("The ledger has no view called {view}.")));
+            return Err(failed(t!("view-unknown", view = view)));
         }
         self.shared.select(Some(ledger), Some(view));
         Ok(())
@@ -828,7 +830,7 @@ impl AlmanacApp {
             .shared
             .library
             .update_state(&id, wasm)
-            .map_err(|e| failed(format!("Couldn't run it: {e:#}")))?;
+            .map_err(|e| failed(t!("cannot-run", why = format!("{e:#}"))))?;
         self.shared.changed_config(&id);
         Ok(report.rejected.len() as u32)
     }
@@ -846,12 +848,12 @@ impl AlmanacApp {
         if let Role::View(name) | Role::Report(name) = &role
             && name.trim().is_empty()
         {
-            return Err(failed("It needs a name."));
+            return Err(failed(t!("needs-name")));
         }
         self.shared
             .library
             .set_module(&id, &role, wasm)
-            .map_err(|e| failed(format!("Couldn't run it: {e:#}")))?;
+            .map_err(|e| failed(t!("cannot-run", why = format!("{e:#}"))))?;
         self.shared.changed_config(&id);
         Ok(())
     }
@@ -861,7 +863,7 @@ impl AlmanacApp {
         let ledger = self.ledger(&ledger)?;
         let config = ledger.config();
         let account = (config.inference.get(index as usize))
-            .ok_or_else(|| failed("The ledger doesn't lend that model anymore."))?;
+            .ok_or_else(|| failed(t!("model-gone")))?;
         let mut picks = self.shared.picks();
         picks.insert(ledger.id.to_hex(), (account.id(), account.model.clone()));
         let path = self.shared.data_dir.join(INFERENCE);
@@ -894,7 +896,7 @@ impl AlmanacApp {
     /// Renames a ledger, as its leader.
     pub fn rename_ledger(&self, id: String, name: String) -> Result<(), AppError> {
         if name.trim().is_empty() {
-            return Err(failed("The name can't be empty."));
+            return Err(failed(t!("empty-name")));
         }
         self.shared
             .reconfigure(&parse_ledger(&id)?, |c| c.name = name, Modules::new())?;
@@ -927,18 +929,19 @@ impl AlmanacApp {
 
     /// Becomes a member of the ledger an invite is to, and joins it.
     pub fn join(&self, code: String) -> Result<(), AppError> {
-        let invite: almanac_node::Invite = code.parse()?;
+        let invite: almanac_node::Invite =
+            code.parse().map_err(|_| failed(t!("not-an-invite")))?;
         if invite.leader == self.shared.node.node_id {
-            return Err(failed("That's this device's own invite."));
+            return Err(failed(t!("own-invite")));
         }
         if self.shared.library.contains(&invite.ledger) {
-            return Err(failed("That ledger is here already."));
+            return Err(failed(t!("already-here")));
         }
         lock(&self.shared.book).add(invite.leader, invite.ledger)?;
         lock(&self.shared.joining).insert(invite.ledger, invite.leader);
         let inviter = self.shared.peer_called(&invite.leader);
         self.shared
-            .set_status(format!("Asking {inviter} to let this device in…"));
+            .set_status(t!("asking-in", peer = inviter));
         self.shared.cmd(net::Cmd::Join { invite })
     }
 
@@ -947,9 +950,9 @@ impl AlmanacApp {
     pub fn set_role(&self, id: String, peer: String, role: String) -> Result<(), AppError> {
         let ledger = self.ledger(&id)?;
         let key = *parse_peer(&peer)?.as_bytes();
-        let role = MemberRole::parse(&role).ok_or_else(|| failed("That isn't a role."))?;
+        let role = MemberRole::parse(&role).ok_or_else(|| failed(t!("not-a-role")))?;
         if !ledger.config().is_member(&key) {
-            return Err(failed("Only a member has a role."));
+            return Err(failed(t!("only-members-roles")));
         }
         self.shared.reconfigure(
             &ledger.id,
@@ -975,7 +978,7 @@ impl AlmanacApp {
         let key = *parse_peer(&peer)?.as_bytes();
         let name = name.trim().to_string();
         if name.is_empty() {
-            return Err(failed("The name can't be empty."));
+            return Err(failed(t!("empty-name")));
         }
         let me = *self.shared.node.node_id.as_bytes();
         let led = self
@@ -989,9 +992,7 @@ impl AlmanacApp {
             })
             .collect::<Vec<_>>();
         if led.is_empty() {
-            return Err(failed(
-                "Only a leader of a ledger it's a member of names it.",
-            ));
+            return Err(failed(t!("only-leaders-name")));
         }
         for ledger in led {
             if ledger.config().name_of(&key) == Some(name.as_str()) {
@@ -1010,6 +1011,15 @@ impl AlmanacApp {
         Ok(())
     }
 
+    /// Speaks `language` from now on, or the device's again.
+    pub fn pick_language(&self, language: Option<Language>) -> Result<(), AppError> {
+        let path = self.shared.data_dir.join(LANGUAGE);
+        std::fs::write(path, language.map_or("", Language::tag))
+            .map_err(|e| failed(e.to_string()))?;
+        almanac_i18n::pick(language);
+        Ok(())
+    }
+
     /// What this device goes by.
     pub fn name(&self) -> String {
         lock(&self.shared.name).clone()
@@ -1020,10 +1030,10 @@ impl AlmanacApp {
     pub fn rename(&self, name: String) -> Result<(), AppError> {
         let name = name.trim().to_string();
         if name.is_empty() {
-            return Err(failed("The name can't be empty."));
+            return Err(failed(t!("empty-name")));
         }
         std::fs::write(self.shared.data_dir.join("name"), &name)
-            .map_err(|e| failed(format!("Couldn't save the name: {e}")))?;
+            .map_err(|e| failed(t!("cannot-save-name", why = e.to_string())))?;
         *lock(&self.shared.name) = name.clone();
         self.shared.cmd(net::Cmd::Rename { name: name.clone() })?;
         let me = self.shared.node.node_id.to_string();
@@ -1147,10 +1157,10 @@ impl AlmanacApp {
         } else {
             &values
         })
-        .map_err(|e| failed(format!("The values aren't valid JSON: {e}")))?;
+        .map_err(|e| failed(t!("invalid-json", why = e.to_string())))?;
         let kind = kind.trim().to_string();
         if kind.is_empty() {
-            return Err(failed("The kind can't be empty."));
+            return Err(failed(t!("empty-kind")));
         }
         let id = parse_id(&id)?;
         {
@@ -1174,7 +1184,7 @@ impl AlmanacApp {
     pub fn revert_entry(&self, id: String, version: String) -> Result<(), AppError> {
         let ledger = self.shared.current_ledger()?;
         let key = almanac_common::entry::from_hex(&version)
-            .ok_or_else(|| failed("That's not a version."))?;
+            .ok_or_else(|| failed(t!("not-a-version")))?;
         ledger.env().revert(parse_id(&id)?, &key)?;
         self.shared.changed_entries(&ledger.id, true);
         Ok(())
@@ -1261,7 +1271,7 @@ impl AlmanacApp {
             }
             time::day_start(date)
                 .map(Some)
-                .ok_or_else(|| failed(format!("{date} isn't a date like 2026-12-31.")))
+                .ok_or_else(|| failed(t!("not-a-date", date = date)))
         };
         let query = almanac_common::report::EntriesQuery {
             since: day(&from)?,
@@ -1288,7 +1298,7 @@ impl AlmanacApp {
                     deleted,
                     when_text: time::label(entry.when(), entry.until),
                     author: if entry.author == self.shared.me {
-                        "this device".into()
+                        t!("this-device")
                     } else if name.is_empty() {
                         entry.author.to_hex().chars().take(8).collect()
                     } else {
@@ -1341,7 +1351,7 @@ impl AlmanacApp {
                 let ledger = self.shared.current_ledger()?;
                 let provider = (self.shared.inference(&ledger))
                     .map(|a| almanac_llm::pool::provider(&a, &a.model))
-                    .ok_or_else(|| failed("This ledger's leader lends no model to ask."))?;
+                    .ok_or_else(|| failed(t!("no-model-ask")))?;
                 let ask = ask::Ask::start(
                     ledger,
                     provider,
@@ -1381,14 +1391,14 @@ impl AlmanacApp {
         let started = (|| {
             let said = said.trim().to_string();
             if said.is_empty() {
-                return Err(failed("Say what to put in first."));
+                return Err(failed(t!("dictate-nothing")));
             }
             let (ledger, engine) = shared
                 .current()
-                .ok_or_else(|| failed("There's no ledger."))?;
+                .ok_or_else(|| failed(t!("no-ledger")))?;
             let provider = (shared.inference(&ledger))
                 .map(|a| almanac_llm::pool::provider(&a, &a.model))
-                .ok_or_else(|| failed("This ledger's leader lends no model for dictation."))?;
+                .ok_or_else(|| failed(t!("no-model-dictation")))?;
             Ok((said, provider, engine, ledger.name()))
         })();
         async move {
@@ -1418,7 +1428,7 @@ impl AlmanacApp {
             .current()
             .and_then(|(ledger, _)| ledger.config().speech.into_iter().next())
             .map(|speech| almanac_llm::pool::provider(&speech, &speech.model))
-            .ok_or_else(|| failed("This ledger's leader lends no model for speech."));
+            .ok_or_else(|| failed(t!("no-model-speech")));
         async move {
             let provider = provider?;
             let llm = shared.llm.clone();
@@ -1593,7 +1603,7 @@ impl AlmanacApp {
         self.shared
             .library
             .get(&parse_ledger(id)?)
-            .ok_or_else(|| failed("That ledger isn't here anymore."))
+            .ok_or_else(|| failed(t!("ledger-gone")))
     }
 
     /// A ledger, which is `selected` or not.
@@ -1805,13 +1815,14 @@ fn handle_node_events(events: mpsc::Receiver<net::Event>, shared: &Arc<Shared>) 
                     .map(|l| l.name.clone())
                     .unwrap_or_else(|| ledger.short());
                 match result {
-                    Ok(()) => shared.set_status(format!(
-                        "Joined {name}: getting its entries from {}…",
-                        shared.peer_called(&peer)
+                    Ok(()) => shared.set_status(t!(
+                        "joined-getting",
+                        ledger = name,
+                        peer = shared.peer_called(&peer)
                     )),
                     Err(err) => {
                         lock(&shared.joining).remove(&ledger);
-                        shared.set_status(format!("Couldn't get {name}: {err}"))
+                        shared.set_status(t!("cannot-get", ledger = name, why = err.to_string()))
                     }
                 }
             }
@@ -1821,10 +1832,11 @@ fn handle_node_events(events: mpsc::Receiver<net::Event>, shared: &Arc<Shared>) 
                 received,
             } => {
                 if lock(&shared.joining).contains_key(&ledger) {
-                    shared.set_status(format!(
-                        "Getting {}'s entries from {}: {received} so far…",
-                        name_of(shared, &ledger),
-                        shared.peer_called(&peer)
+                    shared.set_status(t!(
+                        "getting",
+                        ledger = name_of(shared, &ledger),
+                        peer = shared.peer_called(&peer),
+                        count = received
                     ));
                 }
             }
@@ -1832,9 +1844,10 @@ fn handle_node_events(events: mpsc::Receiver<net::Event>, shared: &Arc<Shared>) 
                 ledger, received, ..
             } => {
                 if lock(&shared.joining).contains_key(&ledger) {
-                    shared.set_status(format!(
-                        "Running {}'s {received} entries through its state module…",
-                        name_of(shared, &ledger)
+                    shared.set_status(t!(
+                        "applying",
+                        ledger = name_of(shared, &ledger),
+                        count = received
                     ));
                 }
             }
@@ -1847,7 +1860,7 @@ fn handle_node_events(events: mpsc::Receiver<net::Event>, shared: &Arc<Shared>) 
                 if !settled {
                     book().note(format!("{name}'s log doesn't stand yet, after {from}'s"));
                 } else if lock(&shared.joining).contains_key(&ledger) {
-                    shared.set_status(format!("Got {name}'s log from {from}: syncing the rest…"));
+                    shared.set_status(t!("got-log", ledger = name, peer = from));
                 }
             }
             net::Event::Error(msg) => book().note(msg),
@@ -1876,13 +1889,13 @@ where
                     let _ = tx.send(Ok(runtime.block_on(make())));
                 }
                 Err(err) => {
-                    let _ = tx.send(Err(failed(format!("Couldn't start: {err}"))));
+                    let _ = tx.send(Err(failed(t!("cannot-start", why = err.to_string()))));
                 }
             }
         });
     async move {
-        spawned.map_err(|e| failed(format!("Couldn't start: {e}")))?;
-        rx.await.map_err(|_| failed("It stopped halfway."))?
+        spawned.map_err(|e| failed(t!("cannot-start", why = e.to_string())))?;
+        rx.await.map_err(|_| failed(t!("stopped-halfway")))?
     }
 }
 
@@ -1900,7 +1913,7 @@ impl AlmanacApp {
         self.shared
             .current()
             .map(|(ledger, _)| ledger)
-            .ok_or_else(|| failed("There's no ledger."))
+            .ok_or_else(|| failed(t!("no-ledger")))
     }
 
     /// The parameters the selected ledger's report called `name` takes, which may come from its
@@ -1956,15 +1969,15 @@ fn ledger_name(config: &almanac::Config) -> String {
 }
 
 fn parse_ledger(id: &str) -> Result<LedgerId, AppError> {
-    id.parse().map_err(|_| failed("That's not a ledger."))
+    id.parse().map_err(|_| failed(t!("not-a-ledger")))
 }
 
 fn parse_id(id: &str) -> Result<EntryId, AppError> {
-    id.parse().map_err(|_| failed("That's not an entry."))
+    id.parse().map_err(|_| failed(t!("not-an-entry")))
 }
 
 fn parse_peer(id: &str) -> Result<PublicKey, AppError> {
-    id.trim().parse().map_err(|_| failed("That's not a peer."))
+    id.trim().parse().map_err(|_| failed(t!("not-a-peer")))
 }
 
 fn values_json(values: &[(String, rmpv::Value)]) -> String {

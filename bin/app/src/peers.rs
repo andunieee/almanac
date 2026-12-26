@@ -5,6 +5,7 @@
 use freya::prelude::*;
 use almanac_app_core::{NearbyView, PeerView, PeersView};
 
+use almanac_i18n::t;
 use crate::{model::use_model, platform, theme::use_palette, widgets::*};
 
 #[derive(PartialEq)]
@@ -36,23 +37,21 @@ impl Component for PeersScreen {
             .maybe(peers.can_invite, |el| el.child(Invite))
             .maybe(vpn(), |el| {
                 el.child(small(
-                    "A VPN carries this device's traffic, so peers on the local network can't \
-                     find it, nor it them. Let Almanac bypass the VPN (e.g. exclude it in the \
-                     VPN app) to find them; peers are still reached over the internet.",
+                    t!("vpn"),
                     p.text_muted,
                 ))
             })
             .maybe(!peers.nearby.is_empty(), |el| {
-                el.child(heading("Around")).children(
+                el.child(heading(t!("around"))).children(
                     peers
                         .nearby
                         .iter()
                         .map(|n| Nearby(n.clone()).into_element()),
                 )
             })
-            .child(heading("Peers"))
+            .child(heading(t!("peers")))
             .maybe(peers.known.is_empty(), |el| {
-                el.child(small("None yet.", p.text_muted))
+                el.child(small(t!("none-yet"), p.text_muted))
             })
             .children(
                 peers
@@ -61,14 +60,15 @@ impl Component for PeersScreen {
                     .map(|peer| Peer(peer.clone()).into_element()),
             )
             .maybe(!peers.known.is_empty(), |el| {
-                el.child(button_row().child(Btn::new("Sync now").outline().on_press(sync)))
+                el.child(button_row().child(Btn::new(t!("sync-now")).outline().on_press(sync)))
             })
             .maybe(!peers.log.is_empty(), |el| {
                 el.child(
                     button_row().child(
                         Btn::new(format!(
-                            "{} What happened",
-                            if log_open() { "▾" } else { "▸" }
+                            "{} {}",
+                            if log_open() { "▾" } else { "▸" },
+                            t!("what-happened")
                         ))
                         .text()
                         .on_press(move |()| log_open.toggle()),
@@ -99,30 +99,30 @@ impl Component for ThisDevice {
         let peers = &self.0;
         let rename = if renaming() {
             button_row()
-                .child(Btn::new("Save").text().on_press(move |()| {
+                .child(Btn::new(t!("save")).text().on_press(move |()| {
                     let failed = model.rename(&name.peek());
                     renaming.set(failed.is_some());
                     problem.set(failed);
                 }))
-                .child(Btn::new("Cancel").text().on_press(move |()| {
+                .child(Btn::new(t!("cancel")).text().on_press(move |()| {
                     renaming.set(false);
                     problem.set(None);
                 }))
         } else {
             let current = peers.name.clone();
-            button_row().child(Btn::new("Rename").text().on_press(move |()| {
+            button_row().child(Btn::new(t!("rename")).text().on_press(move |()| {
                 name.set(current.clone());
                 renaming.set(true);
             }))
         };
         card(&p)
             .child(heading(if peers.name.is_empty() {
-                "This device".to_string()
+                t!("this-device-title")
             } else {
                 peers.name.clone()
             }))
             .maybe(renaming(), |el| {
-                el.child(Field::new(name).label("Name".to_string()))
+                el.child(Field::new(name).label(t!("name")))
             })
             .maybe_child(failure(&p, problem.read().clone()))
             .child(rename)
@@ -148,9 +148,9 @@ impl Component for Invite {
         };
         let shown = invite.read().clone();
         card(&p)
-            .child(heading("Invite a device"))
+            .child(heading(t!("invite-device")))
             .child(small(
-                "The device that reads it becomes a member. Each invite is used once.",
+                t!("invite-device-help"),
                 p.text_muted,
             ))
             .maybe_child(failure(&p, problem.read().clone()))
@@ -161,7 +161,7 @@ impl Component for Invite {
                     .maybe_child(qr_view(&shown.qr, 240.))
                     .child(
                         button_row().child(
-                            Btn::new("Copy")
+                            Btn::new(t!("copy"))
                                 .outline()
                                 .on_press(move |()| platform::copy(copied.clone())),
                         ),
@@ -170,9 +170,9 @@ impl Component for Invite {
             .child(
                 button_row().child(
                     Btn::new(if shown.is_some() {
-                        "New invite"
+                        t!("new-invite")
                     } else {
-                        "Make an invite"
+                        t!("make-invite")
                     })
                     .on_press(make),
                 ),
@@ -187,20 +187,11 @@ impl Component for Nearby {
     fn render(&self) -> impl IntoElement {
         let p = use_palette();
         let nearby = &self.0;
-        let has = if !nearby.shared.is_empty() {
-            format!(
-                "Has {}{}",
-                nearby.shared.join(", "),
-                if nearby.others > 0 {
-                    format!(" and {} more", nearby.others)
-                } else {
-                    String::new()
-                }
-            )
-        } else if nearby.others > 0 {
-            format!("Has {} ledgers this device doesn't", nearby.others)
-        } else {
-            "Has no ledgers".into()
+        let has = match (nearby.shared.join(", "), nearby.others) {
+            (shared, 0) if shared.is_empty() => t!("has-none"),
+            (shared, others) if shared.is_empty() => t!("has-others", others = others),
+            (shared, 0) => t!("has", ledgers = shared),
+            (shared, others) => t!("has-and-more", ledgers = shared, others = others),
         };
         card(&p)
             .child(title(if nearby.name.is_empty() {
@@ -209,7 +200,7 @@ impl Component for Nearby {
                 nearby.name.clone()
             }))
             .child(small(
-                format!("On the {}", nearby.around.join(" and ")),
+                around(&nearby.around),
                 p.text_muted,
             ))
             .child(small(has, p.text_muted))
@@ -240,13 +231,13 @@ impl Component for Peer {
                 let (model, id) = (model.clone(), id.clone());
                 let current = peer.name.clone();
                 if renaming() {
-                    Btn::new("Save").text().on_press(move |()| {
+                    Btn::new(t!("save")).text().on_press(move |()| {
                         let failed = model.name_peer(&id, &name.peek());
                         renaming.set(failed.is_some());
                         problem.set(failed);
                     })
                 } else {
-                    Btn::new("Rename").text().on_press(move |()| {
+                    Btn::new(t!("rename")).text().on_press(move |()| {
                         name.set(current.clone());
                         renaming.set(true);
                     })
@@ -257,14 +248,18 @@ impl Component for Peer {
             button_row()
                 .maybe_child(rename)
                 .child(
-                    Btn::new(if peer.blocked { "Unblock" } else { "Block" })
+                    Btn::new(if peer.blocked {
+                    t!("unblock")
+                } else {
+                    t!("block")
+                })
                         .text()
                         .on_press(move |()| {
                             problem.set(block_model.block_peer(&block_id, !blocked))
                         }),
                 )
                 .child(
-                    Btn::new("Forget")
+                    Btn::new(t!("forget"))
                         .text()
                         .on_press(move |()| problem.set(model.forget_peer(&forget_id))),
                 )
@@ -280,7 +275,7 @@ impl Component for Peer {
                 !peer.calls_itself.is_empty() && peer.calls_itself != peer.name,
                 |el| {
                     el.child(small(
-                        format!("Calls itself {}", peer.calls_itself),
+                        t!("calls-itself", name = peer.calls_itself.as_str()),
                         p.text_muted,
                     ))
                 },
@@ -288,35 +283,35 @@ impl Component for Peer {
             .child(small(status(peer), p.text_muted))
             .maybe(!peer.shared.is_empty(), |el| {
                 el.child(small(
-                    format!("Member of {}", peer.shared.join(", ")),
+                    t!("member-of", ledgers = peer.shared.join(", ")),
                     p.text_muted,
                 ))
             })
             .maybe(peer.shared.is_empty() && peer.offers.is_empty(), |el| {
-                el.child(small("Not a member of this ledger", p.text_muted))
+                el.child(small(t!("not-member"), p.text_muted))
             })
             .maybe(!peer.last_sync.is_empty(), |el| {
                 el.child(small(
-                    format!("Last synced {}", peer.last_sync),
+                    t!("last-synced", when = peer.last_sync.as_str()),
                     p.text_muted,
                 ))
             })
             .maybe(!peer.problem.is_empty() && !peer.connected, |el| {
                 el.child(small(
-                    format!("Unreachable: {}", peer.problem),
+                    t!("unreachable", why = peer.problem.as_str()),
                     p.text_muted,
                 ))
             })
             .children(peer.offers.iter().map(|offer| {
                 let (model, id, ledger) = (model.clone(), id.clone(), offer.id.clone());
                 button_row()
-                    .child(label().font_size(12.).color(p.text_muted).text(format!(
-                        "Shares {} ({} KiB) with this device",
-                        offer.name,
-                        offer.size / 1024
+                    .child(label().font_size(12.).color(p.text_muted).text(t!(
+                        "shares",
+                        ledger = offer.name.as_str(),
+                        size = (offer.size / 1024)
                     )))
                     .child(
-                        Btn::new("Get it")
+                        Btn::new(t!("get-it"))
                             .text()
                             .on_press(move |()| problem.set(model.fetch_ledger(&id, &ledger))),
                     )
@@ -324,7 +319,7 @@ impl Component for Peer {
             }))
             .maybe_child(failure(&p, problem.read().clone()))
             .maybe(renaming(), |el| {
-                el.child(Field::new(name).label("Name, for every member".to_string()))
+                el.child(Field::new(name).label(t!("name-for-all")))
             })
             .child(actions)
     }
@@ -334,20 +329,33 @@ impl Component for Peer {
     }
 }
 
+/// Where a peer was seen around.
+fn around(sources: &[String]) -> String {
+    let on = |source: &str| sources.iter().any(|s| s == source);
+    match (on("local network"), on("bluetooth")) {
+        (true, true) => t!("on-both"),
+        (false, true) => t!("on-bluetooth"),
+        _ => t!("on-local-network"),
+    }
+}
+
 fn status(peer: &PeerView) -> String {
     let mut parts = vec![if peer.blocked {
-        "Blocked".to_string()
-    } else if peer.connected && !peer.via.is_empty() {
-        format!("Connected ({})", peer.via)
+        t!("blocked")
     } else if peer.connected {
-        "Connected".into()
+        match peer.via.as_str() {
+            "direct" => t!("connected-direct"),
+            "relay" => t!("connected-relay"),
+            "bluetooth" => t!("connected-bluetooth"),
+            _ => t!("connected"),
+        }
     } else if peer.kept {
-        "Not connected".into()
+        t!("not-connected")
     } else {
-        "Connected to this device before".into()
+        t!("connected-before")
     }];
     if !peer.around.is_empty() {
-        parts.push(format!("on the {}", peer.around.join(" and ")));
+        parts.push(around(&peer.around));
     }
     parts.push(peer.short.clone());
     parts.join(" · ")

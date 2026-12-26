@@ -18,6 +18,8 @@ pub mod theme;
 pub mod widgets;
 
 use freya::prelude::*;
+pub use almanac_i18n::Language;
+use almanac_i18n::t;
 
 use crate::{
     ask::AskScreen,
@@ -44,6 +46,8 @@ pub struct Options {
     pub bluetooth: Option<bool>,
     /// what the device goes by until it's renamed; the platform's name for it when missing
     pub name: Option<String>,
+    /// what it speaks until the user picks a language; the device's when missing
+    pub language: Option<Language>,
 }
 
 /// The whole app: opens it, then shows it, or what kept it from opening.
@@ -59,6 +63,10 @@ pub fn app() -> impl IntoElement {
     let mut opening = use_state(String::new);
     use_hook(move || {
         spawn(async move {
+            almanac_i18n::set_device(match options.language {
+                Some(language) => language,
+                None => platform::language().await,
+            });
             let bluetooth = match options.bluetooth {
                 Some(bluetooth) => bluetooth,
                 None => platform::bluetooth().await,
@@ -93,7 +101,7 @@ pub fn app() -> impl IntoElement {
         (None, Some(err)) => rect()
             .expanded()
             .padding(24.)
-            .child(text(format!("Couldn't open the app: {err}")))
+            .child(text(t!("cannot-open-app", why = err.as_str())))
             .into(),
         (None, None) => rect()
             .expanded()
@@ -141,14 +149,14 @@ impl Section {
         Section::Peers,
     ];
 
-    fn name(self) -> &'static str {
+    fn name(self) -> String {
         match self {
-            Section::Views => "Views",
-            Section::Entries => "Entries",
-            Section::State => "State",
-            Section::Reports => "Reports",
-            Section::Ask => "Ask",
-            Section::Peers => "Peers",
+            Section::Views => t!("tab-views"),
+            Section::Entries => t!("tab-entries"),
+            Section::State => t!("tab-state"),
+            Section::Reports => t!("tab-reports"),
+            Section::Ask => t!("tab-ask"),
+            Section::Peers => t!("tab-peers"),
         }
     }
 }
@@ -217,7 +225,7 @@ impl Component for Shell {
             }
         };
 
-        let titled = |back: Option<Btn>, name: &str| {
+        let titled = |back: Option<Btn>, name: String| {
             rect()
                 .horizontal()
                 .width(Size::fill())
@@ -228,39 +236,39 @@ impl Component for Shell {
                     label()
                         .font_size(18.)
                         .font_weight(FontWeight::SEMI_BOLD)
-                        .text(name.to_string()),
+                        .text(name),
                 )
         };
         let (header, tabs, content): (Element, Option<Rect>, Element) = if opened.read().is_some() {
-            let back = Btn::new("‹ Not now")
+            let back = Btn::new(t!("back-not-now"))
                 .text()
                 .on_press(move |()| opened.set(None));
             (
-                titled(Some(back), "Join a ledger").into(),
+                titled(Some(back), t!("join-a-ledger")).into(),
                 None,
                 OpenedInvite.into(),
             )
         } else if settings() && joining() {
-            let back = Btn::new("‹ Back")
+            let back = Btn::new(t!("back"))
                 .text()
                 .on_press(move |()| joining.set(false));
             (
-                titled(Some(back), "Join a ledger").into(),
+                titled(Some(back), t!("join-a-ledger")).into(),
                 None,
                 JoinScreen.into(),
             )
         } else if joining_one {
             (
-                titled(None, "Joining a ledger").into(),
+                titled(None, t!("joining-a-ledger")).into(),
                 None,
                 JoiningScreen.into(),
             )
         } else if !settings() && no_ledgers {
-            let header = titled(None, "Join a ledger")
+            let header = titled(None, t!("join-a-ledger"))
                 .content(Content::flex())
                 .child(rect().width(Size::flex(1.)));
             let header = header.child(
-                Btn::new("Settings")
+                Btn::new(t!("settings"))
                     .text()
                     .on_press(move |()| nav.open_settings()),
             );
@@ -272,7 +280,7 @@ impl Component for Shell {
                 .padding((8., 4.))
                 .cross_align(Alignment::center())
                 .child(
-                    Btn::new("‹ Back")
+                    Btn::new(t!("back"))
                         .text()
                         .on_press(move |()| settings.set(false)),
                 )
@@ -280,7 +288,7 @@ impl Component for Shell {
                     label()
                         .font_size(18.)
                         .font_weight(FontWeight::SEMI_BOLD)
-                        .text("Settings"),
+                        .text(t!("settings")),
                 );
             (header.into(), None, SettingsScreen.into())
         } else {
@@ -293,7 +301,7 @@ impl Component for Shell {
             let shown = Some(section())
                 .filter(|s| sections.contains(s))
                 .unwrap_or(Section::Views);
-            let labels: Vec<String> = sections.iter().map(|s| s.name().to_string()).collect();
+            let labels: Vec<String> = sections.iter().map(|s| s.name()).collect();
             let selected = sections.iter().position(|s| *s == shown).unwrap_or(0);
             let content: Element = match shown {
                 Section::Views => ViewScreen.into(),
@@ -313,7 +321,7 @@ impl Component for Shell {
                     on_picked: EventHandler::new(move |()| section.set(Section::Views)),
                 }))
                 .child(
-                    Btn::new("Settings")
+                    Btn::new(t!("settings"))
                         .text()
                         .on_press(move |()| nav.open_settings()),
                 );
@@ -346,6 +354,8 @@ impl Component for Shell {
                                     .max_width(Size::px(760.))
                                     .padding(16.)
                                     .spacing(16.)
+                                    // starts over in another language when it's picked
+                                    .key(almanac_i18n::current())
                                     .child(content),
                             ),
                     ),
@@ -364,15 +374,45 @@ impl Component for SettingsScreen {
         rect()
             .width(Size::fill())
             .spacing(12.)
-            .child(heading("Ledgers"))
+            .child(heading(t!("ledgers")))
             .child(
                 button_row().child(
-                    Btn::new("Join a ledger")
+                    Btn::new(t!("join-a-ledger"))
                         .outline()
                         .on_press(move |()| nav.joining.set(true)),
                 ),
             )
             .child(LedgersScreen)
+            .child(heading(t!("language")))
+            .child(LanguagePicker)
+    }
+}
+
+#[derive(PartialEq)]
+struct LanguagePicker;
+
+impl Component for LanguagePicker {
+    fn render(&self) -> impl IntoElement {
+        let model = use_model();
+        let picked = almanac_i18n::picked();
+        let name = |language: Option<Language>| match language {
+            Some(language) => language.name().to_string(),
+            None => t!("language-device"),
+        };
+        let choices = [None].into_iter().chain(Language::ALL.map(Some));
+        Select::new()
+            .cursor(CursorIcon::Pointer)
+            .selected_item(name(picked))
+            .children(choices.map(|language| {
+                let model = model.clone();
+                MenuItem::new()
+                    .selected(language == picked)
+                    .on_press(move |_| {
+                        model.pick_language(language);
+                    })
+                    .child(name(language))
+                    .into_element()
+            }))
     }
 }
 
@@ -396,13 +436,13 @@ impl Component for JoiningScreen {
             .child(CircularLoader::new())
             .child(note(
                 if status.is_empty() {
-                    "Joining…".to_string()
+                    t!("joining")
                 } else {
                     status
                 },
                 p.text_muted,
             ))
-            .child(small("This device's id:", p.text_muted))
+            .child(small(t!("device-id"), p.text_muted))
             .child(code(me, p.text))
     }
 }
@@ -424,7 +464,7 @@ impl Component for LedgerPicker {
             .view
             .ledger
             .clone()
-            .unwrap_or_else(|| "No ledger".into());
+            .unwrap_or_else(|| t!("no-ledger-name"));
         let current = label()
             .font_size(18.)
             .font_weight(FontWeight::SEMI_BOLD)
@@ -474,10 +514,10 @@ impl Component for ViewScreen {
             return rect()
                 .width(Size::fill())
                 .spacing(12.)
-                .child(text("No ledger open."))
+                .child(text(t!("no-ledger-open")))
                 .child(
                     button_row()
-                        .child(Btn::new("Manage ledgers").on_press(move |()| nav.open_settings())),
+                        .child(Btn::new(t!("manage-ledgers")).on_press(move |()| nav.open_settings())),
                 );
         }
         let switch = (view.views.len() > 1).then(|| {

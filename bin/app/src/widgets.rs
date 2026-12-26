@@ -1,5 +1,6 @@
 //! Small building blocks every screen uses: text styles, buttons, cards, fields, tabs.
 
+use almanac_i18n::t;
 use freya::{elements::image::ImageHandle, engine::prelude::AlphaType, prelude::*};
 
 use crate::theme::{Palette, mix, palette, use_palette};
@@ -475,7 +476,7 @@ impl Component for Picker {
         let shown = (self.choices.iter())
             .find(|(value, _)| *value == current)
             .map(|(_, shown)| shown.clone())
-            .unwrap_or_else(|| "Pick one".into());
+            .unwrap_or_else(|| t!("pick-one"));
         let head = rect()
             .horizontal()
             .width(Size::fill())
@@ -511,8 +512,8 @@ impl Component for Picker {
             .map(|(i, _)| i)
             .collect();
         let count = match matching.len() {
-            n if n == self.choices.len() => format!("{n} to pick from"),
-            n => format!("{n} of {}", self.choices.len()),
+            n if n == self.choices.len() => t!("to-pick-from", count = n),
+            n => t!("some-of", count = n, total = self.choices.len()),
         };
         let height = PICKER_ROW * matching.len().clamp(1, PICKER_ROWS) as f32;
         let length = matching.len();
@@ -549,7 +550,7 @@ impl Component for Picker {
             .width(Size::fill())
             .spacing(6.)
             .child(head)
-            .child(Field::new(filter).placeholder("Type to find one".to_string()))
+            .child(Field::new(filter).placeholder(t!("type-to-find")))
             .child(small(count, p.text_muted))
             .child(list)
     }

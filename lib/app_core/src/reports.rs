@@ -6,6 +6,7 @@
 //! report's address in the browser, `http://127.0.0.1:<port>/<report>?<parameters>`, which asks
 //! for the parameters it needs, as servers do, and shows the file. `/` lists the reports.
 
+use almanac_i18n::t;
 use crate::{AppError, Ledger, Library, failed};
 use almanac::{LedgerId, ReportError, ReportHost, ReportModule};
 use almanac_common::report::{Param, Params, ReportFile, escape_html, form_page};
@@ -54,7 +55,7 @@ impl Reports {
 
     fn module(&self, ledger: &Ledger, name: &str) -> Result<ReportModule, AppError> {
         match almanac_node::reports::report(&self.host, ledger, name) {
-            None => Err(failed(format!("There's no report called {name}."))),
+            None => Err(failed(t!("no-such-report", name = name))),
             Some(Err(err)) => Err(failed(err.to_string())),
             Some(Ok(module)) => Ok(module),
         }
@@ -107,8 +108,11 @@ impl Reports {
         let name = ledger.name();
         let port = port_of(&name);
         let listener = TcpListener::bind(("127.0.0.1", port)).map_err(|e| {
-            failed(format!(
-                "Couldn't serve {name}'s reports at port {port}: {e}"
+            failed(t!(
+                "cannot-serve",
+                ledger = name,
+                port = port.to_string(),
+                why = e.to_string()
             ))
         })?;
         lock(&self.served).insert(ledger.id, port);
@@ -168,7 +172,7 @@ impl Reports {
             return Response::text(421, "Not here");
         }
         let Some(ledger) = self.library.get(&id) else {
-            return Response::text(404, "This ledger isn't here anymore.");
+            return Response::text(404, &t!("ledger-gone"));
         };
         let (path, query) = target.split_once('?').unwrap_or((target, ""));
         let name = path.trim_matches('/');
@@ -177,7 +181,7 @@ impl Reports {
             return Response::html(index(&ledger.name(), &names));
         }
         if !names.iter().any(|n| n == name) {
-            return Response::text(404, "There's no such report.");
+            return Response::text(404, &t!("no-such-report", name = name));
         }
         let params = Params::from_query(query);
         let wanted = match self.params(&ledger, name) {
@@ -194,7 +198,7 @@ impl Reports {
         match self.host.run(&module, LedgerSource(ledger), &params) {
             Ok(file) => Response::file(file),
             Err(ReportError::Refused(why)) => Response::text(400, &why),
-            Err(err) => Response::text(500, &format!("This report failed: {err}")),
+            Err(err) => Response::text(500, &t!("report-failed", why = err.to_string())),
         }
     }
 }
@@ -231,7 +235,7 @@ fn index(ledger: &str, names: &[String]) -> String {
         })
         .collect();
     let body = if names.is_empty() {
-        "<p>It has no reports.</p>".to_string()
+        format!("<p>{}</p>", t!("served-none"))
     } else {
         format!("<ul>{links}</ul>")
     };

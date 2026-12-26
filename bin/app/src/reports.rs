@@ -7,6 +7,7 @@ use std::{collections::BTreeMap, rc::Rc};
 use freya::prelude::*;
 use almanac_app_core::{Param, ParamKind, Params};
 
+use almanac_i18n::t;
 use crate::{model::use_model, platform, theme::use_palette, widgets::*};
 
 #[derive(PartialEq)]
@@ -21,12 +22,12 @@ impl Component for ReportsScreen {
             return rect();
         };
         let Some(ledger) = snapshot.view.ledger_id.as_ref() else {
-            return rect().child(text("There's no ledger."));
+            return rect().child(text(t!("no-ledger")));
         };
         let names = model.app.reports();
         if names.is_empty() {
             return rect().width(Size::fill()).child(small(
-                "This ledger has no reports: its leader writes them, in the admin app.",
+                t!("no-reports"),
                 p.text_muted,
             ));
         }
@@ -82,7 +83,7 @@ impl Component for ReportCard {
                 if platform::serves_reports() {
                     match model.app.report_address(&name, &given) {
                         Ok(address) => match platform::open_address(&address) {
-                            Ok(()) => done.set(Some(format!("Opened {address}"))),
+                            Ok(()) => done.set(Some(t!("opened-address", address = address))),
                             Err(err) => problem.set(Some(err)),
                         },
                         Err(err) => problem.set(Some(err.to_string())),
@@ -131,9 +132,9 @@ impl Component for ReportCard {
             .child(
                 button_row().child(
                     Btn::new(match (platform::serves_reports(), busy()) {
-                        (true, _) => "Open",
-                        (false, false) => "Share",
-                        (false, true) => "Making it…",
+                        (true, _) => t!("open"),
+                        (false, false) => t!("share"),
+                        (false, true) => t!("making"),
                     })
                     .enabled(ready)
                     .on_press(make),
@@ -175,7 +176,7 @@ impl Component for ParamField {
         let label = if param.required {
             param.shown().to_string()
         } else {
-            format!("{} (optional)", param.shown())
+            t!("optional", name = param.shown())
         };
         if param.kind == ParamKind::Choice {
             let mut typed = typed;
@@ -185,13 +186,13 @@ impl Component for ParamField {
                 .iter()
                 .find(|c| c.value == picked)
                 .map(|c| c.shown().to_string())
-                .unwrap_or_else(|| "Pick one".into());
+                .unwrap_or_else(|| t!("pick-one"));
             return rect()
                 .width(Size::fill())
                 .spacing(4.)
                 .child(small(label, p.text_muted))
                 .child(if param.choices.is_empty() {
-                    small("There's nothing to pick from yet.", p.text_muted).into_element()
+                    small(t!("nothing-to-pick"), p.text_muted).into_element()
                 } else if param.choices.len() > MANY_CHOICES {
                     Picker {
                         choices: Rc::new(
@@ -218,9 +219,9 @@ impl Component for ParamField {
                 });
         }
         let placeholder = match param.kind {
-            ParamKind::Number => Some("A number".to_string()),
-            ParamKind::Date => Some("yyyy-mm-dd".to_string()),
-            ParamKind::Month => Some("yyyy-mm".to_string()),
+            ParamKind::Number => Some(t!("a-number")),
+            ParamKind::Date => Some(t!("date-format")),
+            ParamKind::Month => Some(t!("month-format")),
             _ => None,
         };
         rect()

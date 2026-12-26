@@ -2,6 +2,7 @@
 //! the first code in it is handed over. The camera is Android's (see `platform::camera`);
 //! elsewhere there's nothing to scan with (`platform::can_scan`).
 
+use almanac_i18n::t;
 use freya::{elements::image::ImageHandle, prelude::*};
 
 use crate::{theme::use_palette, widgets::*};
@@ -57,7 +58,7 @@ impl Component for Scanner {
                 .width(Size::fill())
                 .height(Size::fill())
                 .center()
-                .child(small("Opening the camera…", p.text_muted))
+                .child(small(t!("opening-camera"), p.text_muted))
                 .into_element(),
         };
         rect()

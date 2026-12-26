@@ -4,6 +4,7 @@
 //! the canvas (a button with an action) goes back to the model like a message. The model is the
 //! one of those the ledger's leader lends for inference that this device uses.
 
+use almanac_i18n::t;
 use crate::{AppListener, Ledger};
 use hypereffect::{
     Log, RendererMessage, Value,
@@ -140,10 +141,10 @@ impl Ask {
     pub fn say(self: &Arc<Self>, text: &str) -> Result<(), String> {
         let text = text.trim();
         if text.is_empty() || text.len() > MAX_MESSAGE {
-            return Err("Say something, not too long.".into());
+            return Err(t!("ask-length"));
         }
         if self.busy.swap(true, Ordering::SeqCst) {
-            return Err("Still answering the last message.".into());
+            return Err(t!("ask-busy"));
         }
         self.tell(Speaker::User, text);
         self.answer_in_background(text.to_string());
@@ -216,13 +217,13 @@ impl Ask {
             {
                 Ok(runtime) => runtime.block_on(ask.answer(message)),
                 Err(err) => {
-                    ask.tell(Speaker::Failure, &format!("Couldn't start: {err}"));
+                    ask.tell(Speaker::Failure, &t!("cannot-start", why = err.to_string()));
                     ask.done();
                 }
             }
         });
         if let Err(err) = spawned {
-            self.tell(Speaker::Failure, &format!("Couldn't start: {err}"));
+            self.tell(Speaker::Failure, &t!("cannot-start", why = err.to_string()));
             self.done();
         }
     }

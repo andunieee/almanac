@@ -1,6 +1,7 @@
 //! Runs one of a ledger's views: its handlers send hypereffect messages that the renderer resolves
 //! into widgets, and the actions the user fires go back to them, and may become entries.
 
+use almanac_i18n::t;
 use crate::view::{Input, Renderer, ViewTree};
 use hypereffect::client::{PickedFile, ResolvedTree};
 use hypereffect::{Action, Log, Map, ServerMessage, Value};
@@ -192,7 +193,7 @@ impl<S: Store + Send + Sync + 'static> Guard<'_, S> {
     fn open_session(&mut self) {
         let engine = self.engine;
         let Some(view) = &engine.view else {
-            return self.note("This ledger has no view.");
+            return self.note(t!("view-none"));
         };
         let session = engine
             .env
@@ -207,8 +208,8 @@ impl<S: Store + Send + Sync + 'static> Guard<'_, S> {
                     self.play(output);
                 }
             }
-            Ok(None) => self.note(format!("The ledger has no view called {view}.")),
-            Err(err) => self.note(format!("Couldn't start the view: {err}")),
+            Ok(None) => self.note(t!("view-unknown", view = view.as_str())),
+            Err(err) => self.note(t!("view-failed", why = err.to_string())),
         }
     }
 
@@ -288,10 +289,10 @@ impl<S: Store + Send + Sync + 'static> Guard<'_, S> {
         self.engine.revision.fetch_add(1, Ordering::Relaxed);
         self.inner.restarts += 1;
         if self.inner.restarts > MAX_RESTARTS {
-            self.note(format!("The view keeps crashing: {err}"));
+            self.note(t!("view-keeps-crashing", why = err.to_string()));
             return;
         }
-        self.note(format!("The view crashed and was restarted: {err}"));
+        self.note(t!("view-restarted", why = err.to_string()));
         self.open_session();
     }
 }

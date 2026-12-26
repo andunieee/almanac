@@ -4,8 +4,9 @@
 //! when until when.
 
 use chrono::{
-    Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Timelike, Weekday,
+    Datelike, Duration, Locale, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Timelike, Weekday,
 };
+use almanac_i18n::{Language, t};
 
 /// When an event happened, in local time: at `when` exactly, or sometime from `when` until
 /// `until` (seconds since the unix epoch).
@@ -73,16 +74,16 @@ fn calendar(start: &NaiveDateTime, end: &NaiveDateTime) -> Option<String> {
                 _ => format!("{} – {}", first.year(), last.year()),
             }
         } else if months == 1 {
-            first.format("%B %Y").to_string()
+            month_year(first)
         } else if first.year() == last.year() {
-            format!("{} – {}", first.format("%B"), last.format("%B %Y"))
+            format!("{} – {}", month(first), month_year(last))
         } else {
-            format!("{} – {}", first.format("%B %Y"), last.format("%B %Y"))
+            format!("{} – {}", month_year(first), month_year(last))
         }
     } else if after - first == Duration::days(1) {
         day(first)
     } else if after - first == Duration::days(7) && first.weekday() == Weekday::Mon {
-        format!("the week of {}", first.format("%Y-%m-%d"))
+        t!("time-week", day = day(first))
     } else if (first.year(), first.month()) == (last.year(), last.month()) {
         format!("{} – {}", first.format("%Y-%m-%d"), last.format("%d"))
     } else {
@@ -105,8 +106,13 @@ fn clock(start: &NaiveDateTime, end: &NaiveDateTime) -> Option<String> {
     };
     let label = if start.minute() == 0 && end.minute() == 0 {
         match end_hour - start.hour() {
-            1 => format!("{}, around {}h", day(date), start.hour()),
-            _ => format!("{}, {}–{end_hour}h", day(date), start.hour()),
+            1 => t!("time-around", day = day(date), hour = start.hour()),
+            _ => t!(
+                "time-hours",
+                day = day(date),
+                from = start.hour(),
+                to = end_hour
+            ),
         }
     } else if *end - *start == Duration::minutes(1) {
         start.format("%Y-%m-%d %H:%M").to_string()
@@ -129,6 +135,24 @@ fn span(start: &NaiveDateTime, end: &NaiveDateTime) -> String {
         end.format("%Y-%m-%d %H:%M:%S")
     };
     format!("{} – {end}", start.format("%Y-%m-%d %H:%M:%S"))
+}
+
+fn month(date: NaiveDate) -> String {
+    let locale = match almanac_i18n::current() {
+        Language::English => Locale::en_US,
+        Language::Spanish => Locale::es_ES,
+        Language::Portuguese => Locale::pt_BR,
+        Language::Indonesian => Locale::id_ID,
+    };
+    date.format_localized("%B", locale).to_string()
+}
+
+fn month_year(date: NaiveDate) -> String {
+    t!(
+        "time-month",
+        month = month(date),
+        year = date.year().to_string()
+    )
 }
 
 fn day(date: NaiveDate) -> String {

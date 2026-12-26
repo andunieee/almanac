@@ -9,6 +9,7 @@ use almanac_app_core::{
     AppError, AppView, AskView, DictateMode, FoundEntry, LedgerView, PeersView, AlmanacApp, Role,
     StateRead, VersionView,
 };
+use almanac_i18n::{Language, t};
 
 /// The views, all fetched at once.
 #[derive(Clone, PartialEq)]
@@ -67,7 +68,7 @@ pub async fn open(
         let app = AlmanacApp::open_saying(data_dir, device_name, bluetooth, listener, &said);
         let _ = opened.send(app.map_err(|e| e.to_string()));
     });
-    let app = app.await.map_err(|_| "It stopped while opening.".to_string())??;
+    let app = app.await.map_err(|_| t!("stopped-opening"))??;
     Ok((app, rx))
 }
 
@@ -151,7 +152,7 @@ impl Model {
 
     /// Fails if the new build rejects entries, saying how many.
     pub fn update_state(&self, id: &str, wasm: Vec<u8>) -> Option<String> {
-        self.attempt(|a| rejected(a.update_state(id.into(), wasm)?, "Updated"))
+        self.attempt(|a| rejected(a.update_state(id.into(), wasm)?))
     }
 
     pub fn select_view(&self, ledger: &str, view: &str) -> Option<String> {
@@ -215,6 +216,11 @@ impl Model {
         self.attempt(|a| a.block_peer(id.into(), blocked))
     }
 
+    /// Has the app speak `language`, or else the device's.
+    pub fn pick_language(&self, language: Option<Language>) -> Option<String> {
+        self.attempt(|a| a.pick_language(language))
+    }
+
     pub fn sync_now(&self) -> Option<String> {
         self.attempt(|a| a.sync_now())
     }
@@ -253,7 +259,7 @@ impl Model {
             let found = app.find_entries(kinds, from, to, limit, newest_first, deleted, skip);
             let _ = tx.send(found.map_err(|e| e.to_string()));
         });
-        rx.await.unwrap_or_else(|_| Err("It stopped halfway.".into()))
+        rx.await.unwrap_or_else(|_| Err(t!("stopped-halfway")))
     }
 
     /// The kinds of the selected ledger's newest entries, the most common first, found on a
@@ -315,14 +321,11 @@ impl Model {
     }
 }
 
-/// A change went through, but `rejected` entries aren't in effect under it (for the state module it
-/// was about).
-fn rejected(rejected: u32, done: &str) -> Result<(), AppError> {
+/// The state module was updated, but `rejected` entries aren't in effect under it.
+fn rejected(rejected: u32) -> Result<(), AppError> {
     match rejected {
         0 => Ok(()),
-        n => Err(AppError::Failed(format!(
-            "{done}, but {n} of the entries aren't in effect under it."
-        ))),
+        n => Err(AppError::Failed(t!("updated-rejected", count = n))),
     }
 }
 

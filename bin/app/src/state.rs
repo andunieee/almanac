@@ -10,6 +10,7 @@ use freya::prelude::*;
 use almanac_app_core::{PathKey, StateRead, hypereffect::Value};
 use almanac_common::schema::{dotted, parse_path};
 
+use almanac_i18n::t;
 use crate::{model::use_model, theme::use_palette, widgets::*};
 
 /// The state at a dotted path, which a key in it can focus on, browsed like files: back to the
@@ -57,7 +58,7 @@ impl Component for StateScreen {
             .as_ref()
             .is_none_or(|s| s.view.ledger.is_none())
         {
-            return rect().child(text("There's no ledger."));
+            return rect().child(text(t!("no-ledger")));
         }
         let read_typed = {
             let mut read_at = read_at.clone();
@@ -101,15 +102,15 @@ impl Component for StateScreen {
             .spacing(12.)
             .child(
                 Field::new(path)
-                    .label("Path".to_string())
-                    .placeholder("the whole state, or e.g. months.2026-12".to_string())
+                    .label(t!("path"))
+                    .placeholder(t!("path-hint"))
                     .on_submit(move |_| on_submit()),
             )
             .child(
                 button_row()
-                    .child(Btn::new("Read").on_press(move |()| on_press()))
+                    .child(Btn::new(t!("read")).on_press(move |()| on_press()))
                     .child(
-                        Btn::new("‹ Back")
+                        Btn::new(t!("back"))
                             .outline()
                             .enabled(can_go_back)
                             .on_press(move |()| {
@@ -119,12 +120,12 @@ impl Component for StateScreen {
                                 }
                             }),
                     )
-                    .child(Btn::new("Open all").outline().on_press(move |()| {
+                    .child(Btn::new(t!("open-all")).outline().on_press(move |()| {
                         let mut unfolded = unfolded.write();
                         unfolded.extend(open_all());
                         model_open.set_unfolded(&unfolded);
                     }))
-                    .child(Btn::new("Close all").outline().on_press(move |()| {
+                    .child(Btn::new(t!("close-all")).outline().on_press(move |()| {
                         let mut unfolded = unfolded.write();
                         for path in close_all() {
                             unfolded.remove(&path);
@@ -133,14 +134,14 @@ impl Component for StateScreen {
                     })),
             )
             .child(match &*shown {
-                None => small("Reading…", p.text_muted).into_element(),
+                None => small(t!("reading"), p.text_muted).into_element(),
                 Some((_, result)) => card(&p)
                     .spacing(2.)
                     .maybe_child(up)
                     .child(match result {
                         Err(err) => small(err.clone(), p.error).into_element(),
                         Ok(read) if read.value == Value::Null => {
-                            small("Nothing there.", p.text_muted).into_element()
+                            small(t!("nothing-there"), p.text_muted).into_element()
                         }
                         Ok(read) => rect()
                             .width(Size::fill())

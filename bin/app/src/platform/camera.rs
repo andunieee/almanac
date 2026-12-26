@@ -151,7 +151,7 @@ pub extern "system" fn Java_almanac_android_Native_cameraError(
     message: JString<'_>,
 ) {
     let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
-        tell(Seen::Error(message.try_to_string(env)?));
+        tell(Seen::Error(android::explained(&message.try_to_string(env)?)));
         Ok(())
     });
     outcome.resolve::<jni::errors::ThrowRuntimeExAndDefault>();

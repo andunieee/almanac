@@ -15,6 +15,7 @@ use std::{
     },
 };
 
+use almanac_i18n::t;
 use freya::prelude::*;
 use freya_winit::integration::is_ime_role;
 use futures_channel::{mpsc, oneshot};
@@ -107,6 +108,26 @@ pub fn request(op: &str, data: &[u8]) -> impl Future<Output = Result<Vec<u8>, St
 pub fn send(op: &str, data: &[u8]) {
     if let Err(err) = call_request(op, 0, data) {
         log::error!("android request {op}: {err}");
+    }
+}
+
+/// What the activity says went wrong, in the user's language: it gives a code, and maybe a
+/// detail after a colon.
+pub(super) fn explained(error: &str) -> String {
+    let (code, detail) = error.split_once(": ").unwrap_or((error, ""));
+    match code {
+        "nothing-heard" => t!("nothing-heard"),
+        "no-speech-recognition" => t!("no-speech-recognition-device"),
+        "microphone-denied" => t!("microphone-denied"),
+        "microphone-failed" => t!("microphone-failed", why = detail),
+        "recording-unreadable" => t!("recording-unreadable", why = detail),
+        "speech-network" => t!("speech-network"),
+        "speech-busy" => t!("speech-busy"),
+        "speech-failed" => t!("speech-failed", code = detail),
+        "camera-failed" => t!("camera-failed"),
+        "no-camera" => t!("no-camera"),
+        "camera-denied" => t!("camera-denied"),
+        _ => error.to_string(),
     }
 }
 
@@ -220,7 +241,7 @@ pub extern "system" fn Java_almanac_android_Native_result(
                 env.convert_byte_array(&data)?
             })
         } else {
-            Err(error.try_to_string(env)?)
+            Err(explained(&error.try_to_string(env)?))
         };
         let tx = PENDING.lock().unwrap().get_or_insert_default().remove(&id);
         if let Some(tx) = tx {

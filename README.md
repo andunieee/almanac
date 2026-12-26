@@ -30,6 +30,7 @@ admin app](#the-admin-app)).
 | `lib/llm`      | `almanac_llm`         | accounts with providers of models, and asking them                            |
 | `lib/write`    | `almanac_write`       | a ledger's programs as files, compiling Rust into modules, models writing them |
 | `lib/app_core` | `almanac_app_core`    | everything the app does, for its UI to call                                   |
+| `lib/i18n`     | `almanac_i18n`        | what the apps say, in English, Spanish, Portuguese and Indonesian             |
 | `bin/cli`      | `almanac_cli`         | `alm`, a command line peer that keeps a ledger in a directory                 |
 | `bin/app`      | `almanac_app`         | the desktop and Android app                                                   |
 | `bin/admin`    | `almanac_admin`       | the desktop app that founds and leads ledgers, their programs written with a model |

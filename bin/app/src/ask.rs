@@ -5,6 +5,7 @@
 use freya::prelude::*;
 use almanac_app_core::Speaker;
 
+use almanac_i18n::t;
 use crate::{ledger_view::AskCanvas, model::use_model, theme::use_palette, widgets::*};
 
 #[derive(PartialEq)]
@@ -21,13 +22,12 @@ impl Component for AskScreen {
             return rect();
         };
         if snapshot.view.ledger.is_none() {
-            return rect().child(text("There's no ledger."));
+            return rect().child(text(t!("no-ledger")));
         }
         let ask = &snapshot.ask;
         if !ask.model && ask.chat.is_empty() {
             return rect().width(Size::fill()).child(small(
-                "Asking needs a model, and this ledger's leader lends none: they lend models \
-                 for inference in the admin app.",
+                t!("ask-no-model"),
                 p.text_muted,
             ));
         }
@@ -56,9 +56,9 @@ impl Component for AskScreen {
             .maybe(!ask.chat.is_empty(), |el| {
                 el.child(card(&p).children(ask.chat.iter().map(|said| {
                     let (who, color) = match said.by {
-                        Speaker::User => ("You", p.text_muted),
-                        Speaker::Model => ("Model", p.accent),
-                        Speaker::Failure => ("Failed", p.error),
+                        Speaker::User => (t!("ask-you"), p.text_muted),
+                        Speaker::Model => (t!("ask-model"), p.accent),
+                        Speaker::Failure => (t!("ask-failed"), p.error),
                     };
                     rect()
                         .width(Size::fill())
@@ -78,14 +78,14 @@ impl Component for AskScreen {
                 })))
             })
             .maybe(ask.busy, |el| {
-                el.child(small("The model is on it…", p.text_muted))
+                el.child(small(t!("model-working"), p.text_muted))
             })
             .child(
                 Field::new(said)
                     .placeholder(if ask.chat.is_empty() {
-                        "Ask about the ledger: \"How much did we spend each month?\"".to_string()
+                        t!("ask-first")
                     } else {
-                        "Ask something else, or about its answer".to_string()
+                        t!("ask-more")
                     })
                     .on_submit(move |_| {
                         if can_send {
@@ -97,20 +97,20 @@ impl Component for AskScreen {
             .child(
                 button_row()
                     .child(
-                        Btn::new("Ask")
+                        Btn::new(t!("ask"))
                             .enabled(can_send)
                             .on_press(move |()| on_press()),
                     )
                     .maybe(ask.busy, |row| {
                         row.child(
-                            Btn::new("Stop")
+                            Btn::new(t!("stop"))
                                 .outline()
                                 .on_press(move |()| stop.stop_ask()),
                         )
                     })
                     .maybe(!ask.chat.is_empty(), |row| {
                         row.child(
-                            Btn::new("New conversation")
+                            Btn::new(t!("ask-new"))
                                 .outline()
                                 .enabled(!ask.busy)
                                 .on_press(move |()| new.new_ask()),

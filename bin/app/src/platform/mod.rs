@@ -2,6 +2,9 @@
 //! the system bars, Bluetooth's permissions, VPNs, picking files, the camera, the microphone,
 //! speech recognition, the clipboard, the Back key, and what becomes of reports' files.
 
+use almanac_i18n::Language;
+#[cfg(not(target_os = "android"))]
+use almanac_i18n::t;
 use freya::prelude::*;
 
 #[cfg(target_os = "android")]
@@ -86,6 +89,17 @@ pub async fn device_name() -> String {
     }
 }
 
+/// The first of the languages the user prefers, as the system has them, that the app speaks.
+pub async fn language() -> Language {
+    #[cfg(target_os = "android")]
+    {
+        let locales = android::request("locales", &[]).await.unwrap_or_default();
+        Language::first_of(String::from_utf8_lossy(&locales).split(','))
+    }
+    #[cfg(not(target_os = "android"))]
+    Language::first_of(sys_locale::get_locales())
+}
+
 /// Whether a VPN carries this device's traffic: peers on the local network can't be found nor
 /// reached then, unless the VPN lets the app's traffic out (on Android; never elsewhere).
 pub async fn vpn() -> bool {
@@ -130,8 +144,8 @@ pub async fn pick_module() -> Option<(String, Vec<u8>)> {
     #[cfg(not(target_os = "android"))]
     {
         let file = rfd::AsyncFileDialog::new()
-            .set_title("Import a module")
-            .add_filter("WebAssembly module", &["wasm"])
+            .set_title(t!("import-module"))
+            .add_filter(t!("wasm-module"), &["wasm"])
             .pick_file()
             .await?;
         let name = std::path::Path::new(&file.file_name())
@@ -152,12 +166,14 @@ pub fn can_listen() -> bool {
 pub async fn listen() -> Result<String, String> {
     #[cfg(target_os = "android")]
     {
-        android::request("listen", &[])
+        // in the language picked, or else the one the recognizer is set to
+        let language = almanac_i18n::picked().map_or("", Language::tag);
+        android::request("listen", language.as_bytes())
             .await
             .map(|said| String::from_utf8_lossy(&said).into_owned())
     }
     #[cfg(not(target_os = "android"))]
-    Err("There's no speech recognition here: type it.".into())
+    Err(t!("no-speech-recognition"))
 }
 
 /// Stops listening, keeping what was heard so far.
@@ -253,7 +269,7 @@ pub fn open_address(address: &str) -> Result<(), String> {
             .arg(address)
             .spawn()
             .map(|_| ())
-            .map_err(|e| format!("Couldn't open the browser ({e}): open {address}"))
+            .map_err(|e| t!("cannot-open-browser", why = e.to_string(), address = address))
     }
 }
 
@@ -274,7 +290,7 @@ pub async fn share(file: almanac_app_core::ReportFile) -> Result<(), String> {
     #[cfg(not(target_os = "android"))]
     {
         let _ = file;
-        Err("There's no share menu here.".into())
+        Err(t!("no-share-menu"))
     }
 }
 

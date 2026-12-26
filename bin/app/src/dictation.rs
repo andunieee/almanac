@@ -6,6 +6,7 @@
 use freya::prelude::*;
 use almanac_app_core::DictateMode;
 
+use almanac_i18n::t;
 use crate::{model::use_model, platform, theme::use_palette, widgets::*};
 
 /// What dictation is doing.
@@ -92,9 +93,7 @@ impl Component for DictationBar {
         card(&p)
             .child(
                 Field::new(said)
-                    .placeholder(
-                        "Say or type what to enter: \"12.50 for lunch, paid by Ana\"".to_string(),
-                    )
+                    .placeholder(t!("dictate-hint"))
                     .enabled(idle),
             )
             .child(
@@ -102,9 +101,9 @@ impl Component for DictationBar {
                     .maybe(can_speak, |row| {
                         row.child(
                             Btn::new(if busy() == Busy::Listening {
-                                "Stop"
+                                t!("stop")
                             } else {
-                                "Speak"
+                                t!("speak")
                             })
                             .outline()
                             .enabled(matches!(busy(), Busy::Idle | Busy::Listening))
@@ -112,22 +111,22 @@ impl Component for DictationBar {
                         )
                     })
                     .child(
-                        Btn::new("Fill in")
+                        Btn::new(t!("fill-in"))
                             .outline()
                             .enabled(idle && has_text)
                             .on_press(move |()| fill(DictateMode::Fill)),
                     )
                     .child(
-                        Btn::new("Add it")
+                        Btn::new(t!("add-it"))
                             .enabled(idle && has_text)
                             .on_press(move |()| add(DictateMode::Add)),
                     ),
             )
             .map(
                 match busy() {
-                    Busy::Listening => Some("Listening…"),
-                    Busy::Hearing => Some("Turning it into text…"),
-                    Busy::Working => Some("The model is on it…"),
+                    Busy::Listening => Some(t!("listening")),
+                    Busy::Hearing => Some(t!("hearing")),
+                    Busy::Working => Some(t!("model-working")),
                     Busy::Idle => None,
                 },
                 |el, doing| el.child(small(doing, p.text_muted)),

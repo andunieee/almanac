@@ -88,6 +88,7 @@ fn counts_through_rust() {
         data_dir: Some(dir.path().to_string_lossy().into_owned()),
         bluetooth: Some(false),
         name: Some("Desk".into()),
+        language: Some(almanac_app::Language::English),
     };
     let (mut test, _) = TestingRunner::new(
         almanac_app::app,

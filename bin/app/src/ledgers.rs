@@ -8,6 +8,7 @@
 use freya::prelude::*;
 use almanac_app_core::{LedgerView, Role};
 
+use almanac_i18n::t;
 use crate::{model::use_model, platform, theme::use_palette, use_nav, widgets::*};
 
 #[derive(PartialEq)]
@@ -30,9 +31,7 @@ impl Component for LedgersScreen {
                     .map(|ledger| LedgerCard(ledger.clone()).into_element()),
             )
             .maybe(ledgers.is_empty(), |el| {
-                el.child(text(
-                    "No ledgers yet: join one with an invite, or found one in the admin app.",
-                ))
+                el.child(text(t!("no-ledgers")))
             })
     }
 }
@@ -43,7 +42,7 @@ fn program_name(file: &str) -> String {
     let mut chars = words.chars();
     match chars.next() {
         Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => "Ledger".into(),
+        None => t!("ledger"),
     }
 }
 
@@ -76,27 +75,27 @@ impl Component for LedgerCard {
             Editing::Name => {
                 let (model, id) = (model.clone(), id.clone());
                 button_row()
-                    .child(Btn::new("Save").text().on_press(move |()| {
+                    .child(Btn::new(t!("save")).text().on_press(move |()| {
                         let failed = model.rename_ledger(&id, &name.peek());
                         if failed.is_none() {
                             editing.set(Editing::Nothing);
                         }
                         problem.set(failed);
                     }))
-                    .child(Btn::new("Cancel").text().on_press(close))
+                    .child(Btn::new(t!("cancel")).text().on_press(close))
             }
             Editing::Members | Editing::Modules => {
-                button_row().child(Btn::new("Done").text().on_press(close))
+                button_row().child(Btn::new(t!("done")).text().on_press(close))
             }
             Editing::Removing => {
                 let (model, id) = (model.clone(), id.clone());
                 button_row()
                     .child(
-                        Btn::new("Remove")
+                        Btn::new(t!("remove-ledger"))
                             .text()
                             .on_press(move |()| problem.set(model.remove_ledger(&id))),
                     )
-                    .child(Btn::new("Keep").text().on_press(close))
+                    .child(Btn::new(t!("keep")).text().on_press(close))
             }
             Editing::Nothing => {
                 let current = ledger.name.clone();
@@ -114,33 +113,33 @@ impl Component for LedgerCard {
                 button_row()
                     .maybe(!ledger.selected, |el| {
                         let (model, id) = (model.clone(), id.clone());
-                        el.child(Btn::new("Open").text().on_press(move |()| {
+                        el.child(Btn::new(t!("open")).text().on_press(move |()| {
                             problem.set(model.select_ledger(&id));
                             nav.show_view();
                         }))
                     })
                     .maybe(ledger.leads || ledger.role == "admin", |el| {
                         el.child(
-                            Btn::new("Members")
+                            Btn::new(t!("members"))
                                 .text()
                                 .on_press(move |()| editing.set(Editing::Members)),
                         )
                     })
                     .maybe(ledger.leads, |el| {
                         let current = current.clone();
-                        el.child(Btn::new("Rename").text().on_press(move |()| {
+                        el.child(Btn::new(t!("rename")).text().on_press(move |()| {
                             name.set(current.clone());
                             editing.set(Editing::Name);
                         }))
-                        .child(Btn::new("Update state module…").text().on_press(update))
+                        .child(Btn::new(t!("update-state")).text().on_press(update))
                         .child(
-                            Btn::new("Modules")
+                            Btn::new(t!("modules"))
                                 .text()
                                 .on_press(move |()| editing.set(Editing::Modules)),
                         )
                     })
                     .child(
-                        Btn::new("Remove…")
+                        Btn::new(t!("remove"))
                             .text()
                             .on_press(move |()| editing.set(Editing::Removing)),
                     )
@@ -154,7 +153,7 @@ impl Component for LedgerCard {
             .map(|m| {
                 let name = if m.name.is_empty() { &m.short } else { &m.name };
                 match m.role.as_str() {
-                    "admin" => format!("{name} (admin)"),
+                    "admin" => t!("name-admin", name = name.as_str()),
                     _ => name.clone(),
                 }
             })
@@ -163,44 +162,40 @@ impl Component for LedgerCard {
             .maybe(ledger.selected, |el| {
                 el.border(Border::new().fill(p.accent).width(1.5))
             })
-            .child(title(format!(
-                "{}{}",
-                ledger.name,
-                if ledger.selected { " (open)" } else { "" }
-            )))
+            .child(title(if ledger.selected {
+                t!("name-open", name = ledger.name.as_str())
+            } else {
+                ledger.name.clone()
+            }))
             .child(small(format!("{} KiB", ledger.size / 1024), p.text_muted))
             .child(small(
-                format!(
-                    "Led by {}.{}",
-                    ledger.leaders.join(", "),
-                    match ledger.role.as_str() {
-                        "leader" => " This device is one of its leaders.",
-                        "admin" => " This device is an admin of it: it adds and takes out members.",
-                        _ => "",
-                    }
-                ),
+                match ledger.role.as_str() {
+                    "leader" => t!("led-by-you-lead", leaders = ledger.leaders.join(", ")),
+                    "admin" => t!("led-by-you-admin", leaders = ledger.leaders.join(", ")),
+                    _ => t!("led-by", leaders = ledger.leaders.join(", ")),
+                },
                 p.text_muted,
             ))
             .child(small(
                 if members.is_empty() {
-                    "No other members.".to_string()
+                    t!("no-other-members")
                 } else {
-                    format!("Members: {}", members.join(", "))
+                    t!("members-list", members = members.join(", "))
                 },
                 p.text_muted,
             ))
             .child(small(
                 [
                     match ledger.views.as_slice() {
-                        [] => "No view".to_string(),
-                        views => format!("Views: {}", views.join(", ")),
+                        [] => t!("no-view"),
+                        views => t!("views-list", views = views.join(", ")),
                     },
                     match ledger.reports.as_slice() {
                         [] => String::new(),
-                        reports => format!("reports: {}", reports.join(", ")),
+                        reports => t!("reports-list", reports = reports.join(", ")),
                     },
                     if ledger.schema {
-                        "schema".into()
+                        t!("schema-short")
                     } else {
                         String::new()
                     },
@@ -212,14 +207,14 @@ impl Component for LedgerCard {
                 p.text_muted,
             ))
             .maybe(ledger.inference.len() == 1, |el| {
-                el.child(small(format!("Model: {}", ledger.inference[0]), p.text_muted))
+                el.child(small(t!("model-used", model = ledger.inference[0].as_str()), p.text_muted))
             })
             .maybe(ledger.inference.len() > 1, |el| {
                 let used = ledger.inference_used.unwrap_or(0) as usize;
                 el.child(
                     Select::new()
                         .cursor(CursorIcon::Pointer)
-                        .selected_item(format!("Model: {}", ledger.inference[used]))
+                        .selected_item(t!("model-used", model = ledger.inference[used].as_str()))
                         .children(ledger.inference.iter().enumerate().map(|(i, lent)| {
                             let (model, id) = (model.clone(), id.clone());
                             MenuItem::new()
@@ -232,14 +227,18 @@ impl Component for LedgerCard {
                         })),
                 )
             })
-            .child(code(format!("state module {}", ledger.state), p.text_muted))
-            .child(code(format!("rule: {}", ledger.rule), p.text_muted))
+            .child(code(t!("state-module", module = ledger.state.as_str()), p.text_muted))
+            .child(code(t!("rule", rule = ledger.rule.as_str()), p.text_muted))
             .child(code(
-                format!("{} · config {}", ledger.short, ledger.version),
+                t!(
+                    "config-version",
+                    ledger = ledger.short.as_str(),
+                    version = ledger.version
+                ),
                 p.text_muted,
             ))
             .maybe(editing() == Editing::Name, |el| {
-                el.child(Field::new(name).label("Name".to_string()))
+                el.child(Field::new(name).label(t!("name")))
             })
             .maybe(editing() == Editing::Members, |el| {
                 el.child(Members(ledger.clone()))
@@ -249,7 +248,7 @@ impl Component for LedgerCard {
             })
             .maybe(editing() == Editing::Removing, |el| {
                 el.child(small(
-                    format!("Remove {} and its entries from this device?", ledger.name),
+                    t!("remove-question", ledger = ledger.name.as_str()),
                     p.error,
                 ))
             })
@@ -302,12 +301,12 @@ impl Component for Modules {
             button_row()
                 .child(label_text(&p, label))
                 .child(
-                    Btn::new("Replace…")
+                    Btn::new(t!("replace"))
                         .text()
                         .on_press(pick(Some(role), false)),
                 )
                 .child(
-                    Btn::new("Take out")
+                    Btn::new(t!("take-out"))
                         .text()
                         .on_press(move |()| problem.set(model.set_module(&id, out.clone(), None))),
                 )
@@ -340,24 +339,24 @@ impl Component for Modules {
                 ledger
                     .views
                     .iter()
-                    .map(|view| row(Role::View(view.clone()), format!("View {view}"))),
+                    .map(|view| row(Role::View(view.clone()), t!("view-named", name = view.as_str()))),
             )
             .children(
                 ledger
                     .reports
                     .iter()
-                    .map(|report| row(Role::Report(report.clone()), format!("Report {report}"))),
+                    .map(|report| row(Role::Report(report.clone()), t!("report-named", name = report.as_str()))),
             )
             .maybe(ledger.schema, |el| {
-                el.child(row(Role::Schema, "Schema".into()))
+                el.child(row(Role::Schema, t!("schema")))
             })
             .child(
                 button_row()
-                    .child(Btn::new("Add a view…").text().on_press(pick(None, true)))
-                    .child(Btn::new("Add a report…").text().on_press(pick(None, false)))
+                    .child(Btn::new(t!("add-view")).text().on_press(pick(None, true)))
+                    .child(Btn::new(t!("add-report")).text().on_press(pick(None, false)))
                     .maybe(!ledger.schema, |el| {
                         el.child(
-                            Btn::new("Add a schema…")
+                            Btn::new(t!("add-schema"))
                                 .text()
                                 .on_press(pick(Some(Role::Schema), false)),
                         )
@@ -365,20 +364,17 @@ impl Component for Modules {
             )
             .map(adding.read().clone(), |el, (view, _)| {
                 el.child(
-                    Field::new(name).label(
-                        if view {
-                            "The view's name"
-                        } else {
-                            "The report's name"
-                        }
-                        .to_string(),
-                    ),
+                    Field::new(name).label(if view {
+                        t!("view-name")
+                    } else {
+                        t!("report-name")
+                    }),
                 )
                 .child(
                     button_row()
-                        .child(Btn::new("Add").text().on_press(add.clone()))
+                        .child(Btn::new(t!("add")).text().on_press(add.clone()))
                         .child(
-                            Btn::new("Cancel")
+                            Btn::new(t!("cancel"))
                                 .text()
                                 .on_press(move |()| adding.set(None)),
                         ),
@@ -392,12 +388,25 @@ fn label_text(p: &crate::theme::Palette, text: String) -> impl IntoElement {
     label().font_size(12.).color(p.text).text(text)
 }
 
-/// The roles a leader gives members, and what's pressed to give each.
-const ROLES: [(&str, &str); 3] = [
-    ("leader", "Make a leader"),
-    ("admin", "Make an admin"),
-    ("member", "Make a member"),
-];
+/// The roles a leader gives members.
+const ROLES: [&str; 3] = ["leader", "admin", "member"];
+
+fn role_name(role: &str) -> String {
+    match role {
+        "leader" => t!("role-leader"),
+        "admin" => t!("role-admin"),
+        _ => t!("role-member"),
+    }
+}
+
+/// What's pressed to give a role.
+fn give_role(role: &str) -> String {
+    match role {
+        "leader" => t!("make-leader"),
+        "admin" => t!("make-admin"),
+        _ => t!("make-member"),
+    }
+}
 
 /// A ledger's members, as its leaders and admins see them: leaders give them roles, and take them
 /// out, and admins take out members that are neither. Devices become members with invites (see
@@ -427,14 +436,14 @@ impl Component for Members {
                         label()
                             .font_size(12.)
                             .color(p.text)
-                            .text(format!("{name} · {}", member.role)),
+                            .text(format!("{name} · {}", role_name(&member.role))),
                     )
                     .maybe(ledger.leads, |row| {
-                        let others = ROLES.into_iter().filter(|(r, _)| *r != member.role);
-                        row.children(others.map(|(role, label)| {
+                        let others = ROLES.into_iter().filter(|r| *r != member.role);
+                        row.children(others.map(|role| {
                             let (model, id) = (model.clone(), ledger.id.clone());
                             let peer = member.id.clone();
-                            Btn::new(label)
+                            Btn::new(give_role(role))
                                 .text()
                                 .on_press(move |()| problem.set(model.set_role(&id, &peer, role)))
                                 .into_element()
@@ -444,7 +453,7 @@ impl Component for Members {
                         let (model, id) = (model.clone(), ledger.id.clone());
                         let peer = member.id.clone();
                         row.child(
-                            Btn::new("Take out")
+                            Btn::new(t!("take-out"))
                                 .text()
                                 .on_press(move |()| problem.set(model.remove_member(&id, &peer))),
                         )

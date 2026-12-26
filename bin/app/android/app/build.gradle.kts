@@ -23,7 +23,7 @@ val buildNative = tasks.register<Exec>("buildNative") {
     workingDir = rootDir
     commandLine(listOf("./build-native.sh", profile) + abis)
     inputs.files(
-        listOf("bin/app/src", "lib/app_core", "lib/common", "lib/core", "lib/node", "lib/llm", "wasm/sdk")
+        listOf("bin/app/src", "lib/app_core", "lib/common", "lib/core", "lib/node", "lib/llm", "lib/i18n", "wasm/sdk")
             .map { fileTree(repo.resolve(it)) { exclude("**/target/**", "**/android/**") } },
         repo.resolve("Cargo.toml"), repo.resolve("Cargo.lock"),
     )

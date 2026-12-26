@@ -61,7 +61,8 @@ import java.util.concurrent.Executors;
  * NativeActivity in `android_main`); this does what it can't do from there: the window insets,
  * the multicast lock for mDNS, the device's name, whether a VPN is on, Bluetooth's permissions,
  * picking files, the camera, the microphone, speech recognition and the clipboard. Rust asks through {@link #request} and gets its
- * answer through {@link Native#result}; camera frames go to {@link Native#cameraFrame}.
+ * answer through {@link Native#result}, or a code for what went wrong, which Rust says in the
+ * user's language; camera frames go to {@link Native#cameraFrame}.
  */
 public class AlmanacActivity extends NativeActivity {
     static final int REQ_BLUETOOTH = 1;
@@ -89,6 +90,8 @@ public class AlmanacActivity extends NativeActivity {
 
     /** The system's speech recognizer, while it listens for {@link #listenRequest}. */
     private SpeechRecognizer recognizer;
+    /** The language it listens for, or empty for the one it's set to. */
+    private String listenLanguage = "";
 
     /** What records the user for {@link #recordRequest}, into {@link #recording}. */
     private MediaRecorder recorder;
@@ -245,6 +248,10 @@ public class AlmanacActivity extends NativeActivity {
                 reply(id, name.getBytes(StandardCharsets.UTF_8));
                 break;
             }
+            case "locales":
+                reply(id, getResources().getConfiguration().getLocales().toLanguageTags()
+                        .getBytes(StandardCharsets.UTF_8));
+                break;
             case "vpn": {
                 ConnectivityManager connectivity = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
                 Network network = connectivity.getActiveNetwork();
@@ -268,6 +275,7 @@ public class AlmanacActivity extends NativeActivity {
             case "listen":
                 if (listenRequest != 0) fail(listenRequest, "cancelled");
                 listenRequest = id;
+                listenLanguage = new String(data, StandardCharsets.UTF_8);
                 if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
                     startListening();
                 } else {
@@ -351,7 +359,7 @@ public class AlmanacActivity extends NativeActivity {
             try {
                 provider = future.get();
             } catch (Exception e) {
-                Native.cameraError("The camera couldn't be opened.");
+                Native.cameraError("camera-failed");
                 return;
             }
             cameraProvider = provider;
@@ -375,7 +383,7 @@ public class AlmanacActivity extends NativeActivity {
             try {
                 provider.bindToLifecycle(cameraLifecycle, CameraSelector.DEFAULT_BACK_CAMERA, analysis);
             } catch (Exception e) {
-                Native.cameraError("This device has no camera to scan with.");
+                Native.cameraError("no-camera");
             }
         }, ContextCompat.getMainExecutor(this));
     }
@@ -386,7 +394,7 @@ public class AlmanacActivity extends NativeActivity {
      */
     private void startListening() {
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            finishListening(null, "This device has no speech recognition.");
+            finishListening(null, "no-speech-recognition");
             return;
         }
         if (recognizer != null) recognizer.destroy();
@@ -395,7 +403,7 @@ public class AlmanacActivity extends NativeActivity {
             @Override public void onResults(Bundle results) {
                 ArrayList<String> heard = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
                 if (heard == null || heard.isEmpty() || heard.get(0).trim().isEmpty()) {
-                    finishListening(null, "Nothing was heard.");
+                    finishListening(null, "nothing-heard");
                 } else {
                     finishListening(heard.get(0), null);
                 }
@@ -416,6 +424,9 @@ public class AlmanacActivity extends NativeActivity {
         Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
         intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
         intent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
+        if (!listenLanguage.isEmpty()) {
+            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, listenLanguage);
+        }
         intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
         recognizer.startListening(intent);
     }
@@ -456,7 +467,7 @@ public class AlmanacActivity extends NativeActivity {
             recorder = null;
             long id = recordRequest;
             recordRequest = 0;
-            fail(id, "The microphone can't be used: " + e.getMessage());
+            fail(id, "microphone-failed: " + e.getMessage());
         }
     }
 
@@ -481,12 +492,12 @@ public class AlmanacActivity extends NativeActivity {
             if (!send) {
                 fail(id, "cancelled");
             } else if (!heard) {
-                fail(id, "Nothing was heard.");
+                fail(id, "nothing-heard");
             } else {
                 reply(id, Files.readAllBytes(recording.toPath()));
             }
         } catch (Exception e) {
-            fail(id, "The recording can't be read: " + e.getMessage());
+            fail(id, "recording-unreadable: " + e.getMessage());
         } finally {
             recording.delete();
         }
@@ -496,17 +507,17 @@ public class AlmanacActivity extends NativeActivity {
         switch (error) {
             case SpeechRecognizer.ERROR_NO_MATCH:
             case SpeechRecognizer.ERROR_SPEECH_TIMEOUT:
-                return "Nothing was heard.";
+                return "nothing-heard";
             case SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS:
-                return "Dictation needs the microphone. Allow it in the app's settings.";
+                return "microphone-denied";
             case SpeechRecognizer.ERROR_NETWORK:
             case SpeechRecognizer.ERROR_NETWORK_TIMEOUT:
             case SpeechRecognizer.ERROR_SERVER:
-                return "Speech recognition needs the network, which isn't there.";
+                return "speech-network";
             case SpeechRecognizer.ERROR_RECOGNIZER_BUSY:
-                return "Speech recognition is busy: try again.";
+                return "speech-busy";
             default:
-                return "Speech recognition failed (" + error + ").";
+                return "speech-failed: " + error;
         }
     }
 
@@ -530,7 +541,7 @@ public class AlmanacActivity extends NativeActivity {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == REQ_MICROPHONE) {
             boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
-            String denied = "Dictation needs the microphone. Allow it in the app's settings.";
+            String denied = "microphone-denied";
             if (recordRequest != 0) {
                 if (granted) {
                     startRecording();
@@ -554,7 +565,7 @@ public class AlmanacActivity extends NativeActivity {
             if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
                 bindCamera();
             } else {
-                Native.cameraError("Scanning needs the camera. Allow it in the app's settings.");
+                Native.cameraError("camera-denied");
             }
             return;
         }

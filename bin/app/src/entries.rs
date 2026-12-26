@@ -5,6 +5,7 @@
 use freya::prelude::*;
 use almanac_app_core::{FoundEntry, PathKey, VersionView, hypereffect::Value};
 
+use almanac_i18n::t;
 use crate::{
     model::{Model, use_model},
     state::Tree,
@@ -49,7 +50,7 @@ impl Component for EntriesScreen {
                 let limit = match limit.peek().trim().parse::<u32>() {
                     Ok(limit) if (1..=1000).contains(&limit) => limit,
                     _ => {
-                        result.set(Some(Err("How many per page? From 1 to 1000.".into())));
+                        result.set(Some(Err(t!("per-page-range"))));
                         return;
                     }
                 };
@@ -88,13 +89,13 @@ impl Component for EntriesScreen {
             .as_ref()
             .is_none_or(|s| s.view.ledger.is_none())
         {
-            return rect().child(text("There's no ledger."));
+            return rect().child(text(t!("no-ledger")));
         }
 
         let more = matches!(&*result.read(), Some(Ok((_, true))));
         let pages = button_row()
             .child(
-                Btn::new("‹ Previous")
+                Btn::new(t!("previous"))
                     .outline()
                     .enabled(page() > 0)
                     .on_press(move |()| {
@@ -102,9 +103,9 @@ impl Component for EntriesScreen {
                         previous();
                     }),
             )
-            .child(small(format!("Page {}", page() + 1), p.text_muted))
+            .child(small(t!("page", number = (page() + 1)), p.text_muted))
             .child(
-                Btn::new("Next ›")
+                Btn::new(t!("next"))
                     .outline()
                     .enabled(more)
                     .on_press(move |()| {
@@ -113,10 +114,10 @@ impl Component for EntriesScreen {
                     }),
             );
         let found: Element = match &*result.read() {
-            None => small("Reading…", p.text_muted).into_element(),
+            None => small(t!("reading"), p.text_muted).into_element(),
             Some(Err(err)) => small(err.clone(), p.error).into_element(),
             Some(Ok((entries, _))) if entries.is_empty() => {
-                small("No entries match.", p.text_muted).into_element()
+                small(t!("no-entries"), p.text_muted).into_element()
             }
             Some(Ok((entries, _))) => rect()
                 .width(Size::fill())
@@ -133,10 +134,10 @@ impl Component for EntriesScreen {
         let filters_form = rect()
             .width(Size::fill())
             .spacing(12.)
-            .child(Field::new(kinds).label("Kinds".to_string()).placeholder(
+            .child(Field::new(kinds).label(t!("kinds")).placeholder(
                 match &*example.read() {
-                    example if example.is_empty() => "any".to_string(),
-                    example => format!("any, or e.g. {example}"),
+                    example if example.is_empty() => t!("kinds-any"),
+                    example => t!("kinds-example", example = example.as_str()),
                 },
             ))
             .child(
@@ -148,30 +149,30 @@ impl Component for EntriesScreen {
                     .child(
                         rect().width(Size::flex(1.)).child(
                             Field::new(from)
-                                .label("From".to_string())
-                                .placeholder("yyyy-mm-dd".to_string()),
+                                .label(t!("from-day"))
+                                .placeholder(t!("date-format")),
                         ),
                     )
                     .child(
                         rect().width(Size::flex(1.)).child(
                             Field::new(to)
-                                .label("To".to_string())
-                                .placeholder("yyyy-mm-dd".to_string()),
+                                .label(t!("to-day"))
+                                .placeholder(t!("date-format")),
                         ),
                     ),
             )
-            .child(Field::new(limit).label("Per page".to_string()))
+            .child(Field::new(limit).label(t!("per-page")))
             .child(
                 button_row()
-                    .child(Btn::new("Find").on_press(move |()| {
+                    .child(Btn::new(t!("find")).on_press(move |()| {
                         page.set(0);
                         on_press();
                     }))
                     .child(
                         Btn::new(if newest_first() {
-                            "Newest first"
+                            t!("newest-first")
                         } else {
-                            "Oldest first"
+                            t!("oldest-first")
                         })
                         .outline()
                         .on_press(move |()| {
@@ -182,9 +183,9 @@ impl Component for EntriesScreen {
                     )
                     .child(
                         Btn::new(if deleted() {
-                            "Hide deleted"
+                            t!("hide-deleted")
                         } else {
-                            "Show deleted"
+                            t!("show-deleted")
                         })
                         .outline()
                         .on_press(move |()| {
@@ -199,11 +200,11 @@ impl Component for EntriesScreen {
             .spacing(12.)
             .child(
                 button_row().child(
-                    Btn::new(if filters() {
-                        "▾ Filters"
-                    } else {
-                        "▸ Filters"
-                    })
+                    Btn::new(format!(
+                        "{} {}",
+                        if filters() { "▾" } else { "▸" },
+                        t!("filters")
+                    ))
                     .text()
                     .on_press(move |()| filters.toggle()),
                 ),
@@ -248,7 +249,11 @@ impl Component for EntryCard {
                         "{} · {}{}",
                         entry.kind,
                         entry.when_text,
-                        if entry.deleted { " · deleted" } else { "" }
+                        if entry.deleted {
+                            format!(" · {}", t!("deleted"))
+                        } else {
+                            String::new()
+                        }
                     ))
                     .maybe(entry.deleted, |el| {
                         el.text_decoration(TextDecoration::LineThrough)
@@ -270,13 +275,13 @@ impl Component for EntryCard {
         let actions = if editing() {
             let (model, id) = (model.clone(), entry.id.clone());
             button_row()
-                .child(Btn::new("Save as a new version").on_press(move |()| {
+                .child(Btn::new(t!("save-version")).on_press(move |()| {
                     let failed = model.edit_entry(&id, &kind.peek(), &values.peek());
                     editing.set(failed.is_some());
                     problem.set(failed);
                 }))
                 .child(
-                    Btn::new("Cancel")
+                    Btn::new(t!("cancel"))
                         .outline()
                         .on_press(move |()| editing.set(false)),
                 )
@@ -287,22 +292,22 @@ impl Component for EntryCard {
             // a deleted entry comes back by reverting to a version from before
             button_row()
                 .maybe(!entry.deleted, |el| {
-                    el.child(Btn::new("Edit").text().on_press(move |()| {
+                    el.child(Btn::new(t!("edit")).text().on_press(move |()| {
                         kind.set(current_kind.clone());
                         values.set(current_values.clone());
                         editing.set(true);
                     }))
                     .child(
-                        Btn::new("Delete")
+                        Btn::new(t!("delete"))
                             .text()
                             .on_press(move |()| problem.set(model.delete_entry(&id))),
                     )
                 })
                 .child(
                     Btn::new(if show_history() {
-                        "Hide history"
+                        t!("hide-history")
                     } else {
-                        "History"
+                        t!("history")
                     })
                     .text()
                     .on_press(move |()| show_history.toggle()),
@@ -311,7 +316,7 @@ impl Component for EntryCard {
 
         card(&p)
             .child(summary)
-            .child(small(format!("by {}", entry.author), p.text_muted))
+            .child(small(t!("by-author", author = entry.author.as_str()), p.text_muted))
             .child(Tree {
                 value: entry.values.clone(),
                 name: None,
@@ -325,9 +330,9 @@ impl Component for EntryCard {
             })
             .maybe_child(failure(&p, problem.read().clone()))
             .maybe(editing(), |el| {
-                el.child(Field::new(kind).label("Kind".to_string())).child(
+                el.child(Field::new(kind).label(t!("kind"))).child(
                     Field::new(values)
-                        .label("Values (JSON)".to_string())
+                        .label(t!("values-json"))
                         .multiline(true),
                 )
             })
@@ -384,7 +389,7 @@ fn one_line(entry: &FoundEntry) -> String {
 /// Who made or sent a version: this device, or a peer by its name, or else its key prefix.
 fn who(prefix: &str, name: &str, is_me: bool) -> String {
     if is_me {
-        "this device".into()
+        t!("this-device")
     } else if !name.is_empty() {
         name.into()
     } else {
@@ -400,10 +405,11 @@ fn version_view(
     mut problem: State<Option<String>>,
 ) -> Rect {
     let what = if version.deleted {
-        "deleted"
+        t!("deleted")
     } else {
-        &version.kind
+        version.kind.clone()
     };
+    let number = version.number;
     rect()
         .width(Size::fill())
         .spacing(2.)
@@ -411,19 +417,19 @@ fn version_view(
             label()
                 .width(Size::fill())
                 .font_weight(FontWeight::SEMI_BOLD)
-                .text(format!(
-                    "v{}: {what}{}",
-                    version.number,
-                    if version.current { " (current)" } else { "" }
-                )),
+                .text(if version.current {
+                    t!("version-current", number = number, what = what)
+                } else {
+                    t!("version", number = number, what = what)
+                }),
         )
         .child(small(
-            format!(
-                "by {}, published {}, from {}, stored {}",
-                who(&version.author, &version.author_name, version.author_is_me),
-                version.published_text,
-                who(&version.from, &version.from_name, version.from_is_me),
-                version.stored_text
+            t!(
+                "version-origin",
+                author = who(&version.author, &version.author_name, version.author_is_me),
+                published = version.published_text.as_str(),
+                from = who(&version.from, &version.from_name, version.from_is_me),
+                stored = version.stored_text.as_str()
             ),
             p.text_muted,
         ))
@@ -434,7 +440,7 @@ fn version_view(
             let (model, id, key) = (model.clone(), entry.id.clone(), version.key.clone());
             el.child(
                 button_row().child(
-                    Btn::new("Revert to this")
+                    Btn::new(t!("revert"))
                         .text()
                         .on_press(move |()| problem.set(model.revert_entry(&id, &key))),
                 ),

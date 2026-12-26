@@ -1,0 +1,10 @@
+[package]
+name = "almanac_i18n"
+version.workspace = true
+edition.workspace = true
+description = "What the apps say, in every language they speak"
+
+[dependencies]
+fluent-bundle = "0.16"
+i18n-embed-fl = "0.10"
+unic-langid = "0.9"

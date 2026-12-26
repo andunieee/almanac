@@ -4,6 +4,7 @@
 
 use freya::prelude::*;
 
+use almanac_i18n::t;
 use crate::{model::use_model, platform, scan::Scanner, theme::use_palette, use_nav, widgets::*};
 
 #[derive(PartialEq)]
@@ -50,7 +51,7 @@ impl Component for JoinScreen {
                         invite.set(code.trim().to_string());
                         join(code);
                     }
-                    _ => problem.set(Some("There's nothing to paste.".into())),
+                    _ => problem.set(Some(t!("nothing-to-paste"))),
                 }
             });
         };
@@ -64,15 +65,14 @@ impl Component for JoinScreen {
             .width(Size::fill())
             .spacing(12.)
             .child(small(
-                "A ledger's leaders and admins make invites to it, each used once. Scan one, or \
-                 paste it, and this device becomes a member and gets the ledger.",
+                t!("join-help"),
                 p.text_muted,
             ))
-            .child(small("This device's id:", p.text_muted))
+            .child(small(t!("device-id"), p.text_muted))
             .child(code(me, p.text))
             .maybe(scanning(), |el| el.child(Scanner::new(scanned)))
             .maybe(!scanning(), |el| {
-                el.child(Field::new(invite).label("Invite".to_string()))
+                el.child(Field::new(invite).label(t!("invite")))
             })
             .maybe_child(failure(&p, problem.read().clone()))
             .maybe(!status.is_empty(), |el| {
@@ -80,16 +80,16 @@ impl Component for JoinScreen {
             })
             .child(if scanning() {
                 button_row().child(
-                    Btn::new("Paste or type it instead")
+                    Btn::new(t!("paste-instead"))
                         .outline()
                         .on_press(move |()| scanning.set(false)),
                 )
             } else {
                 button_row()
-                    .child(Btn::new("Join").on_press(typed))
-                    .child(Btn::new("Paste").outline().on_press(paste))
+                    .child(Btn::new(t!("join")).on_press(typed))
+                    .child(Btn::new(t!("paste")).outline().on_press(paste))
                     .maybe(platform::can_scan(), |el| {
-                        el.child(Btn::new("Scan code").outline().on_press(move |()| {
+                        el.child(Btn::new(t!("scan-code")).outline().on_press(move |()| {
                             problem.set(None);
                             scanning.set(true);
                         }))
@@ -122,18 +122,17 @@ impl Component for OpenedInvite {
         rect()
             .width(Size::fill())
             .spacing(12.)
-            .child(text("You opened an invite to a ledger."))
+            .child(text(t!("opened-invite")))
             .child(small(
-                "Join it if you know who made the invite. This device becomes a member, and gets \
-                 the ledger, its entries and its views.",
+                t!("opened-invite-help"),
                 p.text_muted,
             ))
             .maybe_child(failure(&p, problem.read().clone()))
             .child(
                 button_row()
-                    .child(Btn::new("Join").on_press(join))
+                    .child(Btn::new(t!("join")).on_press(join))
                     .child(
-                        Btn::new("Not now")
+                        Btn::new(t!("not-now"))
                             .outline()
                             .on_press(move |()| opened.set(None)),
                     ),

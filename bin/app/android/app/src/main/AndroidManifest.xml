@@ -30,6 +30,7 @@
         android:label="Almanac"
         android:icon="@mipmap/ic_launcher"
         android:allowBackup="false"
+        android:localeConfig="@xml/locales_config"
         android:hasCode="true"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
         <!-- Every configuration change is handled in place: the native UI can't be restarted

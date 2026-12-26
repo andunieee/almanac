@@ -21,6 +21,7 @@ ble = ["almanac_app_core/ble", "dep:blew"]
 [dependencies]
 almanac_app_core = { path = "../../lib/app_core", default-features = false }
 almanac_common = { path = "../../lib/common" }
+almanac_i18n = { path = "../../lib/i18n" }
 # a version freya-hypereffect works with
 freya = { version = "=0.6.0-alpha.4", features = ["engine"] }
 # draws the ledgers' views
@@ -38,6 +39,7 @@ env_logger = "0.11"
 gethostname = "1"
 image = { version = "0.25", default-features = false, features = ["png"] }
 rfd = "0.15"
+sys-locale = "0.3"
 
 [target.'cfg(target_os = "android")'.dependencies]
 freya-winit = "=0.6.0-alpha.4"

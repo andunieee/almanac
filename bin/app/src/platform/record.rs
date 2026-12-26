@@ -6,6 +6,7 @@ use cpal::{
     traits::{DeviceTrait, HostTrait, StreamTrait},
 };
 use futures_channel::oneshot;
+use almanac_i18n::t;
 use std::{
     sync::{Arc, Mutex, mpsc},
     time::Duration,
@@ -30,9 +31,9 @@ pub async fn record() -> Result<Vec<u8>, String> {
     std::thread::Builder::new()
         .name("record".into())
         .spawn(move || done_tx.send(capture(stop_rx)).ok())
-        .map_err(|e| format!("Couldn't record: {e}"))?;
+        .map_err(|e| t!("cannot-record", why = e.to_string()))?;
     done.await
-        .map_err(|_| "The recording stopped.".to_string())?
+        .map_err(|_| t!("recording-stopped"))?
 }
 
 pub fn stop() {
@@ -44,10 +45,10 @@ pub fn stop() {
 fn capture(stop: mpsc::Receiver<()>) -> Result<Vec<u8>, String> {
     let device = cpal::default_host()
         .default_input_device()
-        .ok_or("There's no microphone.")?;
+        .ok_or_else(|| t!("no-microphone"))?;
     let config = device
         .default_input_config()
-        .map_err(|e| format!("The microphone can't be used: {e}"))?;
+        .map_err(|e| t!("microphone-failed", why = e.to_string()))?;
     let kept = Arc::new(Mutex::new(Kept::new(config.sample_rate())));
     let channels = config.channels() as usize;
     let format = config.sample_format();
@@ -56,18 +57,16 @@ fn capture(stop: mpsc::Receiver<()>) -> Result<Vec<u8>, String> {
         SampleFormat::I16 => open::<i16>(&device, config, channels, kept.clone()),
         SampleFormat::I32 => open::<i32>(&device, config, channels, kept.clone()),
         SampleFormat::U16 => open::<u16>(&device, config, channels, kept.clone()),
-        _ => Err(format!(
-            "The microphone gives samples as {format}, which can't be read."
-        )),
+        _ => Err(t!("microphone-format", format = format.to_string())),
     }?;
     stream
         .play()
-        .map_err(|e| format!("The microphone can't be used: {e}"))?;
+        .map_err(|e| t!("microphone-failed", why = e.to_string()))?;
     stop.recv_timeout(LONGEST).ok();
     drop(stream);
     let kept = std::mem::replace(&mut *kept.lock().unwrap(), Kept::new(RATE));
     if kept.samples.is_empty() {
-        return Err("Nothing was heard.".into());
+        return Err(t!("nothing-heard"));
     }
     Ok(wav(&kept.samples, kept.rate))
 }
@@ -95,7 +94,7 @@ where
             |err| log::warn!("recording: {err}"),
             None,
         )
-        .map_err(|e| format!("The microphone can't be used: {e}"))
+        .map_err(|e| t!("microphone-failed", why = e.to_string()))
 }
 
 /// The samples heard, averaged down to [`RATE`].
